@@ -104,7 +104,7 @@ pub struct PayloadSearchStream<'s, 'g, P, K: native::Kernel> {
 
 impl<'s, 'g, P, K> PayloadSearchStream<'s, 'g, P, K>
 where
-    P: native::PayloadStore<Node = K::Node, Edge = K::Edge>,
+    P: native::GraphStore<Node = K::Node, Edge = K::Edge>,
     K: native::Kernel,
 {
     pub(crate) fn new(
@@ -127,7 +127,7 @@ where
 
     pub fn stats(&self) -> SearchStats {
         let mut stats = self.cursor.stats();
-        self.graph.payloads().update_stats(&mut stats);
+        native::GraphStore::update_stats(self.graph.payloads(), &mut stats);
         stats
     }
 
@@ -139,7 +139,7 @@ where
 
 impl<'s, P, K> Iterator for PayloadSearchStream<'s, '_, P, K>
 where
-    P: native::PayloadStore<Node = K::Node, Edge = K::Edge> + Sync,
+    P: native::GraphStore<Node = K::Node, Edge = K::Edge> + Sync,
     K: native::Kernel + Sync,
     K::Node: Sync + 's,
     K::Edge: Sync + 's,

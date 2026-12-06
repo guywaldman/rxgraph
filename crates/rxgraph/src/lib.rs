@@ -1,8 +1,8 @@
 //! High-performance directed graphs and stateful traversal.
 //!
-//! Build a graph with [`Graph::from_edges`], [`Graph::from_arrow`], or
+//! Build a graph with [`Graph::from_topology`], [`Graph::from_arrow`], or
 //! [`Graph::from_parquet`]. Use [`Graph::search`] with a Rust [`Kernel`] or
-//! [`DslKernel`] and [`SearchOptions`]. [`Graph::from_rows`] and
+//! [`DslKernel`] and [`SearchOptions`]. [`Graph::from_parts`] and
 //! [`Graph::from_parquet_lazy`] build typed payload graphs for [`native::Kernel`].
 
 mod arrow;

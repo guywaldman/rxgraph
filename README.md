@@ -37,8 +37,10 @@ fare and returns a route to `"airport"` within the budget.
 ```
 
 Use `Graph()` with `add_node` and `add_edge` to build incrementally. Edge
-endpoints are added automatically, and the native graph rebuilds on the next
-read after a change. `Graph` is directed and `DiGraph` adds reverse edges.
+endpoints are added automatically. Graphs built with `from_edges` can also be
+modified using `add_node`, `add_edge`, `remove_node`, and `remove_edge`.
+The native graph rebuilds on the next read after a change. `Graph` is directed
+and `DiGraph` adds reverse edges.
 
 For columnar data, pass Polars DataFrames to `Graph(nodes, edges)` or use
 `Graph.from_lazy` and `Graph.from_parquet`. Node tables require `id` and edge
@@ -54,7 +56,7 @@ directly from Rust data.
 use rxgraph::{Graph, GraphId};
 
 fn main() -> anyhow::Result<()> {
-    let graph = Graph::from_edges(
+    let graph = Graph::from_topology(
         ["home", "station", "airport"],
         [("train-1", "home", "station"), ("train-2", "station", "airport")],
     )?;
@@ -68,7 +70,7 @@ fn main() -> anyhow::Result<()> {
 
 Use `graph.search(kernel, options)` with a Rust `Kernel` or a `DslKernel`.
 For a custom parallel BFS over Rust structs, the runnable example builds a
-graph with `Graph::from_rows`. The kernel reads station and route payloads
+graph with `Graph::from_parts`. The kernel reads station and route payloads
 from its context. `Graph::from_parquet_lazy` supplies typed payloads from files
 to the same kernel API.
 

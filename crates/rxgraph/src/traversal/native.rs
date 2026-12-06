@@ -1,13 +1,12 @@
 //! Typed payloads and kernels for graph traversal.
 //!
-//! [`PayloadGraph`] combines the crate's CSR topology with a [`PayloadStore`].
 //! A custom [`GraphStore`] can provide adjacency as well as payloads.
 
 mod payload;
 
 pub use super::stream::{NativeSearchStream, PayloadSearchStream};
 pub use super::typed::ParquetPayloads;
-pub use payload::{InMemoryPayloads, PayloadBatch, PayloadGraph, PayloadStore};
+pub use payload::{InMemoryPayloads, PayloadGraph};
 use std::borrow::Cow;
 
 use anyhow::{Context, Result};
@@ -45,12 +44,12 @@ impl Graph {
     }
 }
 
-/// A row-lazy graph storage backend.
+/// A graph storage backend for native kernels.
 ///
-/// Implementations own the topology/payload loading policy. The traversal
-/// engine calls [`GraphStore::outgoing`] only for expanded nodes, and calls
-/// [`GraphStore::node`] / [`GraphStore::edge`] only when a kernel accessor or a
-/// returned path requests that payload.
+/// Implement `node` and `edge` to provide payloads. A standalone store
+/// also implements `outgoing` and can generate adjacency on demand.
+/// Attach a store to an existing graph with `Graph::with_store` to reuse
+/// the graph's topology. Returned payloads must remain valid while borrowed.
 pub trait GraphStore {
     /// Native node payload.
     type Node;
@@ -91,7 +90,9 @@ pub trait GraphStore {
     }
 
     /// Outgoing topology for `src`.
-    fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge]>;
+    fn outgoing(&self, _src: NodeId) -> Result<&[OutgoingEdge]> {
+        anyhow::bail!("this store does not provide adjacency")
+    }
 
     /// Borrow edge and destination columns in the same order as `outgoing`.
     /// The slices must have equal lengths. Return `None` to use `outgoing`.
@@ -108,6 +109,14 @@ pub trait GraphStore {
     fn prefetches_outgoing(&self) -> bool {
         false
     }
+
+    /// Preload payloads for the outgoing frontier of a graph.
+    fn prefetch_payloads(&self, _graph: &Graph, _sources: &[NodeId]) -> Result<()> {
+        Ok(())
+    }
+
+    /// Add store-specific counters to a search's statistics.
+    fn update_stats(&self, _stats: &mut SearchStats) {}
 
     /// Native node payload for `id`.
     fn node(&self, id: NodeId) -> Result<&Self::Node>;

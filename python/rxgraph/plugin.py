@@ -12,14 +12,12 @@ from ._graph_tables import (
     ID_COL,
     SRC_COL,
     EdgeInput,
-    GraphTables,
     NodeInput,
     _LabeledTableBuilder,
     _attrs,
     _parse_edge,
     _parse_node,
     build_bidirectional_edges,
-    build_labeled_tables,
     normalize_table,
 )
 
@@ -184,12 +182,84 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 hash(dest)
                 parsed.append((src, dest, _attrs(attrs or {}, "edge")))
             for src, dest, attrs in parsed:
-                edge_id = len(builder.edge_srcs) // (2 if self._bidirectional else 1)
+                edge_id = builder.next_edge_label
+                builder.next_edge_label += 1
                 builder.add_edge(src, dest, attrs, edge_id)
                 if self._bidirectional:
                     builder.add_edge(dest, src, attrs, edge_id)
             if parsed:
                 self._builder_dirty = True
+
+        def remove_node(self, node: Hashable) -> None:
+            """Remove a node and all of its incident edges."""
+            builder = self._mutable_builder()
+            try:
+                node_id = builder.label_to_id[node]
+            except KeyError as exc:
+                raise ValueError(
+                    f"node label {node!r} is not present in the graph"
+                ) from exc
+            _ = self._inner
+            keep = [
+                i
+                for i, (src, dest) in enumerate(
+                    zip(builder.edge_srcs, builder.edge_dests)
+                )
+                if src != node_id and dest != node_id
+            ]
+            self._retain_edges(keep)
+            builder.id_to_label.pop(node_id)
+            builder.node_attrs.pop(node_id)
+            builder.label_to_id.clear()
+            builder.label_to_id.update(
+                (label, index) for index, label in enumerate(builder.id_to_label)
+            )
+            builder.edge_srcs = [src - (src > node_id) for src in builder.edge_srcs]
+            builder.edge_dests = [
+                dest - (dest > node_id) for dest in builder.edge_dests
+            ]
+            self._builder_dirty = True
+
+        def remove_edge(self, src: Hashable, dest: Hashable) -> None:
+            """Remove one edge between two nodes, including its reverse when bidirectional."""
+            builder = self._mutable_builder()
+            source = builder.label_to_id.get(src)
+            target = builder.label_to_id.get(dest)
+            matches = [
+                i
+                for i, pair in enumerate(zip(builder.edge_srcs, builder.edge_dests))
+                if pair == (source, target)
+            ]
+            if not matches:
+                raise ValueError(
+                    f"edge ({src!r}, {dest!r}) is not present in the graph"
+                )
+            _ = self._inner
+            selected = matches[0]
+            if builder.edge_id_to_label is None:
+                removed = {selected}
+            else:
+                label = builder.edge_id_to_label[selected]
+                removed = {
+                    i
+                    for i, edge_label in builder.edge_id_to_label.items()
+                    if edge_label == label
+                }
+            self._retain_edges(
+                [i for i in range(len(builder.edge_srcs)) if i not in removed]
+            )
+            self._builder_dirty = True
+
+        def _retain_edges(self, indices: list[int]) -> None:
+            builder = self._mutable_builder()
+            builder.edge_srcs = [builder.edge_srcs[i] for i in indices]
+            builder.edge_dests = [builder.edge_dests[i] for i in indices]
+            builder.edge_attrs = [builder.edge_attrs[i] for i in indices]
+            if builder.edge_id_to_label is not None:
+                builder.edge_id_to_label = {
+                    new: builder.edge_id_to_label[old]
+                    for new, old in enumerate(indices)
+                }
 
         @classmethod
         def from_edges(
@@ -198,8 +268,11 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             *,
             nodes: Iterable[NodeInput] | None = None,
         ) -> Self:
-            tables = build_labeled_tables(edges, nodes)
-            return cls._from_tables(tables)
+            graph = cls()
+            if nodes is not None:
+                graph.add_nodes_from(nodes)
+            graph.add_edges_from(edges)
+            return graph
 
         @classmethod
         def from_lazy(
@@ -275,19 +348,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             graph._lazy_edges = None
             graph._loaded_node_cols = None
             graph._loaded_edge_cols = None
-            return graph
-
-        @classmethod
-        def _from_tables(cls, tables: GraphTables) -> Self:
-            graph = cls.__new__(cls)
-            Graph.__init__(
-                graph,
-                tables.nodes,
-                tables.edges,
-                _label_to_id=tables.label_to_id,
-                _id_to_label=tables.id_to_label,
-                _edge_id_to_label=tables.edge_id_to_label,
-            )
             return graph
 
         @property
@@ -736,20 +796,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 edge_table,
                 _edge_id_to_label=edge_id_to_label,
             )
-
-        @classmethod
-        def from_edges(
-            cls,
-            edges: Iterable[EdgeInput],
-            *,
-            nodes: Iterable[NodeInput] | None = None,
-        ) -> Self:
-            tables = build_labeled_tables(
-                edges,
-                nodes,
-                bidirectional=True,
-            )
-            return cls._from_tables(tables)
 
     @dataclass(slots=True)
     class SearchPath:

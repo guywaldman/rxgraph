@@ -55,11 +55,11 @@ impl Graph {
     /// ```
     /// use rxgraph::{Graph, GraphId};
     ///
-    /// let graph = Graph::from_edges(["a", "b", "c"], [("ab", "a", "b")])?;
+    /// let graph = Graph::from_topology(["a", "b", "c"], [("ab", "a", "b")])?;
     /// assert_eq!(graph.shortest_path("a", "b")?, Some(vec![GraphId::Str("a"), GraphId::Str("b")]));
     /// # Ok::<(), anyhow::Error>(())
     /// ```
-    pub fn from_edges<'id, I: Into<GraphId<'id>>>(
+    pub fn from_topology<'id, I: Into<GraphId<'id>>>(
         nodes: impl IntoIterator<Item = I>,
         edges: impl IntoIterator<Item = (I, I, I)>,
     ) -> Result<Self> {

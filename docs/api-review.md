@@ -10,8 +10,8 @@ logic.
 
 | Surface | Decision | Direction |
 | --- | --- | --- |
-| `Graph::from_edges`, `from_rows`, `from_arrow`, `from_parquet`, `from_parquet_lazy` | Keep | These cover topology only, native rows, columnar memory, and eager or lazy files. Move `from_parquet_topology` behind the loader and plugin boundary. |
-| `Graph`, `PayloadGraph`, `PayloadStore`, `with_payload_store`, `topology()` | Keep | Preserve compact adjacency and pluggable payloads. Retire `with_payloads` once a borrowed-slice provider can reuse the constructor with the same length checks. Treat `InMemoryPayloads`, `ParquetPayloads`, and `PayloadBatch` as provider types. |
+| `Graph::from_topology`, `from_parts`, `from_arrow`, `from_parquet`, `from_parquet_lazy` | Consolidate | These currently distinguish topology-only, typed, and columnar construction. A unified graph should support nodes and edges with payloads without a separate constructor concept. |
+| `Graph`, `PayloadGraph`, `with_store`, `topology()` | Consolidate | Move payload ownership into the graph and retire the payload graph abstraction. `GraphStore` provides typed payloads and optional adjacency. Preserve compact adjacency, lazy loading, and implicit graphs. |
 | `native::GraphStore`, `OutgoingEdge` | Keep as an extension | Implement adjacency and typed payload access. Start ID resolution and external labels have defaults now. Aim for one adjacency access method that preserves direct CSR reads and lets streams resume partway through a node. Keep prefetch and dense counts optional. |
 | `GraphId`, `OwnedGraphId`, `NodeId`, `EdgeId`, counts and ID translation | Keep | External labels and compact graph-local IDs serve different callers. Use consistent ID names across contexts and results. Keep arbitrary row lookups available for kernels that join payloads. |
 | `bfs`, `dfs`, `ancestors_many`, `descendants_many`, `shortest_path`, degree queries, components | Keep | Each serves a distinct topology query. `reachable_nodes` was an alias for unrestricted BFS and is gone. |

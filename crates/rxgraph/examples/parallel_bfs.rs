@@ -132,7 +132,7 @@ fn main() -> Result<()> {
         ]
     });
 
-    let graph = Graph::from_rows(stations, routes)?;
+    let graph = Graph::from_parts(stations, routes)?;
     let kernel = TripKernel {
         destination,
         limit: Cost {

@@ -3,7 +3,7 @@ use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions, Transition
 
 #[test]
 fn build_and_search_without_arrow() -> Result<()> {
-    let graph = Graph::from_edges(
+    let graph = Graph::from_topology(
         ["isolated", "dest", "src"],
         [("first", "src", "dest"), ("parallel", "src", "dest")],
     )?;
@@ -31,11 +31,11 @@ fn build_and_search_without_arrow() -> Result<()> {
 
 #[test]
 fn from_edges_validates_ids_and_references() -> Result<()> {
-    assert_eq!(Graph::from_edges::<u64>([], [])?.node_count(), 0);
-    assert!(Graph::from_edges([1_u64, 1], []).is_err());
-    assert!(Graph::from_edges([1_u64], [(5, 1, 1), (5, 1, 1)]).is_err());
-    assert!(Graph::from_edges([1_u64], [(5, 1, 2)]).is_err());
-    assert!(Graph::from_edges([GraphId::Str("a"), GraphId::U64(1)], []).is_err());
+    assert_eq!(Graph::from_topology::<u64>([], [])?.node_count(), 0);
+    assert!(Graph::from_topology([1_u64, 1], []).is_err());
+    assert!(Graph::from_topology([1_u64], [(5, 1, 1), (5, 1, 1)]).is_err());
+    assert!(Graph::from_topology([1_u64], [(5, 1, 2)]).is_err());
+    assert!(Graph::from_topology([GraphId::Str("a"), GraphId::U64(1)], []).is_err());
     Ok(())
 }
 
@@ -58,7 +58,7 @@ impl native::Kernel for Cost {
 
 #[test]
 fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> Result<()> {
-    let graph = Graph::from_edges([10_u64, 20, 30], [(7, 20, 30), (8, 10, 20)])?;
+    let graph = Graph::from_topology([10_u64, 20, 30], [(7, 20, 30), (8, 10, 20)])?;
     let weights = [Weight(5), Weight(9)];
     assert!(graph.with_payloads(&[(), (), ()], &weights[..1]).is_err());
     let view = graph.with_payloads(&[(), (), ()], &weights)?;
@@ -79,11 +79,52 @@ fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> Result<()> {
 }
 
 #[test]
+fn custom_graph_store_can_supply_and_prefetch_payloads() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Store {
+        weight: Weight,
+        prefetches: AtomicUsize,
+    }
+    impl native::GraphStore for Store {
+        type Node = ();
+        type Edge = Weight;
+
+        fn node(&self, _: rxgraph::NodeId) -> Result<&()> {
+            Ok(&())
+        }
+
+        fn edge(&self, _: rxgraph::EdgeId) -> Result<&Weight> {
+            Ok(&self.weight)
+        }
+
+        fn prefetches_outgoing(&self) -> bool {
+            true
+        }
+
+        fn prefetch_payloads(&self, _: &Graph, sources: &[rxgraph::NodeId]) -> Result<()> {
+            self.prefetches.fetch_add(sources.len(), Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    let topology = Graph::from_topology([1_u64, 2], [(10, 1, 2)])?;
+    let graph = topology.with_store(Store {
+        weight: Weight(12),
+        prefetches: AtomicUsize::new(0),
+    });
+    let result = graph.search(Cost, SearchOptions::new([1_u64]))?;
+    assert_eq!(result.paths[0].state, 12);
+    assert!(graph.payloads().prefetches.load(Ordering::Relaxed) > 0);
+    Ok(())
+}
+
+#[test]
 fn row_graph_owns_ids_and_payloads_in_input_order() -> Result<()> {
     let graph = {
         let source = String::from("source");
         let target = String::from("target");
-        Graph::from_rows(
+        Graph::from_parts(
             [(target.as_str(), ()), (source.as_str(), ())],
             [("trip", source.as_str(), target.as_str(), Weight(9))],
         )?
@@ -95,6 +136,30 @@ fn row_graph_owns_ids_and_payloads_in_input_order() -> Result<()> {
     assert_eq!(path.nodes[1].external_id, Some(GraphId::Str("target")));
     assert_eq!(path.edges[0].external_id, Some(GraphId::Str("trip")));
     assert_eq!(path.edges[0].payload.0, 9);
+    Ok(())
+}
+
+#[test]
+fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> Result<()> {
+    let mut graph = Graph::from_parts(
+        [(10_u64, ()), (20, ()), (30, ())],
+        [(7, 20, 30, Weight(5)), (8, 10, 20, Weight(9))],
+    )?;
+    graph.add_node(40_u64, ())?;
+    graph.add_edge(9_u64, 20_u64, 40_u64, Weight(11))?;
+    assert!(graph.add_edge(9_u64, 10_u64, 20_u64, Weight(99)).is_err());
+    assert!(graph.add_node(10_u64, ()).is_err());
+    assert_eq!(graph.remove_edge(7_u64)?.unwrap().0, 5);
+    assert_eq!(
+        graph.search(Cost, SearchOptions::new([20_u64]))?.paths[0].state,
+        11
+    );
+    graph.remove_node(10_u64)?;
+    assert_eq!(
+        graph.search(Cost, SearchOptions::new([20_u64]))?.paths[0].state,
+        11
+    );
+    assert_eq!(graph.topology().edge_count(), 1);
     Ok(())
 }
 
@@ -138,7 +203,7 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> Result<()> {
         writer.close()?;
     }
 
-    let eager = Graph::from_rows(
+    let eager = Graph::from_parts(
         [("target", ()), ("start", ()), ("elsewhere", ())],
         [("trip", "start", "target", Weight(9))],
     )?;

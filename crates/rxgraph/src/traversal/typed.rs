@@ -38,7 +38,7 @@ use crate::{
     traversal::{
         SearchOptions, SearchStats, TargetOptions,
         engine::RunConfig,
-        native::{self, InMemoryPayloads, PayloadBatch, PayloadGraph, PayloadStore},
+        native::{self, GraphStore, InMemoryPayloads, PayloadGraph},
         ownership::Owner,
         stream::SearchCursor,
         timeout::Deadline,
@@ -895,7 +895,7 @@ where
     K::Edge: Send + Sync,
     K::State: serde::Serialize + Send + Sync,
 {
-    let store = graph.with_payload_store((nodes, edges));
+    let store = graph.with_store((nodes, edges));
     let adapter = TypedKernelAdapter::new(kernel);
     search_owned(&store, &adapter, run, optimizations)
 }
@@ -922,7 +922,7 @@ where
         kernel.node_fields(),
         kernel.edge_fields(),
     )?;
-    let store = graph.with_payload_store(payloads);
+    let store = graph.with_store(payloads);
     let adapter = TypedKernelAdapter::new(kernel);
     search_owned(&store, &adapter, run, optimizations)
 }
@@ -956,10 +956,9 @@ where
 
 trait TypedStore: native::GraphStore {
     const LOAD_PATH_PAYLOADS: bool;
-    fn update_stats(&self, stats: &mut SearchStats);
 }
 
-trait PluginPayloads: PayloadStore {
+trait PluginPayloads: GraphStore {
     const LOAD_PATH_PAYLOADS: bool = false;
 }
 
@@ -976,10 +975,6 @@ where
 
 impl<P: PluginPayloads> TypedStore for PayloadGraph<'_, P> {
     const LOAD_PATH_PAYLOADS: bool = P::LOAD_PATH_PAYLOADS;
-
-    fn update_stats(&self, stats: &mut SearchStats) {
-        self.payloads().update_stats(stats);
-    }
 }
 
 /// Project directly from traversal state, avoiding intermediate typed path/state copies.
@@ -1646,7 +1641,7 @@ impl<N, E> ParquetPayloads<N, E> {
     }
 }
 
-impl<N, E> PayloadStore for ParquetPayloads<N, E>
+impl<N, E> GraphStore for ParquetPayloads<N, E>
 where
     N: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
     E: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
@@ -1662,16 +1657,30 @@ where
         self.edges.get(id as usize)
     }
 
-    fn prefetches(&self) -> bool {
+    fn prefetches_outgoing(&self) -> bool {
         !self.nodes.fields.is_empty() || !self.edges.fields.is_empty()
     }
 
-    fn prefetch(&self, batch: PayloadBatch<'_>) -> Result<()> {
+    fn prefetch_payloads(&self, graph: &Graph, sources: &[NodeId]) -> Result<()> {
         if !self.nodes.fields.is_empty() {
-            self.nodes.fill(batch.nodes().map(|id| id as usize))?;
+            self.nodes.fill(
+                sources
+                    .iter()
+                    .copied()
+                    .flat_map(|src| {
+                        let (_, destinations) = graph.repo.outgoing_slice(src);
+                        std::iter::once(src).chain(destinations.iter().copied())
+                    })
+                    .map(|id| id as usize),
+            )?;
         }
         if !self.edges.fields.is_empty() {
-            self.edges.fill(batch.edges().map(|id| id as usize))?;
+            self.edges.fill(
+                sources
+                    .iter()
+                    .flat_map(|&src| graph.repo.outgoing_slice(src).0.iter().copied())
+                    .map(|id| id as usize),
+            )?;
         }
         Ok(())
     }

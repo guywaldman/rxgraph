@@ -117,13 +117,39 @@ def test_tuple_labels_and_duplicate_nodes():
 
 
 @pytest.mark.parametrize("graph_type", [rxg.Graph, rxg.DiGraph])
-def test_existing_from_edges_graph_is_not_mutable(graph_type):
+def test_from_edges_graph_supports_mutation(graph_type):
     graph = graph_type.from_edges([("a", "b")])
-    with pytest.raises(TypeError, match="mutat"):
-        graph.add_node("c")
-    with pytest.raises(TypeError, match="mutat"):
-        graph.add_edge("b", "c")
+    graph.add_node("c")
+    graph.add_edge("b", "c")
+    assert graph.shortest_path("a", "c") == ["a", "b", "c"]
+    graph.remove_edge("a", "b")
+    assert graph.shortest_path("a", "c") is None
+    graph.remove_node("b")
     assert graph.node_count == 2
+    assert graph.edge_count == 0
+
+
+def test_bidirectional_removal_keeps_parallel_edges_distinct():
+    graph = rxg.DiGraph.from_edges([("a", "b"), ("a", "b")])
+    graph.remove_edge("a", "b")
+    graph.add_edge("b", "c")
+    graph.remove_edge("b", "a")
+    assert graph.edge_count == 2
+    assert graph.shortest_path("c", "b") == ["c", "b"]
+
+
+def test_removing_node_preserves_existing_stream_snapshot():
+    graph = rxg.Graph.from_edges([("a", "b", {"cost": 1}), ("b", "t", {"cost": 1})])
+    options = dict(
+        start_nodes=["a"],
+        kernel="weighted_budget",
+        params={"weight_col": "cost", "budget": 10, "target": "t"},
+        parallel=False,
+    )
+    stream = graph.search_batches(**options, batch_size=1)
+    graph.remove_node("b")
+    assert [path.nodes for batch in stream for path in batch] == [["a", "b", "t"]]
+    assert graph.search(**options).paths == []
 
 
 @pytest.mark.parametrize("source", ["table", "lazy", "parquet"])

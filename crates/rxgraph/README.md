@@ -8,7 +8,7 @@ Fast graph algorithms and stateful path search for Rust and Python.
 use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions};
 
 fn main() -> anyhow::Result<()> {
-    let graph = Graph::from_edges(
+    let graph = Graph::from_topology(
         ["a", "b", "c"],
         [("ab", "a", "b"), ("bc", "b", "c")],
     )?;
@@ -27,7 +27,7 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-`Graph::from_edges` takes all node IDs and `(edge_id, source, destination)`
+`Graph::from_topology` takes all node IDs and `(edge_id, source, destination)`
 tuples. Use `u64` IDs or string IDs throughout. The graph supports isolated
 nodes, self-loops, and parallel edges.
 
@@ -46,16 +46,19 @@ methods, and `weakly_connected_components`.
 Build a typed graph by providing each node and edge row once.
 
 ```rust,ignore
-let graph = Graph::from_rows(
+let graph = Graph::from_parts(
     [(1_u64, station_a), (2, station_b)],
     [(10_u64, 1, 2, route)],
 )?;
 let result = graph.search(TripKernel { destination: 2, limit }, options)?;
 ```
 
-`Graph::from_rows` stores the payloads in memory. A `native::Kernel` reads
+`Graph::from_parts` stores the payloads in memory. A `native::Kernel` reads
 them through its context. The [parallel BFS example](examples/parallel_bfs.rs)
 uses station and route metadata to track travel time and fare.
+The resulting graph supports `add_node`, `add_edge`, `remove_node`, and
+`remove_edge`. Each edit rebuilds its compact topology, and node removal also
+removes incident edges.
 
 ```sh
 cargo run -p rxgraph --example parallel_bfs
@@ -67,9 +70,9 @@ payload reads in serial searches. Payload types implement
 `TryFrom<ArrowRow<'_>>`, and decoded rows stay cached for the graph's
 lifetime. Searches over in-memory rows can run in parallel.
 
-For custom storage, implement `native::PayloadStore` and attach it with
-`graph.with_payload_store(store)`. The provider supplies rows by internal ID
-and can implement batched prefetch. `graph.topology()` on a typed graph gives
+For custom storage, implement `native::GraphStore` and attach it with
+`graph.with_store(store)`. The store supplies rows by internal ID and can
+implement batched prefetch. `graph.topology()` on a typed graph gives
 access to topology algorithms. When a backend also owns adjacency, it can
 implement `native::GraphStore`. The [infinite grid example](examples/infinite_graph.rs)
 generates neighbors on demand and searches with a depth limit.
