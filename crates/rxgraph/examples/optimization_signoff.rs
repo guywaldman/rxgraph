@@ -280,7 +280,7 @@ fn main() -> AnyResult<()> {
         let cold = Instant::now();
         let _ = f
             .graph
-            .ancestors_many_u64(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?;
+            .ancestors_many(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?;
         let cold = cold.elapsed().as_secs_f64();
         let runs = (0..7)
             .map(|a| run::<true>(&f, strategy, a))
@@ -300,7 +300,7 @@ fn main() -> AnyResult<()> {
         if matches!(arm, 2 | 4 | 5 | 6) {
             black_box(
                 f.graph
-                    .ancestors_many_u64(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?,
+                    .ancestors_many(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?,
             );
         }
         let warm = Instant::now();

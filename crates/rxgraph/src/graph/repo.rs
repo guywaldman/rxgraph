@@ -170,10 +170,12 @@ enum Identity {
 }
 
 impl Identity {
+    #[cfg(any(feature = "python", test))]
     fn is_contiguous_u64(&self) -> bool {
         matches!(self, Self::U64Contiguous { .. })
     }
 
+    #[cfg(any(feature = "python", test))]
     fn internal_node_u64(&self, external: u64) -> Option<NodeId> {
         match self {
             Self::U64Contiguous { node_count, .. } if (external as usize) < *node_count => {
@@ -184,6 +186,7 @@ impl Identity {
         }
     }
 
+    #[cfg(any(feature = "python", test))]
     fn external_node_u64(&self, internal: NodeId) -> Option<u64> {
         match self {
             Self::U64Contiguous { node_count, .. } if (internal as usize) < *node_count => {
@@ -237,10 +240,12 @@ impl Identity {
 }
 
 impl Repo {
+    #[cfg(any(feature = "python", test))]
     pub(crate) fn is_contiguous_u64(&self) -> bool {
         self.identity.is_contiguous_u64()
     }
 
+    #[cfg(any(feature = "python", test))]
     pub(crate) fn has_u64_ids(&self) -> bool {
         matches!(
             self.identity,
@@ -294,10 +299,12 @@ impl Repo {
         &self.edges
     }
 
+    #[cfg(any(feature = "python", test))]
     pub(crate) fn internal_node_u64(&self, external: u64) -> Option<NodeId> {
         self.identity.internal_node_u64(external)
     }
 
+    #[cfg(any(feature = "python", test))]
     pub(crate) fn external_node_u64(&self, internal: NodeId) -> Option<u64> {
         self.identity.external_node_u64(internal)
     }

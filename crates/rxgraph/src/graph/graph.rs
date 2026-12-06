@@ -13,7 +13,9 @@
 use std::result::Result;
 use std::{path::PathBuf, sync::Arc};
 
-use anyhow::{Context, anyhow};
+#[cfg(any(feature = "python", test))]
+use anyhow::Context;
+use anyhow::anyhow;
 use arrow::record_batch::RecordBatch;
 
 use crate::{
@@ -171,7 +173,8 @@ impl<T> Graph<T> {
     /// Fast breadth-first traversal for integer-ID graphs.
     ///
     /// Returns `Ok(None)` when the graph uses string IDs or `start` is missing.
-    pub fn bfs_u64(
+    #[cfg(feature = "python")]
+    pub(crate) fn bfs_u64(
         &self,
         start: u64,
         max_depth: Option<usize>,
@@ -200,7 +203,8 @@ impl<T> Graph<T> {
     /// Fast depth-first traversal for integer-ID graphs.
     ///
     /// Returns `Ok(None)` when the graph uses string IDs or `start` is missing.
-    pub fn dfs_u64(
+    #[cfg(feature = "python")]
+    pub(crate) fn dfs_u64(
         &self,
         start: u64,
         max_depth: Option<usize>,
@@ -216,13 +220,13 @@ impl<T> Graph<T> {
     /// Targets are excluded, even when reachable through a cycle. Duplicate
     /// targets are ignored; missing targets return an error. Uses the cached
     /// incoming CSR without constructing a reversed graph.
-    pub fn ancestors_many(
+    pub fn ancestors_many<'id, I: Copy + Into<GraphId<'id>>>(
         &self,
-        targets: &[GraphId<'_>],
+        targets: &[I],
     ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
         let targets = targets
             .iter()
-            .map(|&target| self.required_internal_node(target))
+            .map(|&target| self.required_internal_node(target.into()))
             .collect::<Result<Vec<_>, crate::GraphError>>()?;
         Ok(self
             .walk_many(targets, true)
@@ -234,7 +238,8 @@ impl<T> Graph<T> {
     /// Integer-ID variant of [`Self::ancestors_many`].
     ///
     /// Returns `Ok(None)` for string-ID graphs or if any target is missing.
-    pub fn ancestors_many_u64(
+    #[cfg(any(feature = "python", test))]
+    pub(crate) fn ancestors_many_u64(
         &self,
         targets: &[u64],
     ) -> Result<Option<Vec<u64>>, crate::GraphError> {
@@ -255,13 +260,13 @@ impl<T> Graph<T> {
     ///
     /// Sources are excluded, even when reachable through a cycle. Duplicate
     /// sources are ignored; missing sources return an error. Uses outgoing CSR.
-    pub fn descendants_many(
+    pub fn descendants_many<'id, I: Copy + Into<GraphId<'id>>>(
         &self,
-        sources: &[GraphId<'_>],
+        sources: &[I],
     ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
         let sources = sources
             .iter()
-            .map(|&source| self.required_internal_node(source))
+            .map(|&source| self.required_internal_node(source.into()))
             .collect::<Result<Vec<_>, crate::GraphError>>()?;
         Ok(self
             .walk_many(sources, false)
@@ -273,7 +278,8 @@ impl<T> Graph<T> {
     /// Integer-ID variant of [`Self::descendants_many`].
     ///
     /// Returns `Ok(None)` for string-ID graphs or if any source is missing.
-    pub fn descendants_many_u64(
+    #[cfg(any(feature = "python", test))]
+    pub(crate) fn descendants_many_u64(
         &self,
         sources: &[u64],
     ) -> Result<Option<Vec<u64>>, crate::GraphError> {
@@ -337,7 +343,8 @@ impl<T> Graph<T> {
     /// Returns `Ok(None)` when either endpoint is missing or the graph uses
     /// string IDs. Returns `Ok(Some(None))` when both endpoints exist but no
     /// directed path connects them.
-    pub fn shortest_path_u64(
+    #[cfg(feature = "python")]
+    pub(crate) fn shortest_path_u64(
         &self,
         source: u64,
         target: u64,
@@ -442,7 +449,8 @@ impl<T> Graph<T> {
     /// Fast weak-component query for integer-ID graphs.
     ///
     /// Returns `None` for string-ID graphs.
-    pub fn weakly_connected_components_u64(&self) -> Option<Vec<Vec<u64>>> {
+    #[cfg(feature = "python")]
+    pub(crate) fn weakly_connected_components_u64(&self) -> Option<Vec<Vec<u64>>> {
         let mut visited = vec![0u8; self.node_count()];
         let mut components = Vec::new();
         // Reused across components to reduce allocations.
@@ -501,6 +509,7 @@ impl<T> Graph<T> {
             .expect("internal node must map to external id")
     }
 
+    #[cfg(any(feature = "python", test))]
     fn materialize_nodes_u64(
         &self,
         nodes: Vec<NodeId>,
@@ -508,6 +517,7 @@ impl<T> Graph<T> {
         self.materialize_nodes_u64_slice(&nodes).map(Some)
     }
 
+    #[cfg(any(feature = "python", test))]
     fn materialize_nodes_u64_slice(&self, nodes: &[NodeId]) -> Result<Vec<u64>, crate::GraphError> {
         nodes
             .iter()
@@ -515,6 +525,7 @@ impl<T> Graph<T> {
             .collect::<Result<Vec<_>, crate::GraphError>>()
     }
 
+    #[cfg(any(feature = "python", test))]
     fn node_to_u64(&self, node: NodeId) -> Result<u64, crate::GraphError> {
         if self.repo.is_contiguous_u64() {
             return Ok(node as u64);
@@ -655,6 +666,7 @@ impl<T> Graph<T> {
         path
     }
 
+    #[cfg(feature = "python")]
     fn materialize_path_u64(
         &self,
         source: NodeId,
@@ -714,6 +726,14 @@ mod tests {
         ] {
             let ids: Vec<_> = seeds.iter().copied().map(GraphId::U64).collect();
             assert_eq!(
+                graph.ancestors_many(&seeds).unwrap(),
+                graph.ancestors_many(&ids).unwrap()
+            );
+            assert_eq!(
+                graph.descendants_many(&seeds).unwrap(),
+                graph.descendants_many(&ids).unwrap()
+            );
+            assert_eq!(
                 graph.ancestors_many_u64(&seeds).unwrap(),
                 Some(ancestors.clone())
             );
@@ -749,6 +769,14 @@ mod tests {
         )
         .unwrap();
         let graph = Graph::from_arrow(nodes, edges).unwrap();
+        assert_eq!(
+            graph.ancestors_many(&["c", "d"]).unwrap(),
+            vec![GraphId::Str("b"), GraphId::Str("a")]
+        );
+        assert_eq!(
+            graph.descendants_many(&["b", "a"]).unwrap(),
+            vec![GraphId::Str("c"), GraphId::Str("d")]
+        );
         assert_eq!(
             graph
                 .ancestors_many(&[GraphId::Str("c"), GraphId::Str("d")])
