@@ -5,6 +5,7 @@
 //! RX_RECONV_SCALE=1 selects the million-path suite (7 samples, >=2s per window).
 //! Each timed search starts with an empty cache and materializes/drops all paths.
 
+use std::result::Result;
 #[path = "reconvergence_bench/scale.rs"]
 pub(crate) mod scale;
 
@@ -21,11 +22,12 @@ use std::{
     time::Instant,
 };
 
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, BooleanArray, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, EdgeField, EdgeId, Graph, GraphId, GraphPath, Kernel, NodeId, RunOptions, SearchStats,
-    Transition, TraversalStrategy,
+    EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchStats, Transition,
+    TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::EdgeField,
 };
 use serde_json::{Value as Json, json};
 
@@ -73,9 +75,9 @@ fn case(
     edges: &[(u64, u64, u64, u64)],
     route_bits: u64,
     paths: usize,
-) -> Result<Case> {
+) -> AnyResult<Case> {
     let column = |v: Vec<u64>| Arc::new(UInt64Array::from(v)) as ArrayRef;
-    let graph = Graph::new(
+    let graph = Graph::from_arrow(
         RecordBatch::try_from_iter([("id", column((0..nodes).collect()))])?,
         RecordBatch::try_from_iter([
             ("id", column((0..edges.len() as u64).collect())),
@@ -104,7 +106,7 @@ fn case(
     })
 }
 
-fn diamonds(depth: u64, route_bits: u64) -> Result<Case> {
+fn diamonds(depth: u64, route_bits: u64) -> AnyResult<Case> {
     let mut edges = Vec::new();
     for i in 0..depth {
         let merge = 3 * i;
@@ -118,7 +120,7 @@ fn diamonds(depth: u64, route_bits: u64) -> Result<Case> {
     case(3 * depth + 1, 3 * depth, &edges, route_bits, 1 << depth)
 }
 
-fn funnel(branches: u64, tail: u64) -> Result<Case> {
+fn funnel(branches: u64, tail: u64) -> AnyResult<Case> {
     let merge = branches + 1;
     let mut edges = Vec::new();
     for i in 1..=branches {
@@ -128,7 +130,7 @@ fn funnel(branches: u64, tail: u64) -> Result<Case> {
     case(merge + tail + 1, merge + tail, &edges, 0, branches as usize)
 }
 
-fn tree(depth: u64) -> Result<Case> {
+fn tree(depth: u64) -> AnyResult<Case> {
     let mut edges = Vec::new();
     for step in 0..depth {
         for node in ((1 << step) - 1)..((1 << (step + 1)) - 1) {
@@ -166,7 +168,7 @@ pub(crate) struct WorkKernel<'a, const W: usize, const COUNT: bool> {
 
 impl<const W: usize, const COUNT: bool> Kernel for WorkKernel<'_, W, COUNT> {
     type State = State<W>;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<Self::State> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<Self::State, rxgraph::GraphError> {
         Ok(State {
             depth: 0,
             route: 0,
@@ -174,7 +176,10 @@ impl<const W: usize, const COUNT: bool> Kernel for WorkKernel<'_, W, COUNT> {
             carried: [19; W],
         })
     }
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
         if COUNT {
             self.calls.fetch_add(1, Ordering::Relaxed);
         }
@@ -207,10 +212,17 @@ struct Memo<'a, const W: usize, const COUNT: bool> {
 }
 impl<const W: usize, const COUNT: bool> Kernel for Memo<'_, W, COUNT> {
     type State = State<W>;
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        graph: &Graph,
+        start: NodeId,
+    ) -> Result<Self::State, rxgraph::GraphError> {
         self.inner.initial_state(graph, start)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
         let key = (cx.edge(), *cx.state());
         let mut cache = self.shards[cx.edge() as usize % self.shards.len()]
             .lock()
@@ -232,10 +244,17 @@ struct WorkerMemo<'a, const W: usize, const COUNT: bool> {
 }
 impl<const W: usize, const COUNT: bool> Kernel for WorkerMemo<'_, W, COUNT> {
     type State = State<W>;
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        graph: &Graph,
+        start: NodeId,
+    ) -> Result<Self::State, rxgraph::GraphError> {
         self.inner.initial_state(graph, start)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
         WORKER_CACHE.with(|slot| {
             let mut slot = slot.borrow_mut();
             if slot
@@ -310,11 +329,11 @@ fn normalize<const W: usize>(paths: Vec<GraphPath<'_, State<W>>>) -> Vec<Row<W>>
 fn execute<const W: usize, const COUNT: bool>(
     case: &Case,
     payload: &[u64],
-    run: &RunOptions,
+    run: &SearchOptions,
     mode: CacheMode,
     stream: bool,
     reject_depth: Option<u64>,
-) -> Result<Audit<W>> {
+) -> AnyResult<Audit<W>> {
     let calls = AtomicUsize::new(0);
     let kernel = WorkKernel::<W, COUNT> {
         case,
@@ -332,14 +351,14 @@ fn execute<const W: usize, const COUNT: bool>(
     macro_rules! search {
         ($kernel:expr) => {{
             if stream {
-                let mut cursor = case.graph.search_batches_with($kernel, run.clone(), 1)?;
+                let mut cursor = case.graph.search_batches($kernel, run.clone(), 1)?;
                 let mut paths = Vec::new();
                 for batch in cursor.by_ref() {
                     paths.extend(batch?);
                 }
                 (paths, cursor.stats())
             } else {
-                let result = case.graph.search_with($kernel, run.clone())?;
+                let result = case.graph.search($kernel, run.clone())?;
                 (result.paths, result.stats)
             }
         }};
@@ -384,8 +403,8 @@ fn execute<const W: usize, const COUNT: bool>(
     Ok(audit)
 }
 
-fn options(strategy: TraversalStrategy, parallel: bool, limit: Option<usize>) -> RunOptions {
-    RunOptions {
+fn options(strategy: TraversalStrategy, parallel: bool, limit: Option<usize>) -> SearchOptions {
+    SearchOptions {
         start_nodes: vec![0_u64.into()],
         strategy,
         parallel,
@@ -394,7 +413,7 @@ fn options(strategy: TraversalStrategy, parallel: bool, limit: Option<usize>) ->
     }
 }
 
-fn verify() -> Result<()> {
+fn verify() -> AnyResult<()> {
     let cyclic = case(
         5,
         4,
@@ -466,10 +485,10 @@ fn bench<const W: usize>(
     name: &str,
     case: &Case,
     work: usize,
-    run: RunOptions,
+    run: SearchOptions,
     samples: usize,
     mode: CacheMode,
-) -> Result<Json> {
+) -> AnyResult<Json> {
     let payload = (0..work)
         .map(|i| (i as u64 + 1).wrapping_mul(0xd6e8_feb8_6659_fd93))
         .collect::<Vec<_>>();
@@ -555,7 +574,7 @@ fn bench<const W: usize>(
     }))
 }
 
-fn main() -> Result<()> {
+fn main() -> AnyResult<()> {
     if std::env::var("RX_RECONV_SCALE").as_deref() == Ok("1") {
         return scale::run();
     }
@@ -575,7 +594,7 @@ fn main() -> Result<()> {
         value => anyhow::bail!("unknown cache mode {value}"),
     };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
-    let rows = pool.install(|| -> Result<Vec<Json>> {
+    let rows = pool.install(|| -> AnyResult<Vec<Json>> {
         verify()?;
         let cases = [
             ("diamonds-shared", diamonds(12, 0)?),

@@ -4,16 +4,17 @@
 //! the Python benchmark runner owns profile selection, cached data preparation,
 //! result reporting, and raw-sample persistence for every benchmark family.
 
+use std::result::Result;
 use std::{
     env, fs,
     path::{Path, PathBuf},
     time::Instant,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result as AnyResult, bail};
 use rxgraph::{
-    DslExpr as e, DslKernel, EdgeCtx, EdgeField, Graph, GraphId, Kernel, NodeId, RunOptions,
-    Transition, TraversalConfigBuilder, TraversalStrategy, Value,
+    DslExpr as e, DslKernel, Graph, GraphId, NodeId, SearchOptions, Transition, TraversalStrategy,
+    Value, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::EdgeField,
 };
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -34,11 +35,18 @@ struct BoundKernel {
 impl Kernel for BoundKernel {
     type State = SearchState;
 
-    fn initial_state(&self, _graph: &Graph, _start: NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        _graph: &Graph,
+        _start: NodeId,
+    ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(SearchState { spent: 0 })
     }
 
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
         if !cx.edge_field(&self.allowed).unwrap_or(false) {
             return Ok(Transition::Reject);
         }
@@ -48,6 +56,7 @@ impl Kernel for BoundKernel {
             self.target,
             self.budget,
         )
+        .map_err(Into::into)
     }
 }
 
@@ -56,7 +65,7 @@ fn transition(
     cost: u64,
     target: u64,
     budget: u64,
-) -> Result<Transition<SearchState>> {
+) -> AnyResult<Transition<SearchState>> {
     let state = SearchState {
         spent: cx.state().spent + cost,
     };
@@ -77,7 +86,7 @@ struct Workload {
 }
 
 impl Workload {
-    fn load(manifest: &Path) -> Result<Self> {
+    fn load(manifest: &Path) -> AnyResult<Self> {
         let metadata: JsonValue = serde_json::from_slice(
             &fs::read(manifest).with_context(|| format!("read {}", manifest.display()))?,
         )?;
@@ -107,27 +116,19 @@ impl Workload {
         })
     }
 
-    fn run(&self, strategy: TraversalStrategy, parallel: bool, first: bool) -> RunOptions {
-        RunOptions {
+    fn run(&self, strategy: TraversalStrategy, parallel: bool, first: bool) -> SearchOptions {
+        SearchOptions {
             start_nodes: self.starts.clone(),
             max_depth: Some(self.depth),
             max_paths: Some(if first { 1 } else { self.starts.len() }),
             strategy,
-            max_visits_per_node: 1,
             parallel,
-            intermediate_states: false,
-            progress: false,
-            timeout: None,
+            ..SearchOptions::default()
         }
     }
 
-    fn dsl_config(
-        &self,
-        strategy: TraversalStrategy,
-        parallel: bool,
-        first: bool,
-    ) -> rxgraph::TraversalConfig {
-        let kernel = DslKernel::new(
+    fn dsl_kernel(&self) -> DslKernel {
+        DslKernel::new(
             e::edge("allowed").and(
                 e::state("spent")
                     .plus(e::edge("cost"))
@@ -136,19 +137,11 @@ impl Workload {
             [("spent".to_owned(), e::state("spent").plus(e::edge("cost")))],
             e::dest_id().eq(e::uint_lit(self.graph.node_count() as u64 - 1)),
             [("spent".to_owned(), Value::U64(0))],
-        );
-        TraversalConfigBuilder::new(kernel)
-            .with_start_nodes(self.starts.clone())
-            .with_max_depth(self.depth)
-            .with_max_paths(if first { 1 } else { self.starts.len() })
-            .with_max_visits_per_node(1)
-            .with_strategy(strategy)
-            .with_parallelism(parallel)
-            .build()
+        )
     }
 }
 
-fn spec_usize(spec: &JsonValue, field: &str) -> Result<usize> {
+fn spec_usize(spec: &JsonValue, field: &str) -> AnyResult<usize> {
     spec.get(field)
         .and_then(JsonValue::as_u64)
         .map(|value| value as usize)
@@ -166,7 +159,7 @@ struct Outcome {
     stopped_paths: usize,
 }
 
-fn ids(nodes: &[GraphId<'_>]) -> Result<Vec<u64>> {
+fn ids(nodes: &[GraphId<'_>]) -> AnyResult<Vec<u64>> {
     nodes
         .iter()
         .map(|id| match id {
@@ -176,7 +169,7 @@ fn ids(nodes: &[GraphId<'_>]) -> Result<Vec<u64>> {
         .collect()
 }
 
-fn native_outcome(result: rxgraph::SearchResult<'_, SearchState>) -> Result<Outcome> {
+fn native_outcome(result: rxgraph::SearchResult<'_, SearchState>) -> AnyResult<Outcome> {
     let mut paths = Vec::with_capacity(result.paths.len());
     let mut spent = Vec::with_capacity(result.paths.len());
     for path in result.paths {
@@ -196,7 +189,7 @@ fn native_outcome(result: rxgraph::SearchResult<'_, SearchState>) -> Result<Outc
     })
 }
 
-fn dsl_outcome(result: rxgraph::SearchResult<'_>) -> Result<Outcome> {
+fn dsl_outcome(result: rxgraph::SearchResult<'_>) -> AnyResult<Outcome> {
     let mut paths = Vec::with_capacity(result.paths.len());
     let mut spent = Vec::with_capacity(result.paths.len());
     for path in result.paths {
@@ -224,7 +217,7 @@ fn dsl_outcome(result: rxgraph::SearchResult<'_>) -> Result<Outcome> {
     })
 }
 
-fn native_first(result: rxgraph::FirstResult<'_, SearchState>) -> Result<Outcome> {
+fn native_first(result: rxgraph::FirstResult<'_, SearchState>) -> AnyResult<Outcome> {
     let mut paths = Vec::new();
     let mut spent = Vec::new();
     if let Some(path) = result.path {
@@ -242,7 +235,7 @@ fn native_first(result: rxgraph::FirstResult<'_, SearchState>) -> Result<Outcome
     })
 }
 
-fn dsl_first(result: rxgraph::FirstResult<'_>) -> Result<Outcome> {
+fn dsl_first(result: rxgraph::FirstResult<'_>) -> AnyResult<Outcome> {
     let mut paths = Vec::new();
     let mut spent = Vec::new();
     if let Some(path) = result.path {
@@ -299,7 +292,7 @@ struct Case<'a> {
     engine: &'a str,
     operation: &'a str,
     parallel: bool,
-    run: Box<dyn Fn() -> Result<Outcome> + 'a>,
+    run: Box<dyn Fn() -> AnyResult<Outcome> + 'a>,
 }
 
 fn checked_case(
@@ -307,7 +300,7 @@ fn checked_case(
     expected: &Outcome,
     warmups: usize,
     runs: usize,
-) -> Result<CaseReport> {
+) -> AnyResult<CaseReport> {
     let preflight = (case.run)()?;
     validate_outcome(case.name, &preflight)?;
     if preflight.paths != expected.paths || preflight.spent != expected.spent {
@@ -350,7 +343,7 @@ fn checked_case(
     })
 }
 
-fn validate_outcome(name: &str, outcome: &Outcome) -> Result<()> {
+fn validate_outcome(name: &str, outcome: &Outcome) -> AnyResult<()> {
     if outcome.accepted_edges + outcome.rejected_edges != outcome.evaluated_edges {
         bail!("{name} reported inconsistent evaluated-edge counters");
     }
@@ -363,7 +356,7 @@ fn validate_outcome(name: &str, outcome: &Outcome) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+fn main() -> AnyResult<()> {
     let args = Args::parse()?;
     if rayon::current_num_threads() < 2 {
         bail!("core benchmark requires at least two Rayon workers");
@@ -379,7 +372,7 @@ fn main() -> Result<()> {
     // deliberately below the engine's parallel threshold, so do not publish
     // misleading rows that requested Rayon but ran serially.
     let run_parallel = spec.get("profile").and_then(JsonValue::as_str) != Some("quick");
-    let expected = native_outcome(workload.graph.search_paths_with(
+    let expected = native_outcome(workload.graph.search(
         workload.bound.clone(),
         workload.run(TraversalStrategy::DepthFirst, false, false),
     )?)?;
@@ -390,7 +383,7 @@ fn main() -> Result<()> {
             workload.starts.len()
         );
     }
-    let expected_first = native_first(workload.graph.search_first_with(
+    let expected_first = native_first(workload.graph.search_first(
         workload.bound.clone(),
         workload.run(TraversalStrategy::BreadthFirst, false, true),
     )?)?;
@@ -433,11 +426,10 @@ fn main() -> Result<()> {
                         operation: label,
                         parallel,
                         run: Box::new(|| {
-                            dsl_outcome(
-                                workload
-                                    .graph
-                                    .search(workload.dsl_config(strategy, parallel, false))?,
-                            )
+                            dsl_outcome(workload.graph.search(
+                                workload.dsl_kernel(),
+                                workload.run(strategy, parallel, false),
+                            )?)
                         }),
                     },
                     &expected,
@@ -453,7 +445,7 @@ fn main() -> Result<()> {
                         operation: label,
                         parallel,
                         run: Box::new(|| {
-                            native_outcome(workload.graph.search_paths_with(
+                            native_outcome(workload.graph.search(
                                 workload.bound.clone(),
                                 workload.run(strategy, parallel, false),
                             )?)
@@ -472,11 +464,10 @@ fn main() -> Result<()> {
         "search_first",
         false,
         &expected_first,
-        || dsl_first(workload.graph.search_first(workload.dsl_config(
-            TraversalStrategy::BreadthFirst,
-            false,
-            true
-        ))?)
+        || dsl_first(workload.graph.search_first(
+            workload.dsl_kernel(),
+            workload.run(TraversalStrategy::BreadthFirst, false, true)
+        )?)
     );
     add!(
         "native-bound/search_first/serial",
@@ -484,7 +475,7 @@ fn main() -> Result<()> {
         "search_first",
         false,
         &expected_first,
-        || native_first(workload.graph.search_first_with(
+        || native_first(workload.graph.search_first(
             workload.bound.clone(),
             workload.run(TraversalStrategy::BreadthFirst, false, true)
         )?)
@@ -513,7 +504,7 @@ struct Args {
 }
 
 impl Args {
-    fn parse() -> Result<Self> {
+    fn parse() -> AnyResult<Self> {
         let mut values = env::args().skip(1);
         let mut manifest = None;
         let mut output = None;

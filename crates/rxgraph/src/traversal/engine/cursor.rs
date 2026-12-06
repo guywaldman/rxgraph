@@ -8,6 +8,7 @@ pub(crate) struct Cursor<S, C> {
     cfg: RunConfig,
     arena: Vec<PathEntry<S>>,
     frames: Vec<DfsFrame>,
+    pending_dfs: Option<NodeId>,
     frontier: VecDeque<usize>,
     bfs_slots: BfsSlots,
     bfs_edge: usize,
@@ -17,6 +18,7 @@ pub(crate) struct Cursor<S, C> {
     next_start: usize,
     visits: Option<SparseVisits>,
     cache: Option<C>,
+    emitted: usize,
     initialized: bool,
     done: bool,
     pub(crate) stats: SearchStats,
@@ -72,6 +74,7 @@ impl<S: Clone, C> Cursor<S, C> {
             cfg: run,
             arena: Vec::new(),
             frames: Vec::new(),
+            pending_dfs: None,
             frontier: VecDeque::new(),
             bfs_slots: BfsSlots::default(),
             bfs_edge: 0,
@@ -81,6 +84,7 @@ impl<S: Clone, C> Cursor<S, C> {
             next_start: 0,
             visits: None,
             cache: None,
+            emitted: 0,
             initialized: false,
             done: false,
             stats: SearchStats::default(),
@@ -93,6 +97,7 @@ impl<S: Clone, C> Cursor<S, C> {
         self.done = true;
         self.arena = Vec::new();
         self.frames = Vec::new();
+        self.pending_dfs = None;
         self.frontier = VecDeque::new();
         self.bfs_slots = BfsSlots::default();
         self.visits = None;
@@ -188,13 +193,11 @@ impl<S: Clone, C> Cursor<S, C> {
         Ok(paths)
     }
     fn at_limit(&self) -> bool {
-        self.cfg
-            .max_paths
-            .is_some_and(|n| self.stats.stopped_paths >= n)
+        self.cfg.max_paths.is_some_and(|n| self.emitted >= n)
     }
     fn batch_limit(&self, requested: usize) -> usize {
         self.cfg.max_paths.map_or(requested, |max| {
-            requested.min(max.saturating_sub(self.stats.stopped_paths))
+            requested.min(max.saturating_sub(self.emitted))
         })
     }
     fn accept<A: SearchAdapter<State = S, Cache = C>, const BFS: bool>(
@@ -208,23 +211,31 @@ impl<S: Clone, C> Cursor<S, C> {
         self.stats.accepted_edges += 1;
         self.stats.path_entries += 1;
         self.stats.max_depth = self.stats.max_depth.max(depth);
-        if !edge.stop && depth >= self.cfg.max_depth {
+        let action = edge.action;
+        let continue_path = action != Action::Complete && depth < self.cfg.max_depth;
+        if !continue_path && !action.emits() {
             return Ok(None);
         }
-        let stop = edge.stop;
         let entry = child_entry(&self.arena, parent, edge);
-        if BFS && !stop {
-            return Ok(Some(self.bfs_slots.insert(&mut self.arena, entry)));
-        }
-        let child = self.arena.len();
-        self.arena.push(entry);
-        if stop {
+        let child = if BFS && continue_path {
+            self.bfs_slots.insert(&mut self.arena, entry)
+        } else {
+            let child = self.arena.len();
+            self.arena.push(entry);
+            child
+        };
+        if action.emits() {
             paths.push(adapter.materialize(&self.arena, child, self.cfg.intermediate_states)?);
-            self.stats.stopped_paths += 1;
+            self.emitted += 1;
+            if action == Action::Complete {
+                self.stats.stopped_paths += 1;
+            }
+        }
+        if continue_path {
+            Ok(Some(child))
+        } else {
             self.arena.pop();
             Ok(None)
-        } else {
-            Ok(Some(child))
         }
     }
     fn advance_dfs<A: SearchAdapter<State = S, Cache = C>, const TIMED: bool>(
@@ -243,6 +254,11 @@ impl<S: Clone, C> Cursor<S, C> {
             if self.frames.is_empty() && !self.start(adapter)? {
                 self.done = true;
                 break;
+            }
+            if let Some(node) = self.pending_dfs.take() {
+                adapter.prefetch_outgoing(&[node])?;
+                self.frames.last_mut().expect("active frame").edge_count =
+                    adapter.out_degree(node)?;
             }
             let parent = self.arena.len() - 1;
             let frame = self.frames.last().expect("active frame");
@@ -271,15 +287,30 @@ impl<S: Clone, C> Cursor<S, C> {
                         can_visit_arena(&self.arena, parent, dest, self.cfg.max_visits_per_node)
                     }
                 };
-                if !can_visit {
+                if !can_visit
+                    || match self.cfg.max_visits_per_cycle {
+                        Some(limit) => exceeds_cycle_limit(
+                            &self.arena,
+                            parent,
+                            edge,
+                            dest,
+                            limit,
+                            self.cfg.deadline,
+                        )?,
+                        None => false,
+                    }
+                {
                     self.stats.skipped_revisits += 1;
                     return Ok(true);
                 }
                 self.stats.evaluated_edges += 1;
-                let Some((state, stop)) = adapter.eval_edge(
-                    node,
-                    edge,
-                    dest,
+                let Some((state, action)) = adapter.eval_edge(
+                    Candidate {
+                        src: node,
+                        edge,
+                        dest,
+                        depth: self.arena[parent].depth + 1,
+                    },
                     self.arena[parent].state(),
                     self.cache.as_ref().expect("initialized cache"),
                 )?
@@ -294,7 +325,7 @@ impl<S: Clone, C> Cursor<S, C> {
                         edge,
                         dest,
                         state,
-                        stop,
+                        action,
                     },
                     &mut paths,
                 )?;
@@ -315,10 +346,16 @@ impl<S: Clone, C> Cursor<S, C> {
                     }
                     self.visits = Some(visits);
                 }
-                adapter.prefetch_outgoing(&[dest])?;
+                let edge_count = if paths.len() >= limit {
+                    self.pending_dfs = Some(dest);
+                    0
+                } else {
+                    adapter.prefetch_outgoing(&[dest])?;
+                    adapter.out_degree(dest)?
+                };
                 self.frames.push(DfsFrame {
                     next_edge: 0,
-                    edge_count: adapter.out_degree(dest)?,
+                    edge_count,
                 });
             }
         }
@@ -392,7 +429,7 @@ impl<S: Clone, C> Cursor<S, C> {
                     &self.arena,
                     parent,
                     (edge, dest),
-                    self.cfg.max_visits_per_node,
+                    &self.cfg,
                     &mut self.stats,
                     self.cache.as_ref().expect("initialized cache"),
                 )?;

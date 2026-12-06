@@ -7,5 +7,5 @@ use pyo3::prelude::*;
 /// `examples/rust-kernel-plugin/`.
 #[pymodule]
 fn _rxgraph(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    rxgraph::register(m)
+    rxgraph::plugin::register(m)
 }

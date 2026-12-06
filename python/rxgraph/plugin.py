@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Mapping
+from array import array
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from os import PathLike, fspath
 from typing import Any, Self
@@ -12,12 +13,16 @@ from ._graph_tables import (
     ID_COL,
     SRC_COL,
     EdgeInput,
-    GraphTables,
     NodeInput,
+    _LabeledTableBuilder,
+    _attrs,
+    _parse_edge,
+    _parse_node,
     build_bidirectional_edges,
-    build_labeled_tables,
     normalize_table,
 )
+
+_AUTO_NODE = object()
 
 
 def _collect_stable(frame: pl.LazyFrame) -> pl.DataFrame:
@@ -26,40 +31,15 @@ def _collect_stable(frame: pl.LazyFrame) -> pl.DataFrame:
     return frame.collect(engine="in-memory")
 
 
-PUBLIC_API = (
-    "DEST_COL",
-    "ID_COL",
-    "SRC_COL",
-    "EdgeInput",
-    "GraphTables",
-    "NodeInput",
-    "TYPE_COL",
-    "SearchStats",
-    "col",
-    "lit",
-    "rayon_thread_count",
-    "DEFAULT_KERNEL_VISIT",
-    "DEFAULT_KERNEL_STOP",
-    "DEFAULT_SEARCH_STOP",
-    "Kernel",
-    "Graph",
-    "DiGraph",
-    "Traversal",
-    "SearchPath",
-    "SearchResult",
-    "SearchStream",
-    "build_bidirectional_edges",
-    "build_labeled_tables",
-    "normalize_table",
-)
+def _payload_frame(batch: Any) -> pl.DataFrame:
+    result = pl.from_arrow(batch)
+    # Polars 2 imports an Arrow record batch as a struct Series.
+    return result.struct.unnest() if isinstance(result, pl.Series) else result
 
 
 def export_api(namespace: dict[str, Any], native_module: Any) -> None:
     """Export the Python API bound to ``native_module`` into ``namespace``."""
     _rxgraph = native_module
-    _consumes_paths = hasattr(_rxgraph.SearchResult, "_take_paths")
-    _supports_streaming = hasattr(_rxgraph.Graph, "search_kernel_batches")
-    _supports_optimizations = hasattr(_rxgraph.Graph, "supports_kernel_optimizations")
     module_name = namespace.get("__name__", __name__)
 
     TYPE_COL = "type"
@@ -75,7 +55,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
     class Kernel:
         """Traversal kernel built from Polars expressions."""
 
-        __slots__ = ("visit", "next_state", "stop", "initial_state")
+        __slots__ = ("visit", "next_state", "stop", "initial_state", "emit")
 
         def __init__(
             self,
@@ -83,19 +63,23 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             next_state: Mapping[str, Any] | None = None,
             stop: Any | None = None,
             initial_state: Mapping[str, Any] | None = None,
+            *,
+            emit: Any | None = None,
         ) -> None:
             """
             Create a traversal kernel (defines the logic for visiting and aggregating when traversing the graph).
 
             :param visit: Predicate per candidate edge. Defaults to true (accepting every edge).
             :param next_state: Returns the next state, with each field in the dict being a Polars expression. Evaluated after each accepted edge.
-            :param stop: Polars expression which is evaluated per node, and if it returns true, means to stop traversing and "bail out" on that node.
+            :param stop: Emit the accepted path and stop expanding it when this expression is true.
+            :param emit: Emit the accepted path and continue expanding it when this expression is true.
             :param initial_state: Dict with each field value (scalar/list/struct) being a Polars expression, representing the starting state values
             """
             self.visit = DEFAULT_KERNEL_VISIT if visit is None else visit
             self.next_state = dict(next_state or {})
             self.stop = DEFAULT_KERNEL_STOP if stop is None else stop
             self.initial_state = dict(initial_state or {})
+            self.emit = emit
 
         def _to_inner(self) -> _rxgraph.Kernel:
             return _rxgraph.Kernel(
@@ -103,6 +87,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 self.next_state,
                 self.stop,
                 self.initial_state,
+                **({"emit": self.emit} if self.emit is not None else {}),
             )
 
     class Graph:
@@ -110,24 +95,196 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
         def __init__(
             self,
-            nodes: Any,
-            edges: Any,
+            nodes: Any = None,
+            edges: Any = None,
             *,
             _label_to_id: dict[Hashable, int] | None = None,
             _id_to_label: list[Hashable] | None = None,
             _edge_id_to_label: dict[Hashable, Hashable] | None = None,
+            _bidirectional: bool = False,
         ) -> None:
-            self._inner = _rxgraph.Graph(normalize_table(nodes), normalize_table(edges))
-            self._label_to_id = _label_to_id
-            self._id_to_label = _id_to_label
-            self._edge_id_to_label = _edge_id_to_label
+            if (nodes is None) != (edges is None):
+                raise TypeError("nodes and edges must both be provided")
+            self._bidirectional = _bidirectional
+            self._builder: _LabeledTableBuilder | None = None
+            self._builder_dirty = False
+            if nodes is None:
+                self._builder = _LabeledTableBuilder(track_edge_labels=_bidirectional)
+                self._builder_dirty = True
+                self._native_graph = None
+                self._label_to_id = self._builder.label_to_id
+                self._id_to_label = None
+                self._edge_id_to_label = None
+            else:
+                self._native_graph = _rxgraph.Graph(
+                    normalize_table(nodes), normalize_table(edges)
+                )
+                self._label_to_id = _label_to_id
+                self._id_to_label = _id_to_label
+                self._edge_id_to_label = _edge_id_to_label
             # Lazy payload sources. Set only by ``from_lazy``. ``None`` for eager graphs.
             self._lazy_nodes: pl.LazyFrame | None = None
             self._lazy_edges: pl.LazyFrame | None = None
+            self._parquet_paths: tuple[str, str] | None = None
             # Payload columns currently installed in the native graph (avoids re-projecting
             # the same columns across repeated searches).
             self._loaded_node_cols: frozenset[str] | None = None
             self._loaded_edge_cols: frozenset[str] | None = None
+
+        @property
+        def _inner(self):
+            if self._builder_dirty:
+                assert self._builder is not None
+                tables = self._builder.build()
+                native_graph = _rxgraph.Graph(tables.nodes, tables.edges)
+                self._native_graph = native_graph
+                self._id_to_label = list(tables.id_to_label)
+                self._edge_id_to_label = (
+                    dict(tables.edge_id_to_label)
+                    if tables.edge_id_to_label is not None
+                    else None
+                )
+                self._builder_dirty = False
+            return self._native_graph
+
+        @_inner.setter
+        def _inner(self, value):
+            self._native_graph = value
+
+        def _mutable_builder(self) -> _LabeledTableBuilder:
+            if self._builder is None:
+                raise TypeError(
+                    "graph mutation requires a graph created with Graph() or DiGraph()"
+                )
+            return self._builder
+
+        def add_node(self, node: Hashable = _AUTO_NODE, **attrs: Any) -> Hashable:
+            """Add a node and return its label; omit the label to generate one.
+
+            An existing label updates that node's attributes.
+            """
+            builder = self._mutable_builder()
+            validated = _attrs(attrs, "node")
+            if node is _AUTO_NODE:
+                node = builder.new_node_label()
+            hash(node)
+            builder.add_node(node, validated)
+            self._builder_dirty = True
+            return node
+
+        def add_nodes_from(self, nodes: Iterable[NodeInput]) -> None:
+            """Add nodes from labels or ``(label, attributes)`` pairs."""
+            builder = self._mutable_builder()
+            parsed = []
+            for node in nodes:
+                label, attrs = _parse_node(node)
+                hash(label)
+                parsed.append((label, _attrs(attrs or {}, "node")))
+            for label, attrs in parsed:
+                builder.add_node(label, attrs)
+            if parsed:
+                self._builder_dirty = True
+
+        def add_edge(self, src: Hashable, dest: Hashable, **attrs: Any) -> int:
+            """Add an edge and return its ID, creating either endpoint if needed."""
+            edge_id = self._mutable_builder().next_edge_label
+            self.add_edges_from([(src, dest, attrs)])
+            return edge_id
+
+        def add_edges_from(self, edges: Iterable[EdgeInput]) -> None:
+            """Add edges from ``(src, dest)`` or ``(src, dest, attributes)`` tuples."""
+            builder = self._mutable_builder()
+            parsed = []
+            for edge in edges:
+                if len(edge) not in (2, 3):
+                    raise ValueError(
+                        "edges must be (src, dest) or (src, dest, attrs) tuples"
+                    )
+                src, dest, attrs = _parse_edge(edge)
+                hash(src)
+                hash(dest)
+                parsed.append((src, dest, _attrs(attrs or {}, "edge")))
+            for src, dest, attrs in parsed:
+                edge_id = builder.next_edge_label
+                builder.next_edge_label += 1
+                builder.add_edge(src, dest, attrs, edge_id)
+                if self._bidirectional:
+                    builder.add_edge(dest, src, attrs, edge_id)
+            if parsed:
+                self._builder_dirty = True
+
+        def remove_node(self, node: Hashable) -> None:
+            """Remove a node and all of its incident edges."""
+            builder = self._mutable_builder()
+            try:
+                node_id = builder.label_to_id[node]
+            except KeyError as exc:
+                raise ValueError(
+                    f"node label {node!r} is not present in the graph"
+                ) from exc
+            _ = self._inner
+            keep = [
+                i
+                for i, (src, dest) in enumerate(
+                    zip(builder.edge_srcs, builder.edge_dests)
+                )
+                if src != node_id and dest != node_id
+            ]
+            self._retain_edges(keep)
+            builder.id_to_label.pop(node_id)
+            builder.node_attrs.pop(node_id)
+            builder.label_to_id.clear()
+            builder.label_to_id.update(
+                (label, index) for index, label in enumerate(builder.id_to_label)
+            )
+            builder.edge_srcs = [src - (src > node_id) for src in builder.edge_srcs]
+            builder.edge_dests = [
+                dest - (dest > node_id) for dest in builder.edge_dests
+            ]
+            self._builder_dirty = True
+
+        def remove_edge(self, src: Hashable, dest: Hashable) -> None:
+            """Remove one edge between two nodes, including its reverse when bidirectional."""
+            builder = self._mutable_builder()
+            source = builder.label_to_id.get(src)
+            target = builder.label_to_id.get(dest)
+            matches = [
+                i
+                for i, pair in enumerate(zip(builder.edge_srcs, builder.edge_dests))
+                if pair == (source, target)
+            ]
+            if not matches:
+                raise ValueError(
+                    f"edge ({src!r}, {dest!r}) is not present in the graph"
+                )
+            _ = self._inner
+            selected = matches[0]
+            if builder.edge_id_to_label is None:
+                removed = {selected}
+            else:
+                label = builder.edge_id_to_label[selected]
+                removed = {
+                    i
+                    for i, edge_label in builder.edge_id_to_label.items()
+                    if edge_label == label
+                }
+            self._retain_edges(
+                [i for i in range(len(builder.edge_srcs)) if i not in removed]
+            )
+            self._builder_dirty = True
+
+        def _retain_edges(self, indices: list[int]) -> None:
+            builder = self._mutable_builder()
+            builder.edge_srcs = [builder.edge_srcs[i] for i in indices]
+            builder.edge_dests = [builder.edge_dests[i] for i in indices]
+            builder.edge_attrs = [builder.edge_attrs[i] for i in indices]
+            if builder.edge_ids is not None:
+                builder.edge_ids = array("Q", (builder.edge_ids[i] for i in indices))
+            if builder.edge_id_to_label is not None:
+                builder.edge_id_to_label = {
+                    new: builder.edge_id_to_label[old]
+                    for new, old in enumerate(indices)
+                }
 
         @classmethod
         def from_edges(
@@ -136,8 +293,11 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             *,
             nodes: Iterable[NodeInput] | None = None,
         ) -> Self:
-            tables = build_labeled_tables(edges, nodes)
-            return cls._from_tables(tables)
+            graph = cls()
+            if nodes is not None:
+                graph.add_nodes_from(nodes)
+            graph.add_edges_from(edges)
+            return graph
 
         @classmethod
         def from_lazy(
@@ -198,6 +358,9 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             decode only touched payload rows during search.
             """
             graph = cls.__new__(cls)
+            graph._builder = None
+            graph._builder_dirty = False
+            graph._bidirectional = False
             graph._inner = _rxgraph.Graph.from_parquet(
                 fspath(nodes),
                 fspath(edges),
@@ -208,22 +371,84 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             graph._edge_id_to_label = None
             graph._lazy_nodes = None
             graph._lazy_edges = None
+            graph._parquet_paths = (
+                (fspath(nodes), fspath(edges)) if payloads == "lazy" else None
+            )
             graph._loaded_node_cols = None
             graph._loaded_edge_cols = None
             return graph
 
-        @classmethod
-        def _from_tables(cls, tables: GraphTables) -> Self:
-            graph = cls.__new__(cls)
-            Graph.__init__(
-                graph,
-                tables.nodes,
-                tables.edges,
-                _label_to_id=tables.label_to_id,
-                _id_to_label=tables.id_to_label,
-                _edge_id_to_label=tables.edge_id_to_label,
+        def nodes(self) -> Iterator[tuple[Hashable, dict[str, Any]]]:
+            """Iterate over ``(id, payload)`` pairs, loading lazy payloads in batches."""
+            if self._lazy_nodes is not None or self._parquet_paths is not None:
+                source = (
+                    self._lazy_nodes
+                    if self._lazy_nodes is not None
+                    else pl.scan_parquet(self._parquet_paths[0])
+                )
+
+                def rows():
+                    for batch in source.collect_batches():
+                        for row in batch.iter_rows(named=True):
+                            node = row.pop(ID_COL)
+                            yield node, row
+
+                return rows()
+            inner = self._inner
+            labels = self._id_to_label
+            payloads = _payload_frame(inner._node_payloads())
+            return (
+                (
+                    labels[node] if labels is not None else node,
+                    payloads.row(index, named=True) if payloads.width else {},
+                )
+                for index, node in inner._nodes()
             )
-            return graph
+
+        def edges(
+            self,
+        ) -> Iterator[tuple[Hashable, Hashable, Hashable, dict[str, Any]]]:
+            """Iterate over ``(id, source, destination, payload)`` tuples.
+
+            Bidirectional graphs expose both traversable directions.
+            """
+            if self._lazy_edges is not None or self._parquet_paths is not None:
+                parquet = self._parquet_paths is not None
+                source = (
+                    self._lazy_edges
+                    if self._lazy_edges is not None
+                    else pl.scan_parquet(self._parquet_paths[1])
+                )
+
+                def rows():
+                    for batch in source.collect_batches():
+                        for row in batch.iter_rows(named=True):
+                            edge = row.pop(ID_COL)
+                            src = row.pop(
+                                "src_id" if parquet and "src_id" in row else SRC_COL
+                            )
+                            dest = row.pop(
+                                "dest_id" if parquet and "dest_id" in row else DEST_COL
+                            )
+                            if parquet:
+                                for name in (SRC_COL, "src_id", DEST_COL, "dest_id"):
+                                    row.pop(name, None)
+                            yield edge, src, dest, row
+
+                return rows()
+            inner = self._inner
+            labels = self._id_to_label
+            edge_labels = self._edge_id_to_label
+            payloads = _payload_frame(inner._edge_payloads())
+            return (
+                (
+                    edge_labels[edge] if edge_labels is not None else edge,
+                    labels[src] if labels is not None else src,
+                    labels[dest] if labels is not None else dest,
+                    payloads.row(index, named=True) if payloads.width else {},
+                )
+                for index, edge, src, dest in inner._edges()
+            )
 
         @property
         def node_count(self) -> int:
@@ -258,17 +483,19 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             visit: Any | None = None,
             next_state: Mapping[str, Any] | None = None,
             stop: Any | None = None,
+            emit: Any | None = None,
             initial_state: Mapping[str, Any] | None = None,
-            kernel: str | None = None,
+            kernel: Kernel | str | None = None,
             params: Mapping[str, Any] | None = None,
             columns: Iterable[str] | None = None,
             max_depth: int | None = None,
             max_paths: int | None = None,
             strategy: str = "dfs",
-            parallel: bool | str = True,
+            parallel: bool = True,
             intermediate_states: bool = False,
             progress: bool = False,
             max_visits_per_node: int = 1,
+            max_visits_per_cycle: int | None = None,
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
         ) -> "SearchResult":
@@ -276,18 +503,19 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
             Two mutually exclusive modes are supported:
 
-            * **DSL** (default): pass ``visit``/``next_state``/``stop``/``initial_state``
-              as Polars expressions.
+            * **DSL** (default): pass a reusable ``Kernel`` or supply
+              ``visit``/``next_state``/``stop``/``emit``/``initial_state`` inline.
             * **Named native kernel**: pass ``kernel`` (the name of a registered Rust
               kernel, e.g. ``"weighted_budget"``) and ``params``. In this mode the DSL
-              args (``visit``/``next_state``/``stop``/``initial_state``) must not be
+              args (``visit``/``next_state``/``stop``/``emit``/``initial_state``) must not be
               provided.
 
             :param visit: (DSL) Predicate per candidate edge. Defaults to true (accepting every edge).
             :param next_state: (DSL) Returns the next state, with each field in the dict being a Polars expression. Evaluated after each accepted edge.
-            :param stop: (DSL) Polars expression which is evaluated per node, and if it returns true, means to stop traversing and "bail out" on that node.
+            :param stop: (DSL) Emit the accepted path and stop expanding it when true.
+            :param emit: (DSL) Emit the accepted path and continue expanding it when true.
             :param initial_state: (DSL) Dict with each field value (scalar/list/struct) being a Polars expression, representing the starting state values
-            :param kernel: Name of a registered native Rust kernel to run instead of the DSL.
+            :param kernel: A DSL Kernel or the name of a registered Rust kernel.
             :param params: Runtime parameters for the named kernel. Node-label-valued
                 params under the conventional keys ``target``/``source``/``start``/``node``
                 are translated to engine IDs when their value is a known node label;
@@ -299,10 +527,11 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             :param max_paths: Stop the search once this many paths have been returned.
             :param timeout: Optional time limit in seconds. Raises TimeoutError on expiry.
             :param strategy: ``"dfs"`` or ``"bfs"``.
-            :param parallel: ``True``/``False`` or one of ``"on"``/``"off"``/``"auto"``.
+            :param parallel: Whether to use parallel traversal when supported.
             :param intermediate_states: Whether to include per-node state history on returned paths (false by default).
             :param progress: Whether to report running counters on stderr (live spinner on a terminal/TTY, plain log lines otherwise).
             :param max_visits_per_node: Maximum occurrences of a node within one path (1 by default, i.e. no revisits).
+            :param max_visits_per_cycle: Maximum non-overlapping completions of each directed simple cycle per path; raise the per-node limit to allow cycles.
             :param optimizations: Native kernel options: ``evaluation`` (``"incremental"`` or ``"lazy"``), ``reverse`` and ``release_expanded`` (booleans), and ``memo_capacity`` (nonnegative integer). Any mapping enables target bounds; ``memo_capacity=0`` disables caching. Positive capacity requires an in-memory graph kernel registered through ``boxed_memoizable_run``. DSL searches do not support these options.
 
             >>> import rxgraph as rxg
@@ -311,16 +540,17 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             >>> result.paths[0].nodes
             ['a', 'b']
             """
-            if kernel is not None:
+            if kernel is not None and any(
+                arg is not None
+                for arg in (visit, next_state, stop, emit, initial_state)
+            ):
+                raise ValueError("pass either kernel or inline DSL arguments")
+            if isinstance(kernel, str):
                 return self._search_named(
                     name=kernel,
                     params=params,
                     columns=columns,
                     start_nodes=start_nodes,
-                    visit=visit,
-                    next_state=next_state,
-                    stop=stop,
-                    initial_state=initial_state,
                     max_depth=max_depth,
                     max_paths=max_paths,
                     strategy=strategy,
@@ -328,25 +558,31 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                     intermediate_states=intermediate_states,
                     progress=progress,
                     max_visits_per_node=max_visits_per_node,
+                    max_visits_per_cycle=max_visits_per_cycle,
                     optimizations=optimizations,
                     timeout=timeout,
                 )
+            if kernel is not None and not isinstance(kernel, Kernel):
+                raise TypeError("kernel must be a Kernel or a registered name")
+            if params is not None or columns is not None:
+                raise ValueError("params and columns require a named native kernel")
 
             if optimizations is not None:
                 raise ValueError(
                     "target optimizations require a named graph-native kernel"
                 )
-            stop = _default_stop(stop, max_paths, timeout)
-            kernel_obj = Kernel(
-                visit,
-                next_state,
-                stop,
-                initial_state,
-            )
-            self._ensure_payloads(kernel_obj)
-            traversal = Traversal(
-                kernel_obj,
-                list(start_nodes),
+            if kernel is None:
+                kernel = Kernel(
+                    visit,
+                    next_state,
+                    _default_stop(stop, max_paths, timeout, emit),
+                    initial_state,
+                    emit=emit,
+                )
+            self._ensure_payloads(kernel)
+            inner = self._inner.search(
+                kernel._to_inner(),
+                [self.node_id(node) for node in start_nodes],
                 max_depth,
                 max_paths,
                 strategy,
@@ -354,10 +590,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 intermediate_states,
                 progress,
                 max_visits_per_node,
-                timeout,
+                **_search_kwargs(timeout, max_visits_per_cycle=max_visits_per_cycle),
             )
-
-            inner = self._inner.search(traversal._to_inner(self))
             return SearchResult._from_inner(
                 inner, self._id_to_label, self._edge_id_to_label
             )
@@ -372,10 +606,11 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             max_depth: int | None = None,
             max_paths: int | None = None,
             strategy: str = "dfs",
-            parallel: bool | str = True,
+            parallel: bool = True,
             intermediate_states: bool = False,
             progress: bool = False,
             max_visits_per_node: int = 1,
+            max_visits_per_cycle: int | None = None,
             batch_size: int = 1024,
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
@@ -391,10 +626,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             stores use serial traversal.
             ``optimizations`` has the same graph-native options as :meth:`search`.
             """
-            if not _supports_streaming:
-                raise NotImplementedError(
-                    "this native backend does not support streaming; rebuild the plugin"
-                )
             if (
                 not isinstance(batch_size, int)
                 or isinstance(batch_size, bool)
@@ -412,16 +643,14 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 max_depth,
                 max_paths,
                 strategy,
-                _parallel_bool(parallel),
+                parallel,
                 intermediate_states,
                 progress,
                 max_visits_per_node,
                 batch_size,
-                **_search_kwargs(timeout, optimizations),
+                **_search_kwargs(timeout, optimizations, max_visits_per_cycle),
             )
             return SearchStream(inner, self._id_to_label, self._edge_id_to_label)
-
-        search_paths = search
 
         def search_first(
             self,
@@ -430,14 +659,16 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             visit: Any | None = None,
             next_state: Mapping[str, Any] | None = None,
             stop: Any | None = None,
+            emit: Any | None = None,
             initial_state: Mapping[str, Any] | None = None,
-            kernel: str | None = None,
+            kernel: Kernel | str | None = None,
             params: Mapping[str, Any] | None = None,
             columns: Iterable[str] | None = None,
             max_depth: int | None = None,
             intermediate_states: bool = False,
             progress: bool = False,
             max_visits_per_node: int = 1,
+            max_visits_per_cycle: int | None = None,
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
         ) -> "SearchPath | None":
@@ -447,6 +678,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 visit=visit,
                 next_state=next_state,
                 stop=stop,
+                emit=emit,
                 initial_state=initial_state,
                 kernel=kernel,
                 params=params,
@@ -458,6 +690,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 intermediate_states=intermediate_states,
                 progress=progress,
                 max_visits_per_node=max_visits_per_node,
+                max_visits_per_cycle=max_visits_per_cycle,
                 optimizations=optimizations,
                 timeout=timeout,
             )
@@ -473,26 +706,17 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             params: Mapping[str, Any] | None,
             columns: Iterable[str] | None,
             start_nodes: Iterable[Hashable],
-            visit: Any | None,
-            next_state: Mapping[str, Any] | None,
-            stop: Any | None,
-            initial_state: Mapping[str, Any] | None,
             max_depth: int | None,
             max_paths: int | None,
             strategy: str,
-            parallel: bool | str,
+            parallel: bool,
             intermediate_states: bool,
             progress: bool,
             max_visits_per_node: int = 1,
+            max_visits_per_cycle: int | None = None,
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
         ) -> "SearchResult":
-            if any(arg is not None for arg in (visit, next_state, stop, initial_state)):
-                raise ValueError(
-                    "use either the DSL (visit/next_state/stop/initial_state) "
-                    "or a named kernel, not both"
-                )
-
             translated_params = self._translate_params(params or {})
             self._ensure_payload_columns(columns)
             start_node_ids = [self.node_id(node) for node in start_nodes]
@@ -504,11 +728,11 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 max_depth,
                 max_paths,
                 strategy,
-                _parallel_bool(parallel),
+                parallel,
                 intermediate_states,
                 progress,
                 max_visits_per_node,
-                **_search_kwargs(timeout, optimizations),
+                **_search_kwargs(timeout, optimizations, max_visits_per_cycle),
             )
             return SearchResult._from_inner(
                 inner, self._id_to_label, self._edge_id_to_label
@@ -619,13 +843,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             """
             return self._map_nodes(self._inner.dfs(self.node_id(start), max_depth))
 
-        def reachable_nodes(self, start: Hashable) -> list[Any]:
-            """All nodes reachable from ``start``.
-
-            :param start: Node to start from.
-            """
-            return self._map_nodes(self._inner.reachable_nodes(self.node_id(start)))
-
         def ancestors_many(self, targets: Iterable[Hashable]) -> list[Any]:
             """Return nodes that can reach any target, excluding targets, in BFS order.
 
@@ -680,9 +897,12 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
         def __init__(
             self,
-            nodes: Any,
-            edges: Any,
+            nodes: Any = None,
+            edges: Any = None,
         ) -> None:
+            if nodes is None or edges is None:
+                super().__init__(nodes, edges, _bidirectional=True)
+                return
             edge_table, edge_id_to_label = build_bidirectional_edges(edges)
             super().__init__(
                 nodes,
@@ -690,102 +910,14 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 _edge_id_to_label=edge_id_to_label,
             )
 
-        @classmethod
-        def from_edges(
-            cls,
-            edges: Iterable[EdgeInput],
-            *,
-            nodes: Iterable[NodeInput] | None = None,
-        ) -> Self:
-            tables = build_labeled_tables(
-                edges,
-                nodes,
-                bidirectional=True,
-            )
-            return cls._from_tables(tables)
-
-    class Traversal:
-        """Low-level traversal configuration for the native engine."""
-
-        def __init__(
-            self,
-            kernel: Kernel,
-            start_nodes: list[Hashable],
-            max_depth: int,
-            max_paths: int,
-            strategy: str = "dfs",
-            parallel: bool | str = True,
-            intermediate_states: bool = False,
-            progress: bool = False,
-            max_visits_per_node: int = 1,
-            timeout: float | None = None,
-        ) -> None:
-            """Create a reusable traversal configuration.
-
-            :param kernel: Visit/state/stop expressions.
-            :param start_nodes: Node IDs or labels where traversal begins.
-            :param max_depth: Maximum accepted-edge depth per path.
-            :param max_paths: Maximum number of returned paths.
-            :param timeout: Optional time limit in seconds for each search.
-            :param strategy: ``"dfs"`` or ``"bfs"``.
-            :param parallel: ``True``/``False`` or one of ``"on"``/``"off"``/``"auto"``.
-            :param intermediate_states: Include per-node state history on returned paths.
-            :param progress: Report progress on stderr (spinner on a terminal, log lines
-                otherwise).
-            :param max_visits_per_node: Maximum occurrences of a node within one path
-                (1 by default, i.e. no revisits).
-            """
-            self.kernel = kernel
-            self.start_nodes = list(start_nodes)
-            self.max_depth = max_depth
-            self.max_paths = max_paths
-            self.timeout = timeout
-            self.strategy = strategy
-            self.parallel = _parallel_bool(parallel)
-            self.intermediate_states = intermediate_states
-            self.progress = progress
-            self.max_visits_per_node = max_visits_per_node
-
-        def _to_inner(self, graph: Graph) -> _rxgraph.Traversal:
-            return _rxgraph.Traversal(
-                _inner_kernel(self.kernel),
-                [graph.node_id(node) for node in self.start_nodes],
-                self.max_depth,
-                self.max_paths,
-                self.strategy,
-                self.parallel,
-                self.intermediate_states,
-                self.progress,
-                self.max_visits_per_node,
-                **_search_kwargs(self.timeout),
-            )
-
     @dataclass(slots=True)
     class SearchPath:
-        """One stopped path returned by a traversal."""
+        """One yielded or completed path returned by a traversal."""
 
         nodes: list[Any]
         edges: list[Any]
         state: dict[str, Any]
         intermediate_states: list[dict[str, Any]] | None = None
-
-        @classmethod
-        def _from_inner(
-            cls,
-            inner: _rxgraph.SearchPath,
-            id_to_label: list[Hashable] | None,
-            edge_id_to_label: dict[Hashable, Hashable] | None,
-        ) -> Self:
-            return cls(
-                nodes=_map_search_nodes(inner.nodes, id_to_label),
-                edges=_map_search_edges(inner.edges, edge_id_to_label),
-                state=dict(inner.state),
-                intermediate_states=(
-                    None
-                    if inner.intermediate_states is None
-                    else [dict(state) for state in inner.intermediate_states]
-                ),
-            )
 
     @dataclass(slots=True)
     class SearchResult:
@@ -801,21 +933,12 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             id_to_label: list[Hashable] | None,
             edge_id_to_label: dict[Hashable, Hashable] | None,
         ) -> Self:
-            if not _consumes_paths:
-                return cls(
-                    paths=[
-                        SearchPath._from_inner(path, id_to_label, edge_id_to_label)
-                        for path in inner.paths
-                    ],
-                    stats=inner.stats,
-                )
             return cls(
-                paths=_consume_paths(inner, id_to_label, edge_id_to_label),
+                paths=_consume_path_rows(
+                    inner._take_paths(), id_to_label, edge_id_to_label
+                ),
                 stats=inner.stats,
             )
-
-    def _consume_paths(inner, id_to_label, edge_id_to_label):
-        return _consume_path_rows(inner._take_paths(), id_to_label, edge_id_to_label)
 
     def _consume_path_rows(rows, id_to_label, edge_id_to_label):
         return [
@@ -835,11 +958,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             self._inner = inner
             self._id_to_label = id_to_label
             self._edge_id_to_label = edge_id_to_label
-            self._native_paths = (
-                id_to_label is None
-                and edge_id_to_label is None
-                and hasattr(inner, "_set_path_factory")
-            )
+            self._native_paths = id_to_label is None and edge_id_to_label is None
             if self._native_paths:
                 inner._set_path_factory(SearchPath)
 
@@ -888,43 +1007,35 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             return edges
         return [edge_id_to_label[edge] for edge in edges]
 
-    def _parallel_bool(value: bool | str) -> bool:
-        if isinstance(value, bool):
-            return value
-        if value in {"on", "auto"}:
-            return True
-        if value == "off":
-            return False
-        raise ValueError("parallel must be a bool, or one of 'on', 'off', 'auto'")
-
     def _search_kwargs(
-        timeout: float | None, optimizations: Mapping[str, Any] | None = None
+        timeout: float | None,
+        optimizations: Mapping[str, Any] | None = None,
+        max_visits_per_cycle: int | None = None,
     ) -> dict[str, Any]:
-        # Older plugin binaries accept only the original traversal arguments.
         kwargs: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
+        if max_visits_per_cycle is not None:
+            kwargs["max_visits_per_cycle"] = max_visits_per_cycle
         if optimizations is not None:
             if not isinstance(optimizations, Mapping):
                 raise TypeError("optimizations must be a mapping")
-            if not _supports_optimizations:
-                raise NotImplementedError(
-                    "this native backend does not support target optimizations; rebuild the plugin"
-                )
             kwargs["optimizations"] = dict(optimizations)
         return kwargs
 
     def _default_stop(
-        stop: Any | None, max_paths: int | None, timeout: float | None
+        stop: Any | None,
+        max_paths: int | None,
+        timeout: float | None,
+        emit: Any | None = None,
     ) -> Any:
         if stop is not None:
             return stop
+        if emit is not None:
+            return DEFAULT_KERNEL_STOP
         if max_paths is None and timeout is None:
-            raise TypeError("search() requires 'stop', 'max_paths', or 'timeout'")
+            raise TypeError(
+                "search() requires 'stop', 'max_paths', or 'timeout' (or an 'emit' predicate)"
+            )
         return DEFAULT_SEARCH_STOP
-
-    def _inner_kernel(kernel: Kernel | _rxgraph.Kernel) -> _rxgraph.Kernel:
-        if isinstance(kernel, Kernel):
-            return kernel._to_inner()
-        return kernel
 
     def _referenced_payload_columns(
         kernel: Kernel,
@@ -939,6 +1050,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         edge_cols: set[str] = set()
 
         exprs: list[Any] = [kernel.visit, kernel.stop]
+        if kernel.emit is not None:
+            exprs.append(kernel.emit)
         exprs.extend(kernel.next_state.values())
         exprs.extend(kernel.initial_state.values())
 
@@ -963,39 +1076,22 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         Kernel,
         Graph,
         DiGraph,
-        Traversal,
         SearchPath,
         SearchResult,
         SearchStream,
     ):
         cls.__module__ = module_name
 
-    namespace.update(
-        {
-            "DEST_COL": DEST_COL,
-            "ID_COL": ID_COL,
-            "SRC_COL": SRC_COL,
-            "EdgeInput": EdgeInput,
-            "GraphTables": GraphTables,
-            "NodeInput": NodeInput,
-            "TYPE_COL": TYPE_COL,
-            "SearchStats": SearchStats,
-            "col": col,
-            "lit": lit,
-            "rayon_thread_count": rayon_thread_count,
-            "DEFAULT_KERNEL_VISIT": DEFAULT_KERNEL_VISIT,
-            "DEFAULT_KERNEL_STOP": DEFAULT_KERNEL_STOP,
-            "DEFAULT_SEARCH_STOP": DEFAULT_SEARCH_STOP,
-            "Kernel": Kernel,
-            "Graph": Graph,
-            "DiGraph": DiGraph,
-            "Traversal": Traversal,
-            "SearchPath": SearchPath,
-            "SearchResult": SearchResult,
-            "SearchStream": SearchStream,
-            "build_bidirectional_edges": build_bidirectional_edges,
-            "build_labeled_tables": build_labeled_tables,
-            "normalize_table": normalize_table,
-            "__all__": PUBLIC_API,
-        }
-    )
+    api = {
+        "Graph": Graph,
+        "DiGraph": DiGraph,
+        "Kernel": Kernel,
+        "SearchPath": SearchPath,
+        "SearchResult": SearchResult,
+        "SearchStats": SearchStats,
+        "SearchStream": SearchStream,
+        "col": col,
+        "lit": lit,
+        "rayon_thread_count": rayon_thread_count,
+    }
+    namespace.update(api, __all__=tuple(api))

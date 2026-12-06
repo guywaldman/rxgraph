@@ -2,8 +2,9 @@
 
 ## What this is
 
-A standalone Python extension package that exposes a native Rust search kernel
-through the normal `rxgraph` Python API.
+A Python extension package that exposes a native Rust search kernel
+through the normal `rxgraph` Python API and runs a search over an implicit
+grid using a Python neighbor callback.
 
 The example implements `hop_budget`:
 
@@ -14,13 +15,13 @@ The example implements `hop_budget`:
 
 ## Rust shape
 
-Implement `rxgraph::TypedKernel`, declare the payload columns it needs, decode
+Implement `rxgraph::Kernel`, declare its payload columns with `rxgraph::plugin::TypedKernel`, decode
 those projected Arrow rows into native structs with `TryFrom<ArrowRow<'_>>`, then call
 `rxgraph::typed_plugin!` once:
 
 ```rust
-use anyhow::{Context, Result};
-use rxgraph::{ArrowRow, ArrowStruct, PayloadField, Transition, TypedKernel, traversal::native};
+use std::result::Result;
+use rxgraph::{ArrowRow, ArrowStruct, GraphError, Transition, native, plugin::{PayloadField, TypedKernel}};
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct HopState {
@@ -45,9 +46,9 @@ pub struct NodeProfile {
 }
 
 impl TryFrom<ArrowStruct<'_>> for NodeProfile {
-    type Error = anyhow::Error;
+    type Error = GraphError;
 
-    fn try_from(row: ArrowStruct<'_>) -> Result<Self> {
+    fn try_from(row: ArrowStruct<'_>) -> Result<Self, GraphError> {
         Ok(Self {
             target: row.bool("target")?.unwrap_or(false),
         })
@@ -55,9 +56,9 @@ impl TryFrom<ArrowStruct<'_>> for NodeProfile {
 }
 
 impl TryFrom<ArrowRow<'_>> for HopNode {
-    type Error = anyhow::Error;
+    type Error = GraphError;
 
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, GraphError> {
         let profile = row.struct_as::<NodeProfile>("profile")?.unwrap_or_default();
         Ok(Self {
             target: profile.target,
@@ -78,46 +79,42 @@ impl HopEdge {
 }
 
 impl TryFrom<ArrowRow<'_>> for HopEdge {
-    type Error = anyhow::Error;
+    type Error = GraphError;
 
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
-        let policy = row.struct_("policy")?.context("edge policy struct is required")?;
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, GraphError> {
+        let policy = row.struct_("policy")?.ok_or_else(|| GraphError::message("edge policy struct is required"))?;
         let hop_costs = policy.list_items("hop_costs")?.unwrap();
         Ok(Self {
             enabled: policy.bool("enabled")?.unwrap_or(false),
             hop_costs: (0..hop_costs.len())
-                .map(|i| hop_costs.u64(i)?.context("hop cost cannot be null"))
-                .collect::<Result<Vec<_>>>()?,
+                .map(|i| hop_costs.u64(i)?.ok_or_else(|| GraphError::message("hop cost cannot be null")))
+                .collect::<Result<Vec<_>, GraphError>>()?,
         })
     }
 }
 
 impl HopBudget {
-    pub fn from_params(params: &serde_json::Value) -> Result<Self> {
+    pub fn from_params(params: &serde_json::Value) -> Result<Self, GraphError> {
         Ok(Self {
             max_hops: params
                 .get("max_hops")
                 .and_then(serde_json::Value::as_u64)
-                .context("param `max_hops` (u64) is required")?,
+                .ok_or_else(|| GraphError::message("param `max_hops` (u64) is required"))?,
             profile_col: params
                 .get("profile_col")
                 .and_then(serde_json::Value::as_str)
-                .context("param `profile_col` (string) is required")?
+                .ok_or_else(|| GraphError::message("param `profile_col` (string) is required"))?
                 .to_string(),
             policy_col: params
                 .get("policy_col")
                 .and_then(serde_json::Value::as_str)
-                .context("param `policy_col` (string) is required")?
+                .ok_or_else(|| GraphError::message("param `policy_col` (string) is required"))?
                 .to_string(),
         })
     }
 }
 
 impl TypedKernel for HopBudget {
-    type Node = HopNode;
-    type Edge = HopEdge;
-    type State = HopState;
-
     fn node_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::aliased(self.profile_col.clone(), "profile")]
     }
@@ -126,17 +123,24 @@ impl TypedKernel for HopBudget {
         vec![PayloadField::aliased(self.policy_col.clone(), "policy")]
     }
 
+}
+
+impl native::Kernel for HopBudget {
+    type Node = HopNode;
+    type Edge = HopEdge;
+    type State = HopState;
+    type Error = GraphError;
     fn initial_state(
         &self,
         _cx: &native::StartCtx<'_, Self::Node, Self::Edge>,
-    ) -> Result<Self::State> {
+    ) -> Result<Self::State, Self::Error> {
         Ok(HopState::default())
     }
 
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Transition<Self::State>> {
+    ) -> Result<Transition<Self::State>, Self::Error> {
         let edge = cx.edge()?;
         let state = HopState {
             hops: cx.state().hops.saturating_add(edge.cost()),
@@ -158,9 +162,10 @@ rxgraph::typed_plugin! {
 }
 ```
 
-The macro registers the named kernel and emits the PyO3 `_native` module. The
-search hot path runs in Rust over native payload structs; the named lookup adds
-one boxed call per search, not per edge.
+The macro registers the named kernel and emits the PyO3 `_native` module.
+This example registers the same kernel explicitly so the module can also
+expose `find_implicit_path`. The search hot path for `hop_budget` runs in
+Rust over native payload structs.
 
 ## Python shape
 
@@ -216,9 +221,29 @@ result = graph.search(
 NOTE: the plugin wheel links its own copy of the `rxgraph` engine, so the
 plugin's `rxgraph` and Python wrapper versions should match.
 
+## Implicit grid
+
+The [Rust](../../crates/rxgraph/examples/infinite_graph.rs) and
+[Python](../infinite_graph.py) examples define a grid that extends east and
+north, with one blocked cell. Each passes a neighbor function to the
+[same implicit graph](../../crates/rxgraph/examples/infinite_graph/grid.rs).
+`ImplicitGraph` assigns IDs and caches outgoing edges as it discovers nodes.
+The search stops at the first path
+to the goal or when it exhausts the depth limit. Both demos find a
+three-edge route with three neighbor queries.
+
+```sh
+cargo run -p rxgraph --example infinite_graph
+just test-kernel-plugin-example
+```
+
+The Python example uses the extension's `find_implicit_path` function.
+It passes a Python callback to the serial Rust search and returns a list
+of coordinate tuples, or `None` when there is no route within `max_depth`.
+
 ## Layout
 
-- `src/lib.rs` - typed kernel implementation, tests, and `rxgraph::typed_plugin!`.
+- `src/lib.rs` - typed kernel implementation, tests, and PyO3 module.
 - `python/rxgraph_hop_budget/` - tiny Python package that calls `export_api`.
 - `pyproject.toml` - maturin package config.
 - `example.py` - runnable end-to-end demo.
@@ -232,9 +257,9 @@ cargo test --manifest-path examples/rust-kernel-plugin/Cargo.toml --offline
 just test-kernel-plugin-example
 ```
 
-The `just` recipe builds `rxgraph`, builds the plugin wheel for the repo venv's
-Python interpreter, installs that exact wheel, runs `example.py`, and runs the
-plugin pytest coverage.
+The `just` recipe builds `rxgraph` and the plugin wheel for the repo venv's
+Python interpreter, installs that exact wheel, runs both Python examples, and
+runs the plugin pytest coverage.
 
 ## Native context
 

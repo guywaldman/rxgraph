@@ -1,7 +1,8 @@
 use crate::{
-    DslKernel, Evaluation, Graph, GraphId, OwnedGraphId, OwnedSearchResult, ParquetPaths,
-    RunOptions, SearchResult, SearchStats, StateRow, TargetOptions, TraversalConfigBuilder,
-    TraversalStrategy, TypedPayloadCache, Value, try_build_kernel, try_build_typed_kernel,
+    DslKernel, Evaluation, Graph, GraphId, OwnedGraphId, SearchOptions, SearchResult, SearchStats,
+    StateRow, TargetOptions, TraversalStrategy, Value,
+    plugin::{OwnedSearchResult, ParquetPaths, TypedPayloadCache, TypedSource},
+    traversal::{try_build_kernel, try_build_typed_kernel},
 };
 use pyo3::{
     Borrowed,
@@ -10,7 +11,7 @@ use pyo3::{
     prelude::*,
     types::{PyAny, PyDict, PyList, PyString, PyType},
 };
-use pyo3_arrow::PyTable;
+use pyo3_arrow::{PyRecordBatch, PyTable};
 use rayon::ThreadPoolBuilder;
 use std::{path::PathBuf, sync::Arc, thread, time::Duration};
 mod stream;
@@ -19,14 +20,15 @@ use stream::PySearchStream;
 /// Registers all rxgraph native classes and functions into a Python module.
 ///
 /// The canonical `rxgraph` wheel calls this from its `#[pymodule]`. Downstream
-/// kernel plugins should normally use [`plugin!`] instead, which registers
+/// kernel plugins should normally use [`crate::plugin!`] instead, which registers
 /// kernels and emits the PyO3 module wrapper.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     initialize_rayon_pool();
 
     m.add_class::<PyGraph>()?;
+    m.add_class::<PyNodeIterator>()?;
+    m.add_class::<PyEdgeIterator>()?;
     m.add_class::<PyKernel>()?;
-    m.add_class::<PyTraversal>()?;
     m.add_class::<PySearchResult>()?;
     m.add_class::<PySearchStream>()?;
     m.add_class::<PySearchStats>()?;
@@ -53,10 +55,10 @@ macro_rules! plugin {
         $($name:literal => $factory:expr),+ $(,)?
     ) => {
         $(
-            $crate::inventory::submit! {
-                $crate::KernelEntry {
+            $crate::plugin::inventory::submit! {
+                $crate::plugin::KernelEntry {
                     name: $name,
-                    make: |params| Ok($crate::boxed_run(($factory)(params)?)),
+                    make: |params| Ok($crate::plugin::boxed_run(($factory)(params)?)),
                 }
             }
         )+
@@ -65,7 +67,7 @@ macro_rules! plugin {
         fn $module(
             m: &::pyo3::Bound<'_, ::pyo3::types::PyModule>,
         ) -> ::pyo3::PyResult<()> {
-            $crate::register(m)
+            $crate::plugin::register(m)
         }
     };
 }
@@ -78,10 +80,10 @@ macro_rules! typed_plugin {
         $($name:literal => $factory:expr),+ $(,)?
     ) => {
         $(
-            $crate::inventory::submit! {
-                $crate::TypedKernelEntry {
+            $crate::plugin::inventory::submit! {
+                $crate::plugin::TypedKernelEntry {
                     name: $name,
-                    make: |params| Ok($crate::boxed_typed_run(($factory)(params)?)),
+                    make: |params| Ok($crate::plugin::boxed_typed_run(($factory)(params)?)),
                 }
             }
         )+
@@ -90,7 +92,7 @@ macro_rules! typed_plugin {
         fn $module(
             m: &::pyo3::Bound<'_, ::pyo3::types::PyModule>,
         ) -> ::pyo3::PyResult<()> {
-            $crate::register(m)
+            $crate::plugin::register(m)
         }
     };
 }
@@ -112,6 +114,77 @@ struct PyGraph {
     typed_cache: TypedPayloadCache,
 }
 
+fn python_id(py: Python<'_>, id: GraphId<'_>) -> PyResult<Py<PyAny>> {
+    match id {
+        GraphId::U64(id) => id.into_py_any(py),
+        GraphId::Str(id) => id.into_py_any(py),
+    }
+}
+
+#[pyclass(name = "_NodeIterator")]
+struct PyNodeIterator {
+    graph: Arc<Graph>,
+    index: usize,
+}
+
+#[pymethods]
+impl PyNodeIterator {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<(usize, Py<PyAny>)>> {
+        let Some(id) = self.graph.repo.external_node(self.index as u32) else {
+            return Ok(None);
+        };
+        let item = (self.index, python_id(py, id)?);
+        self.index += 1;
+        Ok(Some(item))
+    }
+}
+
+#[pyclass(name = "_EdgeIterator")]
+struct PyEdgeIterator {
+    graph: Arc<Graph>,
+    source: usize,
+    index: usize,
+}
+
+type PyEdgeRow = (u32, Py<PyAny>, Py<PyAny>, Py<PyAny>);
+
+#[pymethods]
+impl PyEdgeIterator {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyEdgeRow>> {
+        while self.source < self.graph.node_count() {
+            let (edges, destinations) = self.graph.repo.outgoing_slice(self.source as u32);
+            if let Some(&edge) = edges.get(self.index) {
+                let repo = &self.graph.repo;
+                let result = (
+                    edge,
+                    python_id(py, repo.external_edge(edge).expect("valid edge"))?,
+                    python_id(
+                        py,
+                        repo.external_node(self.source as u32)
+                            .expect("valid source"),
+                    )?,
+                    python_id(
+                        py,
+                        repo.external_node(destinations[self.index])
+                            .expect("valid destination"),
+                    )?,
+                );
+                self.index += 1;
+                return Ok(Some(result));
+            }
+            self.source += 1;
+            self.index = 0;
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Clone)]
 struct PyParquetPayloads {
     paths: ParquetPaths,
@@ -124,14 +197,44 @@ enum PayloadMode {
     Lazy,
 }
 
+impl PyGraph {
+    fn typed_source(&self) -> TypedSource<'_> {
+        match &self.parquet {
+            Some(parquet) if matches!(parquet.mode, PayloadMode::Lazy) => {
+                TypedSource::Parquet(&parquet.paths)
+            }
+            _ => TypedSource::Cached(&self.typed_cache),
+        }
+    }
+}
+
 #[pymethods]
 impl PyGraph {
+    fn _nodes(&self) -> PyNodeIterator {
+        PyNodeIterator {
+            graph: Arc::clone(&self.inner),
+            index: 0,
+        }
+    }
+    fn _edges(&self) -> PyEdgeIterator {
+        PyEdgeIterator {
+            graph: Arc::clone(&self.inner),
+            source: 0,
+            index: 0,
+        }
+    }
+    fn _node_payloads(&self, py: Python<'_>) -> PyResult<Py<PyRecordBatch>> {
+        Py::new(py, PyRecordBatch::new(self.inner.node_payloads().clone()))
+    }
+    fn _edge_payloads(&self, py: Python<'_>) -> PyResult<Py<PyRecordBatch>> {
+        Py::new(py, PyRecordBatch::new(self.inner.edge_payloads().clone()))
+    }
     #[new]
     #[pyo3(signature = (nodes, edges))]
     fn new(nodes: PyTable, edges: PyTable) -> PyResult<Self> {
         Ok(Self {
             inner: Arc::new(
-                Graph::new(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
+                Graph::from_arrow(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
                     .map_err(to_py_value_err)?,
             ),
             parquet: None,
@@ -163,29 +266,40 @@ impl PyGraph {
         })
     }
 
-    fn search(&self, py: Python<'_>, traversal: &PyTraversal) -> PyResult<PySearchResult> {
-        let mut builder = TraversalConfigBuilder::new(traversal.kernel.clone())
-            .with_start_nodes(traversal.start_nodes.clone())
-            .with_strategy(traversal.strategy)
-            .with_parallelism(traversal.parallel)
-            .with_intermediate_states(traversal.intermediate_states)
-            .with_progress(traversal.progress);
-
-        if let Some(max_depth) = traversal.max_depth {
-            builder = builder.with_max_depth(max_depth);
-        }
-        if let Some(max_paths) = traversal.max_paths {
-            builder = builder.with_max_paths(max_paths);
-        }
-        if let Some(timeout) = traversal.timeout {
-            builder = builder.with_timeout(timeout);
-        }
-        builder = builder.with_max_visits_per_node(traversal.max_visits_per_node);
-
+    #[pyo3(signature = (kernel, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, timeout = None, max_visits_per_cycle = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn search(
+        &self,
+        py: Python<'_>,
+        kernel: &PyKernel,
+        start_nodes: Vec<PyGraphId>,
+        max_depth: Option<usize>,
+        max_paths: Option<usize>,
+        strategy: &str,
+        parallel: bool,
+        intermediate_states: bool,
+        progress: bool,
+        max_visits_per_node: usize,
+        timeout: Option<f64>,
+        max_visits_per_cycle: Option<usize>,
+    ) -> PyResult<PySearchResult> {
+        let options = SearchOptions {
+            start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
+            max_depth,
+            max_paths,
+            timeout: parse_timeout(timeout)?,
+            strategy: parse_strategy(strategy)?,
+            max_visits_per_node,
+            max_visits_per_cycle,
+            parallel,
+            intermediate_states,
+            progress,
+            optimizations: None,
+        };
         PySearchResult::from_result(
             py,
             self.inner
-                .search(builder.build())
+                .search(kernel.inner.clone(), options)
                 .map_err(to_py_runtime_err)?,
         )
     }
@@ -199,7 +313,7 @@ impl PyGraph {
     /// calling this; no ID remapping happens here.
     ///
     /// Result marshalling is identical to the DSL `search` path.
-    #[pyo3(signature = (name, params, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, optimizations = None, timeout = None))]
+    #[pyo3(signature = (name, params, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, optimizations = None, timeout = None, max_visits_per_cycle = None))]
     #[allow(clippy::too_many_arguments)]
     fn search_kernel(
         &self,
@@ -216,60 +330,38 @@ impl PyGraph {
         max_visits_per_node: usize,
         optimizations: Option<&Bound<'_, PyAny>>,
         timeout: Option<f64>,
+        max_visits_per_cycle: Option<usize>,
     ) -> PyResult<PySearchResult> {
         let optimizations = parse_optimizations(optimizations)?;
         let params_json = py_dict_to_json(params)?;
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
             max_depth,
             max_paths,
             timeout: parse_timeout(timeout)?,
             strategy: parse_strategy(strategy)?,
             max_visits_per_node,
+            max_visits_per_cycle,
             parallel,
             intermediate_states,
             progress,
+            optimizations: None,
         };
 
-        if let Some(parquet) = &self.parquet {
-            let Some(kernel) =
-                try_build_typed_kernel(name, &params_json).map_err(to_py_value_err)?
-            else {
-                return Err(PyValueError::new_err(format!(
-                    "file-backed graph search requires a typed native kernel; {name:?} is not registered as typed"
-                )));
+        if let Some(kernel) = try_build_typed_kernel(name, &params_json).map_err(to_py_value_err)? {
+            let run = SearchOptions {
+                optimizations: typed_optimizations(optimizations)?,
+                ..run
             };
-            let options = typed_optimizations(optimizations)?;
-            let result = match (parquet.mode, options) {
-                (PayloadMode::Eager, None) => {
-                    kernel.run_eager_cached(&self.inner, &self.typed_cache, run)
-                }
-                (PayloadMode::Eager, Some(options)) => {
-                    kernel.run_eager_cached_optimized(&self.inner, &self.typed_cache, run, options)
-                }
-                (PayloadMode::Lazy, None) => {
-                    kernel.run_parquet_lazy(&self.inner, parquet.paths.clone(), run)
-                }
-                (PayloadMode::Lazy, Some(options)) => kernel.run_parquet_lazy_optimized(
-                    &self.inner,
-                    parquet.paths.clone(),
-                    run,
-                    options,
-                ),
-            }
-            .map_err(to_py_runtime_err)?;
+            let result = kernel
+                .run(&self.inner, self.typed_source(), run)
+                .map_err(to_py_runtime_err)?;
             return PySearchResult::from_owned_result(py, result);
         }
-
-        if let Some(kernel) = try_build_typed_kernel(name, &params_json).map_err(to_py_value_err)? {
-            let result = match typed_optimizations(optimizations)? {
-                Some(options) => {
-                    kernel.run_eager_cached_optimized(&self.inner, &self.typed_cache, run, options)
-                }
-                None => kernel.run_eager_cached(&self.inner, &self.typed_cache, run),
-            }
-            .map_err(to_py_runtime_err)?;
-            return PySearchResult::from_owned_result(py, result);
+        if self.parquet.is_some() {
+            return Err(PyValueError::new_err(format!(
+                "file-backed graph search requires a typed native kernel; {name:?} is not registered as typed"
+            )));
         }
 
         if let Some(kernel) = try_build_kernel(name, &params_json).map_err(to_py_value_err)? {
@@ -288,7 +380,7 @@ impl PyGraph {
         )))
     }
 
-    #[pyo3(signature = (name, params, start_nodes, max_depth=None, max_paths=None, strategy="dfs", parallel=true, intermediate_states=false, progress=false, max_visits_per_node=1, batch_size=1024, optimizations=None, timeout=None))]
+    #[pyo3(signature = (name, params, start_nodes, max_depth=None, max_paths=None, strategy="dfs", parallel=true, intermediate_states=false, progress=false, max_visits_per_node=1, batch_size=1024, optimizations=None, timeout=None, max_visits_per_cycle=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_kernel_batches(
         &self,
@@ -305,6 +397,7 @@ impl PyGraph {
         batch_size: usize,
         optimizations: Option<&Bound<'_, PyAny>>,
         timeout: Option<f64>,
+        max_visits_per_cycle: Option<usize>,
     ) -> PyResult<PySearchStream> {
         let optimizations = parse_optimizations(optimizations)?;
         if batch_size == 0 {
@@ -316,7 +409,7 @@ impl PyGraph {
             ));
         }
         let params = py_dict_to_json(params)?;
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
             max_depth,
             max_paths,
@@ -326,25 +419,15 @@ impl PyGraph {
             intermediate_states,
             progress,
             max_visits_per_node,
+            max_visits_per_cycle,
+            optimizations: None,
         };
         let graph = Arc::clone(&self.inner);
         let inner = if let Some(kernel) =
             try_build_typed_kernel(name, &params).map_err(to_py_value_err)?
         {
-            let options = typed_optimizations(optimizations)?;
-            if let Some(parquet) = &self.parquet
-                && matches!(parquet.mode, PayloadMode::Lazy)
-            {
-                match options {
-                    Some(options) => kernel.stream_parquet_lazy_optimized(graph, parquet.paths.clone(), run, options),
-                    None => kernel.stream_parquet_lazy(graph, parquet.paths.clone(), run),
-                }
-            } else {
-                match options {
-                    Some(options) => kernel.stream_eager_cached_optimized(graph, &self.typed_cache, run, options),
-                    None => kernel.stream_eager_cached(graph, &self.typed_cache, run),
-                }
-            }
+            let run = SearchOptions { optimizations: typed_optimizations(optimizations)?, ..run };
+            kernel.stream(graph, self.typed_source(), run)
         } else if self.parquet.is_some() {
             return Err(PyValueError::new_err(format!(
                 "file-backed graph search requires a typed native kernel; {name:?} is not registered as typed"
@@ -361,10 +444,6 @@ impl PyGraph {
             stats: SearchStats::default(),
             path_factory: None,
         })
-    }
-
-    fn supports_kernel_optimizations(&self) -> bool {
-        true
     }
 
     #[pyo3(signature = (start, max_depth = None))]
@@ -409,23 +488,6 @@ impl PyGraph {
             py,
             self.inner
                 .dfs(start.0, max_depth)
-                .map_err(to_py_value_err)?,
-        )
-    }
-
-    fn reachable_nodes(&self, py: Python<'_>, start: PyGraphId) -> PyResult<Py<PyAny>> {
-        if let OwnedGraphId::U64(value) = &start.0
-            && let Some(ids) = self
-                .inner
-                .reachable_nodes_u64(*value)
-                .map_err(to_py_value_err)?
-        {
-            return ids.into_py_any(py);
-        }
-        ids_to_py(
-            py,
-            self.inner
-                .reachable_nodes(start.0)
                 .map_err(to_py_value_err)?,
         )
     }
@@ -568,12 +630,13 @@ struct PyKernel {
 #[pymethods]
 impl PyKernel {
     #[new]
-    #[pyo3(signature = (visit, next_state, stop, initial_state))]
+    #[pyo3(signature = (visit, next_state, stop, initial_state, emit = None))]
     fn new(
         visit: &Bound<'_, PyAny>,
         next_state: &Bound<'_, PyDict>,
         stop: &Bound<'_, PyAny>,
         initial_state: &Bound<'_, PyDict>,
+        emit: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let next_state = next_state
             .iter()
@@ -599,15 +662,19 @@ impl PyKernel {
             })
             .collect::<PyResult<Vec<_>>>()?;
 
-        Ok(Self {
-            inner: DslKernel::from_polars_json(
-                &serialize_polars_expr(visit)?,
-                next_state,
-                &serialize_polars_expr(stop)?,
-                initial_state,
-            )
-            .map_err(to_py_value_err)?,
-        })
+        let mut inner = DslKernel::from_polars_json(
+            &serialize_polars_expr(visit)?,
+            next_state,
+            &serialize_polars_expr(stop)?,
+            initial_state,
+        )
+        .map_err(to_py_value_err)?;
+        if let Some(emit) = emit {
+            let expr = crate::DslExpr::from_polars_json(&serialize_polars_expr(emit)?)
+                .map_err(to_py_value_err)?;
+            inner = inner.with_emit(expr);
+        }
+        Ok(Self { inner })
     }
 }
 
@@ -622,55 +689,6 @@ fn serialize_polars_expr(value: &Bound<'_, PyAny>) -> PyResult<String> {
     let kwargs = PyDict::new(value.py());
     kwargs.set_item("format", "json")?;
     meta.call_method("serialize", (), Some(&kwargs))?.extract()
-}
-
-#[pyclass(name = "Traversal", unsendable)]
-struct PyTraversal {
-    kernel: DslKernel,
-    start_nodes: Vec<OwnedGraphId>,
-    max_depth: Option<usize>,
-    max_paths: Option<usize>,
-    timeout: Option<Duration>,
-    strategy: TraversalStrategy,
-    parallel: bool,
-    intermediate_states: bool,
-    progress: bool,
-    max_visits_per_node: usize,
-}
-
-#[pymethods]
-impl PyTraversal {
-    #[new]
-    #[pyo3(signature = (kernel, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, timeout = None))]
-    // Internal and mirrors the Python keyword API, so OK to have a lot of variables
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        kernel: &PyKernel,
-        start_nodes: Vec<PyGraphId>,
-        max_depth: Option<usize>,
-        max_paths: Option<usize>,
-        strategy: &str,
-        parallel: bool,
-        intermediate_states: bool,
-        progress: bool,
-        max_visits_per_node: usize,
-        timeout: Option<f64>,
-    ) -> PyResult<Self> {
-        let strategy = parse_strategy(strategy)?;
-
-        Ok(Self {
-            kernel: kernel.inner.clone(),
-            start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
-            max_depth,
-            max_paths,
-            timeout: parse_timeout(timeout)?,
-            strategy,
-            parallel,
-            intermediate_states,
-            progress,
-            max_visits_per_node,
-        })
-    }
 }
 
 #[pyclass(name = "SearchResult")]
@@ -727,7 +745,7 @@ impl PySearchResult {
 
 pub(super) fn owned_paths_into_py(
     py: Python<'_>,
-    paths: Vec<crate::OwnedGraphPath>,
+    paths: Vec<crate::plugin::OwnedGraphPath>,
     path_factory: Option<&Py<PyAny>>,
 ) -> PyResult<Vec<Py<PyAny>>> {
     paths
@@ -824,7 +842,7 @@ impl PySearchPath {
         })
     }
 
-    fn from_owned_path(path: crate::OwnedGraphPath) -> Self {
+    fn from_owned_path(path: crate::plugin::OwnedGraphPath) -> Self {
         Self {
             nodes: path.nodes,
             edges: path.edges,
@@ -1130,16 +1148,29 @@ fn py_dict_to_json(obj: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     )))
 }
 
-fn to_py_value_err(err: anyhow::Error) -> PyErr {
-    PyValueError::new_err(format!("{err:#}"))
+fn to_py_value_err(err: impl Into<anyhow::Error>) -> PyErr {
+    let err = err.into();
+    PyValueError::new_err(error_message(&err))
 }
 
-fn to_py_runtime_err(err: anyhow::Error) -> PyErr {
-    if err.is::<crate::SearchTimeout>() {
+fn to_py_runtime_err(err: impl Into<anyhow::Error>) -> PyErr {
+    let err = err.into();
+    if err.chain().any(|cause| cause.is::<crate::SearchTimeout>()) {
         PyTimeoutError::new_err(err.to_string())
     } else {
-        PyRuntimeError::new_err(format!("{err:#}"))
+        PyRuntimeError::new_err(error_message(&err))
     }
+}
+
+fn error_message(err: &anyhow::Error) -> String {
+    let mut messages = Vec::new();
+    for cause in err.chain() {
+        let message = cause.to_string();
+        if messages.last() != Some(&message) {
+            messages.push(message);
+        }
+    }
+    messages.join(": ")
 }
 
 fn typed_optimizations(

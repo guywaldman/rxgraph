@@ -1,7 +1,8 @@
 //! Stream creation, first-batch latency, and full drain on the same workloads.
 mod native_fixture;
 use anyhow::Result;
-use rxgraph::*;
+use rxgraph::plugin::TypedSource;
+use rxgraph::{plugin::TypedPayloadCache, *};
 use std::{hint::black_box, sync::Arc, time::Instant};
 fn main() -> Result<()> {
     let mut report = serde_json::Map::new();
@@ -12,11 +13,9 @@ fn main() -> Result<()> {
                 let mut first = None;
                 let mut count = 0;
                 if case.mode.starts_with("bound") {
-                    let mut stream = case.graph.search_batches_with(
-                        case.kernel.clone(),
-                        case.run.clone(),
-                        size,
-                    )?;
+                    let mut stream =
+                        case.graph
+                            .search_batches(case.kernel.clone(), case.run.clone(), size)?;
                     for batch in stream.by_ref() {
                         let batch = batch?;
                         if first.is_none() {
@@ -28,19 +27,19 @@ fn main() -> Result<()> {
                     Ok((count, first, stream.stats()))
                 } else {
                     let mut stream = match case.mode {
-                        "typed-cold" => case.typed.stream_eager_cached(
+                        "typed-cold" => case.typed.stream(
                             Arc::clone(case.graph),
-                            &TypedPayloadCache::default(),
+                            TypedSource::Cached(&TypedPayloadCache::default()),
                             case.run.clone(),
                         )?,
-                        "typed-warm" => case.typed.stream_eager_cached(
+                        "typed-warm" => case.typed.stream(
                             Arc::clone(case.graph),
-                            case.cache,
+                            TypedSource::Cached(case.cache),
                             case.run.clone(),
                         )?,
-                        _ => case.typed.stream_parquet_lazy(
+                        _ => case.typed.stream(
                             Arc::clone(case.graph),
-                            case.paths.clone(),
+                            TypedSource::Parquet(case.paths),
                             case.run.clone(),
                         )?,
                     };

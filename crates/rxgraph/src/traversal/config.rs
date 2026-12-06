@@ -1,13 +1,10 @@
-//! Traversal configuration.
-//!
-//! [`TraversalConfigBuilder`] is the public construction API. It keeps the
-//! execution knobs explicit while leaving the immutable [`TraversalConfig`] cheap
-//! to pass into [`Graph::search`](crate::graph::Graph::search).
-
-use crate::{dsl::DslKernel, graph::OwnedGraphId};
 use std::time::Duration;
 
-/// Search order used by a traversal.
+use crate::OwnedGraphId;
+
+use super::{TargetOptions, engine::RunConfig};
+
+/// Order in which paths are expanded.
 #[derive(Debug, Clone, Copy, Default)]
 pub enum TraversalStrategy {
     /// Expand all paths at depth `n` before depth `n + 1`.
@@ -17,179 +14,82 @@ pub enum TraversalStrategy {
     DepthFirst,
 }
 
-/// Fully configured DSL traversal.
-///
-/// Prefer [`TraversalConfigBuilder`] unless constructing configs mechanically.
+/// Configuration shared by Rust graph searches.
 #[derive(Debug, Clone)]
-pub struct TraversalConfig {
-    /// Predicate/state kernel evaluated for each candidate edge.
-    pub kernel: DslKernel,
+pub struct SearchOptions {
     /// External node IDs where traversal starts.
     pub start_nodes: Vec<OwnedGraphId>,
-    /// Maximum accepted-edge depth.
+    /// Maximum accepted-edge depth. The default is unlimited.
     pub max_depth: Option<usize>,
-    /// Maximum returned path count.
-    ///
-    /// Parallel traversal treats this as a soft early-stop limit internally and
-    /// truncates the returned path vector exactly.
+    /// Maximum returned path count. Parallel workers can finish in-flight work
+    /// after the limit is reached.
     pub max_paths: Option<usize>,
-    /// Wall-clock budget for each search. Expiry returns [`super::SearchTimeout`].
+    /// Wall-clock budget, including time between stream pulls.
+    /// Expiry returns [`super::SearchTimeout`].
     pub timeout: Option<Duration>,
-    /// Search order.
+    /// Search order. Defaults to breadth-first.
     pub strategy: TraversalStrategy,
-    /// Maximum occurrences of any node inside one path.
+    /// Maximum occurrences of any node within one path. Defaults to one.
     pub max_visits_per_node: usize,
-    /// Whether Rayon-backed parallel traversal is enabled.
-    pub parallel: bool,
-    /// Whether returned paths include per-node state history.
+    /// Maximum non-overlapping completions of each distinct directed simple
+    /// cycle within a path. `None` disables this additional limit.
     ///
-    /// Final path state is always returned. Intermediate states clone state for
-    /// every node in each returned path, so this is disabled by default.
+    /// Cycle identity uses edge IDs, so parallel edges form different cycles;
+    /// rotations of the same directed cycle are equivalent. The per-node limit
+    /// also applies, so raise it when allowing cycles.
+    pub max_visits_per_cycle: Option<usize>,
+    /// Enable parallel traversal where supported. Enabled by default.
+    pub parallel: bool,
+    /// Include per-node state history in returned paths. Disabled by default.
     pub intermediate_states: bool,
-    /// Whether to report search progress on stderr (spinner on a terminal, plain
-    /// log lines otherwise).
+    /// Report search progress on stderr. Disabled by default.
     pub progress: bool,
+    /// Optional target-aware optimizations for native kernels.
+    pub optimizations: Option<TargetOptions>,
 }
 
-/// Builder for a [`TraversalConfig`].
-///
-/// The builder defaults to depth-first traversal, no depth/path limits, no node
-/// one visit per node inside a path, and parallel traversal enabled.
-///
-/// ```
-/// use rxgraph::{DslExpr as e, DslKernel, Value, TraversalConfigBuilder};
-///
-/// let kernel = DslKernel::new(
-///     e::edge("enabled"),
-///     std::iter::empty::<(String, rxgraph::DslExpr)>(),
-///     e::dest("is_target"),
-///     [("seen".into(), Value::Bool(true))],
-/// );
-/// let config = TraversalConfigBuilder::new(kernel)
-///     .with_start_nodes([0_u64])
-///     .with_max_depth(4)
-///     .with_max_paths(100)
-///     .with_parallelism(true)
-///     .build();
-/// ```
-#[derive(Debug)]
-pub struct TraversalConfigBuilder {
-    kernel: DslKernel,
-    start_nodes: Vec<OwnedGraphId>,
-    max_depth: Option<usize>,
-    max_paths: Option<usize>,
-    timeout: Option<Duration>,
-    strategy: TraversalStrategy,
-    max_visits_per_node: usize,
-    parallel: bool,
-    intermediate_states: bool,
-    progress: bool,
-}
-
-impl TraversalConfigBuilder {
-    /// Starts a traversal builder for `kernel`.
-    pub fn new(kernel: DslKernel) -> Self {
+impl Default for SearchOptions {
+    fn default() -> Self {
         Self {
-            kernel,
             start_nodes: Vec::new(),
             max_depth: None,
             max_paths: None,
             timeout: None,
-            strategy: TraversalStrategy::DepthFirst,
+            strategy: TraversalStrategy::default(),
             max_visits_per_node: 1,
+            max_visits_per_cycle: None,
             parallel: true,
             intermediate_states: false,
             progress: false,
+            optimizations: None,
+        }
+    }
+}
+
+impl SearchOptions {
+    /// Sets the starting nodes and uses default traversal options.
+    pub fn new(starts: impl IntoIterator<Item = impl Into<OwnedGraphId>>) -> Self {
+        Self {
+            start_nodes: starts.into_iter().map(Into::into).collect(),
+            ..Self::default()
         }
     }
 
-    /// Sets external node IDs where traversal begins.
-    ///
-    /// IDs must match the graph's ID mode: all integer IDs or all string IDs.
-    pub fn with_start_nodes<I, N>(mut self, nodes: I) -> Self
-    where
-        I: IntoIterator<Item = N>,
-        N: Into<OwnedGraphId>,
-    {
-        self.start_nodes = nodes.into_iter().map(Into::into).collect();
+    /// Enables target-aware native traversal with the given settings.
+    pub fn with_optimizations(mut self, optimizations: TargetOptions) -> Self {
+        self.optimizations = Some(optimizations);
         self
     }
 
-    /// Limits the number of accepted edges in any path.
-    pub fn with_max_depth(mut self, depth: usize) -> Self {
-        self.max_depth = Some(depth);
+    pub(super) fn first(mut self) -> Self {
+        self.max_paths = Some(1);
+        self.strategy = TraversalStrategy::BreadthFirst;
+        self.parallel = false;
         self
     }
 
-    /// Limits the number of materialized stopped paths.
-    ///
-    /// The returned result is always truncated to this limit. With parallel
-    /// traversal, some in-flight work may finish after the limit is reached.
-    pub fn with_max_paths(mut self, paths: usize) -> Self {
-        self.max_paths = Some(paths);
-        self
-    }
-
-    /// Limits traversal time. A zero duration expires immediately.
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
-        self
-    }
-
-    /// Chooses depth-first or breadth-first traversal.
-    pub fn with_strategy(mut self, strategy: TraversalStrategy) -> Self {
-        self.strategy = strategy;
-        self
-    }
-
-    /// Sets the maximum number of times a node may occur within one path.
-    ///
-    /// Defaults to `1` (no revisits). Zero is rejected when search starts.
-    pub fn with_max_visits_per_node(mut self, max_visits_per_node: usize) -> Self {
-        self.max_visits_per_node = max_visits_per_node;
-        self
-    }
-
-    /// Enables or disables Rayon-backed parallel traversal.
-    ///
-    /// Parallel traversal is enabled by default. Path ordering is unspecified
-    /// when this is true.
-    pub fn with_parallelism(mut self, enabled: bool) -> Self {
-        self.parallel = enabled;
-        self
-    }
-
-    /// Enables or disables per-node state history on returned paths.
-    ///
-    /// Final path state is always materialized. Enable this only when callers
-    /// need the state at each node along the returned path.
-    pub fn with_intermediate_states(mut self, enabled: bool) -> Self {
-        self.intermediate_states = enabled;
-        self
-    }
-
-    /// Reports search progress on stderr.
-    ///
-    /// Disabled by default. On a terminal this is a live spinner; otherwise it is
-    /// plain periodic log lines suitable for captured/piped logs.
-    pub fn with_progress(mut self, enabled: bool) -> Self {
-        self.progress = enabled;
-        self
-    }
-
-    /// Builds the immutable traversal configuration.
-    pub fn build(self) -> TraversalConfig {
-        TraversalConfig {
-            kernel: self.kernel,
-            start_nodes: self.start_nodes,
-            max_depth: self.max_depth,
-            max_paths: self.max_paths,
-            timeout: self.timeout,
-            strategy: self.strategy,
-            max_visits_per_node: self.max_visits_per_node,
-            parallel: self.parallel,
-            intermediate_states: self.intermediate_states,
-            progress: self.progress,
-        }
+    pub(super) fn start(self) -> (RunConfig, Option<TargetOptions>) {
+        let optimizations = self.optimizations;
+        (self.into(), optimizations)
     }
 }

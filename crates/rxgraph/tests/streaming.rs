@@ -1,6 +1,13 @@
-use anyhow::{Result, bail};
+use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
-use rxgraph::*;
+use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
+use rxgraph::plugin::ColumnarKernel as Kernel;
+use rxgraph::plugin::TypedSource;
+use rxgraph::{
+    plugin::{RunKernel, TypedKernel, TypedPayloadCache, boxed_run, boxed_typed_run},
+    *,
+};
+use std::result::Result;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -13,19 +20,21 @@ struct Count {
 }
 impl Kernel for Count {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>> {
+    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         if self.fail && cx.dest() == 2 {
-            bail!("intentional transition failure");
+            return Err(rxgraph::GraphError::message(
+                "intentional transition failure",
+            ));
         }
         Ok(Transition::Complete(cx.state() + 1))
     }
 }
 fn graph() -> Graph {
-    Graph::new(
+    Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3])).unwrap(),
         record_batch!(
             ("id", UInt64, [0, 1, 2]),
@@ -36,8 +45,8 @@ fn graph() -> Graph {
     )
     .unwrap()
 }
-fn run(strategy: TraversalStrategy, parallel: bool) -> RunOptions {
-    RunOptions {
+fn run(strategy: TraversalStrategy, parallel: bool) -> SearchOptions {
+    SearchOptions {
         start_nodes: vec![0.into()],
         strategy,
         parallel,
@@ -45,10 +54,10 @@ fn run(strategy: TraversalStrategy, parallel: bool) -> RunOptions {
     }
 }
 #[test]
-fn pulls_are_lazy_and_returned_paths_survive_close() -> Result<()> {
+fn pulls_are_lazy_and_returned_paths_survive_close() -> AnyResult<()> {
     let graph = graph();
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut stream = graph.search_batches_with(
+    let mut stream = graph.search_batches(
         Count {
             calls: Arc::clone(&calls),
             fail: false,
@@ -67,10 +76,10 @@ fn pulls_are_lazy_and_returned_paths_survive_close() -> Result<()> {
     Ok(())
 }
 #[test]
-fn errors_terminate_after_previously_delivered_results() -> Result<()> {
+fn errors_terminate_after_previously_delivered_results() -> AnyResult<()> {
     let graph = graph();
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut stream = graph.search_batches_with(
+    let mut stream = graph.search_batches(
         Count { calls, fail: true },
         run(TraversalStrategy::BreadthFirst, false),
         1,
@@ -88,7 +97,7 @@ fn errors_terminate_after_previously_delivered_results() -> Result<()> {
     Ok(())
 }
 #[test]
-fn serial_order_global_limits_and_history() -> Result<()> {
+fn serial_order_global_limits_and_history() -> AnyResult<()> {
     let graph = graph();
     for strategy in [
         TraversalStrategy::DepthFirst,
@@ -104,8 +113,8 @@ fn serial_order_global_limits_and_history() -> Result<()> {
                     let mut run = run(strategy, parallel);
                     run.max_paths = Some(limit);
                     run.intermediate_states = true;
-                    let expected = graph.search_paths_with(kernel.clone(), run.clone())?;
-                    let mut stream = graph.search_batches_with(kernel, run, size)?;
+                    let expected = graph.search(kernel.clone(), run.clone())?;
+                    let mut stream = graph.search_batches(kernel, run, size)?;
                     let mut paths = vec![];
                     for batch in stream.by_ref() {
                         let batch = batch?;
@@ -125,10 +134,10 @@ fn serial_order_global_limits_and_history() -> Result<()> {
     Ok(())
 }
 #[test]
-fn parallel_workers_obey_one_global_limit() -> Result<()> {
+fn parallel_workers_obey_one_global_limit() -> AnyResult<()> {
     let graph = graph();
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
-    pool.install(|| -> Result<()> {
+    pool.install(|| -> AnyResult<()> {
         for strategy in [
             TraversalStrategy::DepthFirst,
             TraversalStrategy::BreadthFirst,
@@ -136,7 +145,7 @@ fn parallel_workers_obey_one_global_limit() -> Result<()> {
             let mut run = run(strategy, true);
             run.start_nodes = vec![0.into(); 1024];
             run.max_paths = Some(73);
-            let mut stream = graph.search_batches_with(
+            let mut stream = graph.search_batches(
                 Count {
                     calls: Arc::new(AtomicUsize::new(0)),
                     fail: false,
@@ -158,16 +167,16 @@ fn parallel_workers_obey_one_global_limit() -> Result<()> {
 }
 
 #[test]
-fn deadline_interrupts_active_serial_and_parallel_searches() -> Result<()> {
+fn deadline_interrupts_active_serial_and_parallel_searches() -> AnyResult<()> {
     use std::time::Duration;
 
     struct SlowFirstEdge<'a>(&'a AtomicUsize);
     impl Kernel for SlowFirstEdge<'_> {
         type State = ();
-        fn initial_state(&self, _: &Graph, _: NodeId) -> Result<()> {
+        fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), rxgraph::GraphError> {
             Ok(())
         }
-        fn transition(&self, _: &EdgeCtx<'_, ()>) -> Result<Transition<()>> {
+        fn transition(&self, _: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
             if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
                 std::thread::sleep(Duration::from_millis(40));
             }
@@ -184,14 +193,12 @@ fn deadline_interrupts_active_serial_and_parallel_searches() -> Result<()> {
         ] {
             for parallel in [false, true] {
                 let calls = AtomicUsize::new(0);
-                let run = RunOptions {
+                let run = SearchOptions {
                     start_nodes: vec![0.into(); 8192],
                     timeout: Some(Duration::from_millis(20)),
                     ..run(strategy, parallel)
                 };
-                let err = graph
-                    .search_paths_with(SlowFirstEdge(&calls), run)
-                    .unwrap_err();
+                let err = graph.search(SlowFirstEdge(&calls), run).unwrap_err();
                 assert!(err.is::<SearchTimeout>());
                 assert!(calls.load(Ordering::Relaxed) < 8192 * 3);
             }
@@ -200,10 +207,14 @@ fn deadline_interrupts_active_serial_and_parallel_searches() -> Result<()> {
     Ok(())
 }
 #[test]
-fn custom_eager_only_runner_rejects_streaming() -> Result<()> {
+fn custom_eager_only_runner_rejects_streaming() -> AnyResult<()> {
     struct Eager;
     impl RunKernel for Eager {
-        fn run<'a>(&self, _: &'a Graph, _: RunOptions) -> Result<SearchResult<'a>> {
+        fn run<'a>(
+            &self,
+            _: &'a Graph,
+            _: SearchOptions,
+        ) -> Result<SearchResult<'a>, rxgraph::GraphError> {
             Ok(SearchResult {
                 paths: vec![],
                 stats: Default::default(),
@@ -212,33 +223,34 @@ fn custom_eager_only_runner_rejects_streaming() -> Result<()> {
     }
     assert!(
         Eager
-            .stream(Arc::new(graph()), RunOptions::default())
+            .stream(Arc::new(graph()), SearchOptions::default())
             .is_err()
     );
     Ok(())
 }
 #[test]
-fn native_store_cursor_retains_borrowed_payloads() -> Result<()> {
-    use rxgraph::traversal::native;
+fn native_store_cursor_retains_borrowed_payloads() -> AnyResult<()> {
+    use rxgraph::native;
     struct Native;
     impl native::Kernel for Native {
         type Node = ();
         type Edge = ();
         type State = usize;
-        fn initial_state(&self, _: &native::StartCtx<'_, (), ()>) -> Result<usize> {
+        type Error = rxgraph::GraphError;
+        fn initial_state(&self, _: &native::StartCtx<'_, (), ()>) -> Result<usize, Self::Error> {
             Ok(0)
         }
         fn transition(
             &self,
             cx: &native::EdgeCtx<'_, '_, (), (), usize>,
-        ) -> Result<Transition<usize>> {
+        ) -> Result<Transition<usize>, Self::Error> {
             Ok(Transition::Complete(cx.state() + 1))
         }
     }
     let graph = graph();
     let nodes = vec![(); 4];
     let edges = vec![(); 3];
-    let store = native::EagerGraphStore::new(&graph, &nodes, &edges)?;
+    let store = graph.with_store((nodes.as_slice(), edges.as_slice()))?;
     let mut stream =
         native::search_batches(&store, Native, run(TraversalStrategy::DepthFirst, false), 2)?;
     let first = stream.next().unwrap()?;
@@ -251,7 +263,7 @@ fn native_store_cursor_retains_borrowed_payloads() -> Result<()> {
 }
 
 #[test]
-fn boxed_stream_close_releases_graph_ownership() -> Result<()> {
+fn boxed_stream_close_releases_graph_ownership() -> AnyResult<()> {
     let graph = Arc::new(graph());
     let calls = Arc::new(AtomicUsize::new(0));
     let runner = boxed_run(Count {
@@ -279,8 +291,8 @@ fn boxed_stream_close_releases_graph_ownership() -> Result<()> {
 }
 
 #[test]
-fn typed_plugin_encoding_does_not_clone_result_states() -> Result<()> {
-    use rxgraph::traversal::native;
+fn typed_plugin_encoding_does_not_clone_result_states() -> AnyResult<()> {
+    use rxgraph::native;
     #[derive(serde::Serialize)]
     struct State {
         value: u64,
@@ -298,11 +310,14 @@ fn typed_plugin_encoding_does_not_clone_result_states() -> Result<()> {
     }
     #[derive(Clone)]
     struct Typed(Arc<AtomicUsize>);
-    impl TypedKernel for Typed {
+    impl TypedKernel for Typed {}
+
+    impl native::Kernel for Typed {
         type Node = ();
         type Edge = ();
         type State = State;
-        fn initial_state(&self, _: &native::StartCtx<'_, (), ()>) -> Result<State> {
+        type Error = rxgraph::GraphError;
+        fn initial_state(&self, _: &native::StartCtx<'_, (), ()>) -> Result<State, Self::Error> {
             Ok(State {
                 value: 0,
                 clones: Arc::clone(&self.0),
@@ -311,7 +326,7 @@ fn typed_plugin_encoding_does_not_clone_result_states() -> Result<()> {
         fn transition(
             &self,
             cx: &native::EdgeCtx<'_, '_, (), (), State>,
-        ) -> Result<Transition<State>> {
+        ) -> Result<Transition<State>, Self::Error> {
             Ok(Transition::Complete(State {
                 value: cx.state().value + 1,
                 clones: Arc::clone(&self.0),
@@ -323,9 +338,12 @@ fn typed_plugin_encoding_does_not_clone_result_states() -> Result<()> {
     let runner = boxed_typed_run(Typed(Arc::clone(&clones)));
     let mut run = run(TraversalStrategy::DepthFirst, false);
     run.intermediate_states = true;
-    let eager = runner.run_eager(&graph, run.clone())?;
-    let mut stream =
-        runner.stream_eager_cached(Arc::clone(&graph), &TypedPayloadCache::default(), run)?;
+    let eager = runner.run(&graph, TypedSource::Arrow, run.clone())?;
+    let mut stream = runner.stream(
+        Arc::clone(&graph),
+        TypedSource::Cached(&TypedPayloadCache::default()),
+        run,
+    )?;
     let mut index = 0;
     while let Some(batch) = stream.next_batch(1)? {
         assert_eq!(batch.paths[0].state, eager.paths[index].state);

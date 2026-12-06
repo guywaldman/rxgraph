@@ -1,11 +1,14 @@
 //! End-to-end measurements through native traversal APIs.
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphId, GraphPath, Kernel, MemoizableKernel, NodeId, RunOptions,
-    SearchStats, TargetCtx, TargetOptions, Transition, TraversalStrategy,
+    Evaluation, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchStats, TargetOptions,
+    Transition, TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx,
+    plugin::ColumnarKernel as Kernel, plugin::ColumnarTargetCtx as TargetCtx,
+    plugin::MemoizableKernel,
 };
 use serde_json::json;
+use std::result::Result;
 use std::{
     borrow::Cow,
     hint::black_box,
@@ -34,7 +37,7 @@ struct Fixture {
     unknown: bool,
 }
 impl Fixture {
-    fn new(gate: bool, unknown: bool) -> Result<Self> {
+    fn new(gate: bool, unknown: bool) -> AnyResult<Self> {
         let leaves = WIDTH.pow(DEPTH);
         let first_leaf = (leaves - 1) / (WIDTH - 1);
         let base = first_leaf + leaves;
@@ -57,7 +60,7 @@ impl Fixture {
             ("dest", col(dest)),
         ])?;
         Ok(Self {
-            graph: Graph::new(nodes, edges)?,
+            graph: Graph::from_arrow(nodes, edges)?,
             target_base: base,
             gate,
             unknown,
@@ -125,14 +128,17 @@ struct WorkKernel<'a, const COUNT: bool> {
 }
 impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(State {
             score: 7,
             mask: ALL,
             depth: 0,
         })
     }
-    fn transition(&self, cx: &EdgeCtx<'_, State>) -> Result<Transition<State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, State>,
+    ) -> Result<Transition<State>, rxgraph::GraphError> {
         if COUNT {
             self.calls.fetch_add(1, Ordering::Relaxed);
         }
@@ -162,7 +168,7 @@ impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         if self.data.unknown {
             return Ok(None);
         }
@@ -200,8 +206,12 @@ struct Outcome {
     stats: SearchStats,
     calls: usize,
 }
-fn run<const COUNT: bool>(f: &Fixture, strategy: TraversalStrategy, arm: usize) -> Result<Outcome> {
-    let run = RunOptions {
+fn run<const COUNT: bool>(
+    f: &Fixture,
+    strategy: TraversalStrategy,
+    arm: usize,
+) -> AnyResult<Outcome> {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy,
         parallel: false,
@@ -232,17 +242,16 @@ fn run<const COUNT: bool>(f: &Fixture, strategy: TraversalStrategy, arm: usize) 
         },
     };
     let stats = match arm {
-        0 => drain!(f.graph.search_batches_with(kernel, run, 256)),
+        0 => drain!(f.graph.search_batches(kernel, run, 256)),
         1..=4 => drain!(
             f.graph
-                .search_batches_with(kernel, run.with_optimizations(opts), 256)
+                .search_batches(kernel, run.with_optimizations(opts), 256)
         ),
         5 | 6 => {
-            drain!(f.graph.search_batches_with(
-                kernel.memoized(4096),
-                run.with_optimizations(opts),
-                256
-            ))
+            drain!(
+                f.graph
+                    .search_batches(kernel.memoized(4096), run.with_optimizations(opts), 256)
+            )
         }
         _ => anyhow::bail!("invalid arm"),
     };
@@ -252,7 +261,7 @@ fn run<const COUNT: bool>(f: &Fixture, strategy: TraversalStrategy, arm: usize) 
         calls: calls.load(Ordering::Relaxed),
     })
 }
-fn main() -> Result<()> {
+fn main() -> AnyResult<()> {
     anyhow::ensure!(!cfg!(debug_assertions), "use --release");
     let case = std::env::var("RX_SIGNOFF_CASE").unwrap_or_else(|_| "selective".into());
     let gate = case == "state_rejection" || case == "unknown";
@@ -271,11 +280,11 @@ fn main() -> Result<()> {
         let cold = Instant::now();
         let _ = f
             .graph
-            .ancestors_many_u64(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?;
+            .ancestors_many(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?;
         let cold = cold.elapsed().as_secs_f64();
         let runs = (0..7)
             .map(|a| run::<true>(&f, strategy, a))
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<AnyResult<Vec<_>>>()?;
         for result in &runs[1..] {
             assert_eq!(
                 result.rows, runs[0].rows,
@@ -291,7 +300,7 @@ fn main() -> Result<()> {
         if matches!(arm, 2 | 4 | 5 | 6) {
             black_box(
                 f.graph
-                    .ancestors_many_u64(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?,
+                    .ancestors_many(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?,
             );
         }
         let warm = Instant::now();

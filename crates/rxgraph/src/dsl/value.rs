@@ -1,37 +1,8 @@
+use std::result::Result;
 use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result as AnyResult, bail};
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as Json};
-
-/// Scalar value used by DSL expressions and traversal state.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Scalar {
-    /// Null value.
-    Null,
-    /// Boolean value.
-    Bool(bool),
-    /// Signed integer value.
-    I64(i64),
-    /// Unsigned integer value.
-    U64(u64),
-    /// Floating point value.
-    F64(f64),
-    /// Shared string value.
-    Str(Arc<str>),
-}
-
-impl From<Scalar> for Value {
-    fn from(value: Scalar) -> Self {
-        match value {
-            Scalar::Null => Self::Null,
-            Scalar::Bool(value) => Self::Bool(value),
-            Scalar::I64(value) => Self::I64(value),
-            Scalar::U64(value) => Self::U64(value),
-            Scalar::F64(value) => Self::F64(value),
-            Scalar::Str(value) => Self::Str(value),
-        }
-    }
-}
 
 /// Runtime value used by DSL expressions and traversal state.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,7 +51,7 @@ impl Value {
         matches!(self, Self::Null)
     }
 
-    pub(crate) fn truthy(&self) -> Result<bool> {
+    pub(crate) fn truthy(&self) -> AnyResult<bool> {
         match self {
             Self::Bool(value) => Ok(*value),
             Self::Null => Ok(false),
@@ -113,35 +84,43 @@ impl Value {
         }
     }
 
-    pub fn as_list(&self) -> Result<Option<&[Value]>> {
+    pub fn as_list(&self) -> Result<Option<&[Value]>, crate::GraphError> {
         match self {
             Self::Null => Ok(None),
             Self::List(values) => Ok(Some(values)),
-            other => bail!("expected list, got {other:?}"),
+            other => Err(crate::GraphError::message(format!(
+                "expected list, got {other:?}"
+            ))),
         }
     }
 
-    pub fn into_list(self) -> Result<Option<Vec<Value>>> {
+    pub fn into_list(self) -> Result<Option<Vec<Value>>, crate::GraphError> {
         match self {
             Self::Null => Ok(None),
             Self::List(values) => Ok(Some(values)),
-            other => bail!("expected list, got {other:?}"),
+            other => Err(crate::GraphError::message(format!(
+                "expected list, got {other:?}"
+            ))),
         }
     }
 
-    pub fn as_struct(&self) -> Result<Option<&[(String, Value)]>> {
+    pub fn as_struct(&self) -> Result<Option<&[(String, Value)]>, crate::GraphError> {
         match self {
             Self::Null => Ok(None),
             Self::Struct(fields) => Ok(Some(fields)),
-            other => bail!("expected struct, got {other:?}"),
+            other => Err(crate::GraphError::message(format!(
+                "expected struct, got {other:?}"
+            ))),
         }
     }
 
-    pub fn into_struct(self) -> Result<Option<Vec<(String, Value)>>> {
+    pub fn into_struct(self) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
         match self {
             Self::Null => Ok(None),
             Self::Struct(fields) => Ok(Some(fields)),
-            other => bail!("expected struct, got {other:?}"),
+            other => Err(crate::GraphError::message(format!(
+                "expected struct, got {other:?}"
+            ))),
         }
     }
 
@@ -161,7 +140,7 @@ impl Value {
         }
     }
 
-    pub(crate) fn compare(&self, rhs: &Self) -> Result<Ordering> {
+    pub(crate) fn compare(&self, rhs: &Self) -> AnyResult<Ordering> {
         match (self, rhs) {
             (Self::Bool(left), Self::Bool(right)) => Ok(left.cmp(right)),
             (Self::Str(left), Self::Str(right)) => Ok(left.cmp(right)),

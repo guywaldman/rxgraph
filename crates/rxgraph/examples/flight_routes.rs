@@ -6,9 +6,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use rxgraph::{
-    DslExpr as e, DslKernel, Graph, GraphId, TraversalConfigBuilder, TraversalStrategy, Value,
-};
+use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions, TraversalStrategy, Value};
 
 fn main() -> Result<()> {
     let airports = arg(1)?.unwrap_or(10_000).max(2);
@@ -37,7 +35,7 @@ fn main() -> Result<()> {
     let build = started.elapsed();
 
     let started = Instant::now();
-    let result = graph.search(workload.traversal(strategy, parallel))?;
+    let result = graph.search(workload.kernel(), workload.traversal(strategy, parallel))?;
     let search = started.elapsed();
 
     println!(
@@ -98,17 +96,17 @@ struct Workload {
 
 impl Workload {
     fn graph(self) -> Graph {
-        Graph::new(self.airports_table(), self.flights_table()).unwrap()
+        Graph::from_arrow(self.airports_table(), self.flights_table()).unwrap()
     }
 
-    fn traversal(self, strategy: TraversalStrategy, parallel: bool) -> rxgraph::TraversalConfig {
-        TraversalConfigBuilder::new(self.kernel())
-            .with_start_nodes([0_u64])
-            .with_max_depth(Self::MAX_HOPS)
-            .with_max_paths(self.max_paths)
-            .with_strategy(strategy)
-            .with_parallelism(parallel)
-            .build()
+    fn traversal(self, strategy: TraversalStrategy, parallel: bool) -> rxgraph::SearchOptions {
+        SearchOptions {
+            max_depth: Some(Self::MAX_HOPS),
+            max_paths: Some(self.max_paths),
+            strategy,
+            parallel,
+            ..SearchOptions::new([0_u64])
+        }
     }
 
     fn kernel(self) -> DslKernel {

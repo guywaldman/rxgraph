@@ -1,10 +1,11 @@
+use std::result::Result;
 use std::{
     fs::File,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::Result as AnyResult;
 use arrow::{
     array::{
         Array, ArrayRef, BooleanArray, ListArray, RecordBatch, StringArray, StructArray,
@@ -14,12 +15,13 @@ use arrow::{
     datatypes::{DataType, Field, Int64Type, Schema},
 };
 use parquet::arrow::ArrowWriter;
+use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    ArrowRow, Graph, ParquetPaths, PayloadField, RunOptions, Transition, TypedKernel,
-    TypedPayloadCache, Value, boxed_typed_run, traversal::native,
+    ArrowRow, Graph, SearchOptions, Transition, Value, native,
+    plugin::{ParquetPaths, PayloadField, TypedKernel, TypedPayloadCache, boxed_typed_run},
 };
 
-fn payload_batch() -> Result<RecordBatch> {
+fn payload_batch() -> AnyResult<RecordBatch> {
     let items =
         ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![Some(3), Some(7)]), None]);
     let fields = vec![
@@ -53,7 +55,7 @@ fn payload_batch() -> Result<RecordBatch> {
 }
 
 #[test]
-fn optional_getters_and_presence_handle_absent_null_values_and_types() -> Result<()> {
+fn optional_getters_and_presence_handle_absent_null_values_and_types() -> AnyResult<()> {
     let batch = payload_batch()?;
     let row = ArrowRow::new(&batch, 0);
     assert!(Arc::ptr_eq(row.schema(), batch.schema_ref()));
@@ -112,7 +114,7 @@ fn optional_getters_and_presence_handle_absent_null_values_and_types() -> Result
 }
 
 #[test]
-fn graph_rows_expose_presence_for_untyped_kernels() -> Result<()> {
+fn graph_rows_expose_presence_for_untyped_kernels() -> AnyResult<()> {
     let nodes = record_batch!(("id", UInt64, [0, 1]), ("name", Utf8, ["a", "b"]))?;
     let edges = record_batch!(
         ("id", UInt64, [0]),
@@ -120,7 +122,7 @@ fn graph_rows_expose_presence_for_untyped_kernels() -> Result<()> {
         ("dest", UInt64, [1]),
         ("cost", UInt64, [5])
     )?;
-    let graph = Graph::new(nodes, edges)?;
+    let graph = Graph::from_arrow(nodes, edges)?;
     let node = graph.node_at(1)?;
     assert!(node.has("name"));
     assert!(!node.has("cost"));
@@ -141,16 +143,16 @@ struct ProjectedNode {
 }
 
 impl TryFrom<ArrowRow<'_>> for ProjectedNode {
-    type Error = anyhow::Error;
+    type Error = rxgraph::GraphError;
 
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
-        ensure!(
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, Self::Error> {
+        assert!(
             !row.has("original"),
             "source name leaked through projection"
         );
-        ensure!(row.schema().index_of("original").is_err());
+        assert!(row.schema().index_of("original").is_err());
         let present = row.has("alias");
-        ensure!(present == row.schema().index_of("alias").is_ok());
+        assert!(present == row.schema().index_of("alias").is_ok());
         Ok(Self {
             present,
             text: row.opt_string("alias")?,
@@ -170,10 +172,6 @@ struct ProjectionState {
 }
 
 impl TypedKernel for ProjectionKernel {
-    type Node = ProjectedNode;
-    type Edge = ();
-    type State = ProjectionState;
-
     fn node_fields(&self) -> Vec<PayloadField> {
         if self.include_alias {
             vec![PayloadField::aliased("original", "alias")]
@@ -181,11 +179,17 @@ impl TypedKernel for ProjectionKernel {
             Vec::new()
         }
     }
+}
 
+impl native::Kernel for ProjectionKernel {
+    type Node = ProjectedNode;
+    type Edge = ();
+    type State = ProjectionState;
+    type Error = rxgraph::GraphError;
     fn initial_state(
         &self,
         _: &native::StartCtx<'_, Self::Node, Self::Edge>,
-    ) -> Result<Self::State> {
+    ) -> Result<Self::State, Self::Error> {
         Ok(ProjectionState {
             present: false,
             text_len: 0,
@@ -195,7 +199,7 @@ impl TypedKernel for ProjectionKernel {
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Transition<Self::State>> {
+    ) -> Result<Transition<Self::State>, Self::Error> {
         let node = cx.dest()?;
         Ok(Transition::Complete(ProjectionState {
             present: node.present,
@@ -205,7 +209,7 @@ impl TypedKernel for ProjectionKernel {
 }
 
 #[test]
-fn typed_eager_and_lazy_decoders_see_projected_aliases() -> Result<()> {
+fn typed_eager_and_lazy_decoders_see_projected_aliases() -> AnyResult<()> {
     let nodes = record_batch!(("id", UInt64, [0, 1]), ("original", Utf8, ["a", "dest"]))?;
     let edges = record_batch!(
         ("id", UInt64, [0]),
@@ -229,21 +233,21 @@ fn typed_eager_and_lazy_decoders_see_projected_aliases() -> Result<()> {
         writer.write(batch)?;
         writer.close()?;
     }
-    let graph = Arc::new(Graph::new(nodes, edges)?);
+    let graph = Arc::new(Graph::from_arrow(nodes, edges)?);
     let file_graph = Arc::new(Graph::from_parquet_topology(
         paths.nodes.clone(),
         paths.edges.clone(),
     )?);
     let cache = TypedPayloadCache::default();
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0_u64.into()],
         parallel: false,
         ..Default::default()
     };
     for include_alias in [false, true] {
         let runner = boxed_typed_run(ProjectionKernel { include_alias });
-        let eager = runner.run_eager_cached(&graph, &cache, run.clone())?;
-        let lazy = runner.run_parquet_lazy(&file_graph, paths.clone(), run.clone())?;
+        let eager = runner.run(&graph, TypedSource::Cached(&cache), run.clone())?;
+        let lazy = runner.run(&file_graph, TypedSource::Parquet(&paths), run.clone())?;
         let expected = vec![
             ("present".to_string(), Value::Bool(include_alias)),
             (
@@ -256,9 +260,12 @@ fn typed_eager_and_lazy_decoders_see_projected_aliases() -> Result<()> {
         assert_eq!(lazy.paths[0].state, expected);
 
         let mut eager_stream =
-            runner.stream_eager_cached(Arc::clone(&graph), &cache, run.clone())?;
-        let mut lazy_stream =
-            runner.stream_parquet_lazy(Arc::clone(&file_graph), paths.clone(), run.clone())?;
+            runner.stream(Arc::clone(&graph), TypedSource::Cached(&cache), run.clone())?;
+        let mut lazy_stream = runner.stream(
+            Arc::clone(&file_graph),
+            TypedSource::Parquet(&paths),
+            run.clone(),
+        )?;
         assert_eq!(
             eager_stream.next_batch(1)?.unwrap().paths[0].state,
             expected

@@ -3,7 +3,7 @@
 //! A [`Kernel`] maps each candidate edge `(src)-[edge]->(dest)` to one fused
 //! [`Transition`](crate::Transition).
 //!
-//! The engine ([`Graph::search_with`](crate::Graph::search_with)) is generic
+//! The engine ([`Graph::search`](crate::Graph::search)) is generic
 //! over `K: Kernel`, so a kernel's per-edge calls are statically dispatched -
 //! there is no per-edge vtable. The DSL is implemented as just another kernel
 //! (see `impl Kernel for BoundKernel`).
@@ -16,15 +16,16 @@
 
 use std::{borrow::Cow, cell::RefCell, collections::HashMap};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result as AnyResult};
 use arrow::{
     array::{Array, BooleanArray, Float64Array, Int64Array, UInt64Array},
     record_batch::RecordBatch,
 };
+use std::result::Result;
 
 use crate::{
     dsl::{Value, arrow_value::ColumnReader},
-    graph::{EdgeId, Graph, GraphId, GraphRepo, NodeId},
+    graph::{EdgeId, Graph, GraphId, NodeId},
     traversal::Transition,
 };
 
@@ -80,7 +81,7 @@ struct BoundField<T: FieldValue> {
 }
 
 impl<T: FieldValue> BoundField<T> {
-    fn bind(batch: &RecordBatch, name: &str) -> Result<Self> {
+    fn bind(batch: &RecordBatch, name: &str) -> AnyResult<Self> {
         let column = batch
             .column_by_name(name)
             .with_context(|| format!("column {name:?} is missing"))?;
@@ -112,26 +113,24 @@ impl<T: FieldValue> BoundField<T> {
 
 /// A primitive node payload column bound once for zero-lookup hot-path reads.
 ///
-/// This is a snapshot of the current payload array. Rebind it after calling
-/// [`Graph::set_payloads`].
+/// This is a snapshot of the current payload array.
 #[derive(Clone)]
 pub struct NodeField<T: FieldValue>(BoundField<T>);
 
 /// A primitive edge payload column bound once for zero-lookup hot-path reads.
 ///
-/// This is a snapshot of the current payload array. Rebind it after calling
-/// [`Graph::set_payloads`].
+/// This is a snapshot of the current payload array.
 #[derive(Clone)]
 pub struct EdgeField<T: FieldValue>(BoundField<T>);
 
 impl Graph {
     /// Binds an exact primitive node payload column for native kernel use.
-    pub fn node_field<T: FieldValue>(&self, name: &str) -> Result<NodeField<T>> {
+    pub fn node_field<T: FieldValue>(&self, name: &str) -> Result<NodeField<T>, crate::GraphError> {
         Ok(NodeField(BoundField::bind(self.repo.node_batch(), name)?))
     }
 
     /// Binds an exact primitive edge payload column for native kernel use.
-    pub fn edge_field<T: FieldValue>(&self, name: &str) -> Result<EdgeField<T>> {
+    pub fn edge_field<T: FieldValue>(&self, name: &str) -> Result<EdgeField<T>, crate::GraphError> {
         Ok(EdgeField(BoundField::bind(self.repo.edge_batch(), name)?))
     }
 }
@@ -162,11 +161,11 @@ impl PayloadCache {
         }
     }
 
-    fn node_value(&self, batch: &RecordBatch, col: &str, row: usize) -> Result<Value> {
+    fn node_value(&self, batch: &RecordBatch, col: &str, row: usize) -> AnyResult<Value> {
         Self::value(&self.node, batch, col, row)
     }
 
-    fn edge_value(&self, batch: &RecordBatch, col: &str, row: usize) -> Result<Value> {
+    fn edge_value(&self, batch: &RecordBatch, col: &str, row: usize) -> AnyResult<Value> {
         Self::value(&self.edge, batch, col, row)
     }
 
@@ -176,7 +175,7 @@ impl PayloadCache {
         batch: &RecordBatch,
         col: &str,
         row: usize,
-    ) -> Result<Value> {
+    ) -> AnyResult<Value> {
         if let Some(reader) = map.borrow().get(col) {
             return reader.value(row);
         }
@@ -197,14 +196,18 @@ pub trait Kernel {
     type State: Clone;
 
     /// Initial state for a path that begins at `start`.
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<Self::State>;
+    fn initial_state(&self, graph: &Graph, start: NodeId)
+    -> Result<Self::State, crate::GraphError>;
 
     /// Evaluates edge acceptance, child state, and completion in one call.
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>>;
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, crate::GraphError>;
 
     /// Conservatively narrows possible ending nodes for a path prefix.
     /// `None` supplies no additional bound; an empty slice rules out the prefix.
-    /// Every node at which this prefix or a continuation could complete must
+    /// Every node at which this prefix or a continuation could yield or complete must
     /// remain in the bound. Returned bounds are intersected per path. The hook
     /// must be deterministic and must not rely on its call count or side effects.
     /// The engine may skip transitions on ruled-out prefixes, including their errors.
@@ -213,7 +216,7 @@ pub trait Kernel {
     fn possible_targets<'a>(
         &'a self,
         _cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, crate::GraphError> {
         Ok(None)
     }
 
@@ -234,6 +237,7 @@ pub struct EdgeCtx<'a, S> {
     src: NodeId,
     dest: NodeId,
     edge: EdgeId,
+    depth: usize,
     state: &'a S,
     cache: &'a PayloadCache,
 }
@@ -245,17 +249,16 @@ impl<'a, S> EdgeCtx<'a, S> {
     /// edges of a search rather than being rebuilt per [`EdgeCtx`].
     pub(crate) fn new(
         graph: &'a Graph,
-        src: NodeId,
-        dest: NodeId,
-        edge: EdgeId,
+        candidate: super::engine::Candidate,
         state: &'a S,
         cache: &'a PayloadCache,
     ) -> Self {
         Self {
             graph,
-            src,
-            dest,
-            edge,
+            src: candidate.src,
+            dest: candidate.dest,
+            edge: candidate.edge,
+            depth: candidate.depth,
             state,
             cache,
         }
@@ -272,7 +275,7 @@ impl<'a, S> EdgeCtx<'a, S> {
         index: &crate::graph::ReachIndex,
         group: u32,
         node: NodeId,
-    ) -> Result<bool> {
+    ) -> Result<bool, crate::GraphError> {
         index.reaches(self.graph, group, node)
     }
 
@@ -289,6 +292,11 @@ impl<'a, S> EdgeCtx<'a, S> {
     /// Internal id of the current edge.
     pub fn edge(&self) -> EdgeId {
         self.edge
+    }
+
+    /// Depth of the destination in this candidate path; the start is depth zero.
+    pub fn depth(&self) -> usize {
+        self.depth
     }
 
     /// The per-path state.
@@ -336,120 +344,32 @@ impl<'a, S> EdgeCtx<'a, S> {
     }
 
     /// Reads node payload column `col` for the source node.
-    pub fn src_value(&self, col: &str) -> Result<Value> {
+    pub fn src_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
             .node_value(self.graph.repo.node_batch(), col, self.src as usize)
+            .map_err(Into::into)
     }
 
     /// Reads node payload column `col` for the destination node.
-    pub fn dest_value(&self, col: &str) -> Result<Value> {
+    pub fn dest_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
             .node_value(self.graph.repo.node_batch(), col, self.dest as usize)
+            .map_err(Into::into)
     }
 
     /// Reads edge payload column `col` for the current edge.
-    pub fn edge_value(&self, col: &str) -> Result<Value> {
+    pub fn edge_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
             .edge_value(self.graph.repo.edge_batch(), col, self.edge as usize)
-    }
-
-    /// Source node payload `col` as `u64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// negative or non-integral values.
-    pub fn src_u64(&self, col: &str) -> Result<Option<u64>> {
-        as_u64(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `u64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// negative or non-integral values.
-    pub fn dest_u64(&self, col: &str) -> Result<Option<u64>> {
-        as_u64(self.dest_value(col)?)
+            .map_err(Into::into)
     }
 
     /// Edge payload `col` as `u64`.
     ///
     /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
     /// negative or non-integral values.
-    pub fn edge_u64(&self, col: &str) -> Result<Option<u64>> {
-        as_u64(self.edge_value(col)?)
-    }
-
-    /// Source node payload `col` as `i64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// out-of-range or non-integral values.
-    pub fn src_i64(&self, col: &str) -> Result<Option<i64>> {
-        as_i64(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `i64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// out-of-range or non-integral values.
-    pub fn dest_i64(&self, col: &str) -> Result<Option<i64>> {
-        as_i64(self.dest_value(col)?)
-    }
-
-    /// Edge payload `col` as `i64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// out-of-range or non-integral values.
-    pub fn edge_i64(&self, col: &str) -> Result<Option<i64>> {
-        as_i64(self.edge_value(col)?)
-    }
-
-    /// Source node payload `col` as `f64`.
-    ///
-    /// Coerces from any numeric type; `Ok(None)` if null.
-    pub fn src_f64(&self, col: &str) -> Result<Option<f64>> {
-        as_f64(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `f64`.
-    ///
-    /// Coerces from any numeric type; `Ok(None)` if null.
-    pub fn dest_f64(&self, col: &str) -> Result<Option<f64>> {
-        as_f64(self.dest_value(col)?)
-    }
-
-    /// Edge payload `col` as `f64`.
-    ///
-    /// Coerces from any numeric type; `Ok(None)` if null.
-    pub fn edge_f64(&self, col: &str) -> Result<Option<f64>> {
-        as_f64(self.edge_value(col)?)
-    }
-
-    /// Source node payload `col` as `bool`. `Ok(None)` if null.
-    pub fn src_bool(&self, col: &str) -> Result<Option<bool>> {
-        as_bool(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `bool`. `Ok(None)` if null.
-    pub fn dest_bool(&self, col: &str) -> Result<Option<bool>> {
-        as_bool(self.dest_value(col)?)
-    }
-
-    /// Edge payload `col` as `bool`. `Ok(None)` if null.
-    pub fn edge_bool(&self, col: &str) -> Result<Option<bool>> {
-        as_bool(self.edge_value(col)?)
-    }
-
-    /// Source node payload `col` as `String`. `Ok(None)` if null.
-    pub fn src_str(&self, col: &str) -> Result<Option<String>> {
-        as_str(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `String`. `Ok(None)` if null.
-    pub fn dest_str(&self, col: &str) -> Result<Option<String>> {
-        as_str(self.dest_value(col)?)
-    }
-
-    /// Edge payload `col` as `String`. `Ok(None)` if null.
-    pub fn edge_str(&self, col: &str) -> Result<Option<String>> {
-        as_str(self.edge_value(col)?)
+    pub fn edge_u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
+        as_u64(self.edge_value(col)?).map_err(Into::into)
     }
 }
 
@@ -459,7 +379,7 @@ impl<'a, S> EdgeCtx<'a, S> {
 /// within `u64` range. `Null` yields `Ok(None)`. The `fract() == 0.0` integral
 /// check is an intentional exact float comparison (guarded by `is_finite`).
 #[allow(clippy::float_cmp)]
-fn as_u64(value: Value) -> Result<Option<u64>> {
+fn as_u64(value: Value) -> AnyResult<Option<u64>> {
     match value {
         Value::Null => Ok(None),
         Value::U64(v) => Ok(Some(v)),
@@ -481,65 +401,6 @@ fn as_u64(value: Value) -> Result<Option<u64>> {
     }
 }
 
-/// Coerces a [`Value`] to `i64` with SAFE (error-on-loss) semantics.
-///
-/// Accepts `I64` directly, `U64` within `i64` range, and integral `F64` within
-/// `i64` range. `Null` yields `Ok(None)`. The `fract() == 0.0` integral check is
-/// an intentional exact float comparison (guarded by `is_finite`).
-#[allow(clippy::float_cmp)]
-fn as_i64(value: Value) -> Result<Option<i64>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::I64(v) => Ok(Some(v)),
-        Value::U64(v) => {
-            if v <= i64::MAX as u64 {
-                Ok(Some(v as i64))
-            } else {
-                anyhow::bail!("cannot read u64 {v} as i64 (out of range)")
-            }
-        }
-        Value::F64(v) => {
-            if v.is_finite() && v.fract() == 0.0 && v >= i64::MIN as f64 && v <= i64::MAX as f64 {
-                Ok(Some(v as i64))
-            } else {
-                anyhow::bail!("cannot read f64 {v} as i64 without loss")
-            }
-        }
-        other => anyhow::bail!("expected an integer value, got {other:?}"),
-    }
-}
-
-/// Coerces a [`Value`] to `f64`, widening any numeric type.
-///
-/// `I64`/`U64` are widened to `f64`; very large integers may lose precision,
-/// which is acceptable and matches the DSL (which widens everything to `f64`).
-/// `Null` yields `Ok(None)`.
-fn as_f64(value: Value) -> Result<Option<f64>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::F64(v) => Ok(Some(v)),
-        Value::I64(v) => Ok(Some(v as f64)),
-        Value::U64(v) => Ok(Some(v as f64)),
-        other => anyhow::bail!("expected a numeric value, got {other:?}"),
-    }
-}
-
-fn as_bool(value: Value) -> Result<Option<bool>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::Bool(v) => Ok(Some(v)),
-        other => anyhow::bail!("expected bool value, got {other:?}"),
-    }
-}
-
-fn as_str(value: Value) -> Result<Option<String>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::Str(v) => Ok(Some(v.to_string())),
-        other => anyhow::bail!("expected string value, got {other:?}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -549,7 +410,7 @@ mod tests {
         datatypes::{DataType, Field, Schema},
     };
 
-    use super::{as_f64, as_i64, as_u64};
+    use super::as_u64;
     use crate::{Graph, dsl::Value};
 
     fn field_graph() -> Graph {
@@ -579,7 +440,7 @@ mod tests {
             ],
         )
         .unwrap();
-        Graph::new(nodes, edges).unwrap()
+        Graph::from_arrow(nodes, edges).unwrap()
     }
 
     #[test]
@@ -592,25 +453,6 @@ mod tests {
         assert!(as_u64(Value::F64(-1.0)).is_err());
         assert_eq!(as_u64(Value::Null).unwrap(), None);
         assert!(as_u64(Value::Bool(true)).is_err());
-    }
-
-    #[test]
-    fn as_i64_coercion() {
-        assert_eq!(as_i64(Value::I64(-3)).unwrap(), Some(-3));
-        assert_eq!(as_i64(Value::U64(7)).unwrap(), Some(7));
-        assert!(as_i64(Value::U64(u64::MAX)).is_err());
-        assert_eq!(as_i64(Value::F64(4.0)).unwrap(), Some(4));
-        assert!(as_i64(Value::F64(4.5)).is_err());
-        assert_eq!(as_i64(Value::Null).unwrap(), None);
-    }
-
-    #[test]
-    fn as_f64_coercion() {
-        assert_eq!(as_f64(Value::F64(1.5)).unwrap(), Some(1.5));
-        assert_eq!(as_f64(Value::I64(-2)).unwrap(), Some(-2.0));
-        assert_eq!(as_f64(Value::U64(9)).unwrap(), Some(9.0));
-        assert_eq!(as_f64(Value::Null).unwrap(), None);
-        assert!(as_f64(Value::Bool(true)).is_err());
     }
 
     #[test]

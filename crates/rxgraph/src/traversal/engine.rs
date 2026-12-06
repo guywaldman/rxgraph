@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
 
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -6,7 +6,8 @@ use rayon::prelude::*;
 use crate::{
     graph::{EdgeId, GraphId, NodeId},
     traversal::{
-        RunOptions, SearchStats, config::TraversalStrategy, progress::Progress, timeout::Deadline,
+        SearchOptions, SearchStats, config::TraversalStrategy, progress::Progress,
+        timeout::Deadline,
     },
 };
 
@@ -48,18 +49,25 @@ pub(crate) trait SearchAdapter {
     }
     fn eval_edge(
         &self,
-        src: NodeId,
-        edge: EdgeId,
-        dest: NodeId,
+        candidate: Candidate,
         state: &Self::State,
         cache: &Self::Cache,
-    ) -> Result<Option<(Self::State, bool)>>;
+    ) -> Result<Option<(Self::State, Action)>>;
     fn materialize(
         &self,
         arena: &[PathEntry<Self::State>],
         path: usize,
         intermediate_states: bool,
     ) -> Result<Self::Path>;
+}
+
+/// Path-relative metadata for one candidate transition.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Candidate {
+    pub(crate) src: NodeId,
+    pub(crate) edge: EdgeId,
+    pub(crate) dest: NodeId,
+    pub(crate) depth: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -125,13 +133,14 @@ pub(crate) struct RunConfig {
     pub(super) deadline: Deadline,
     strategy: TraversalStrategy,
     max_visits_per_node: usize,
+    max_visits_per_cycle: Option<usize>,
     pub(super) intermediate_states: bool,
     pub(super) parallel: bool,
     progress: bool,
 }
 
-impl From<RunOptions> for RunConfig {
-    fn from(run: RunOptions) -> Self {
+impl From<SearchOptions> for RunConfig {
+    fn from(run: SearchOptions) -> Self {
         Self {
             start_nodes: run.start_nodes,
             max_depth: run.max_depth.unwrap_or(usize::MAX),
@@ -139,6 +148,7 @@ impl From<RunOptions> for RunConfig {
             deadline: Deadline::start(run.timeout),
             strategy: run.strategy,
             max_visits_per_node: run.max_visits_per_node,
+            max_visits_per_cycle: run.max_visits_per_cycle,
             intermediate_states: run.intermediate_states,
             parallel: run.parallel,
             progress: run.progress,
@@ -167,10 +177,13 @@ impl SparseVisits {
 
     #[inline]
     fn decrement(&mut self, node: NodeId) {
-        let count = self.0.get_mut(&node).expect("active path node is counted");
-        *count -= 1;
-        if *count == 0 {
-            self.0.remove(&node);
+        let Entry::Occupied(mut count) = self.0.entry(node) else {
+            panic!("active path node is counted");
+        };
+        if *count.get() == 1 {
+            count.remove();
+        } else {
+            *count.get_mut() -= 1;
         }
     }
 }
@@ -179,7 +192,20 @@ struct EdgeEval<S> {
     edge: EdgeId,
     dest: NodeId,
     state: S,
-    stop: bool,
+    action: Action,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    Continue,
+    Yield,
+    Complete,
+}
+
+impl Action {
+    pub(crate) fn emits(self) -> bool {
+        self != Self::Continue
+    }
 }
 
 pub(crate) mod cursor;
@@ -191,6 +217,9 @@ where
     A::Path: Send,
     A::Cache: Send,
 {
+    if !run.parallel {
+        return search_serial(adapter, run);
+    }
     let mut cursor = cursor::GraphCursor::new(run)?;
     let mut paths = Vec::new();
     while let Some(batch) = cursor.next_batch(adapter, 1024)? {
@@ -250,7 +279,7 @@ fn eval_arena_edge<A>(
     arena: &[PathEntry<A::State>],
     parent: usize,
     candidate: (EdgeId, NodeId),
-    max_visits_per_node: usize,
+    cfg: &RunConfig,
     stats: &mut SearchStats,
     cache: &A::Cache,
 ) -> Result<Option<EdgeEval<A::State>>>
@@ -258,15 +287,25 @@ where
     A: SearchAdapter,
 {
     let (edge, dest) = candidate;
-    if !can_visit_arena(arena, parent, dest, max_visits_per_node) {
+    if !can_visit_arena(arena, parent, dest, cfg.max_visits_per_node)
+        || match cfg.max_visits_per_cycle {
+            Some(limit) => exceeds_cycle_limit(arena, parent, edge, dest, limit, cfg.deadline)?,
+            None => false,
+        }
+    {
         stats.skipped_revisits += 1;
         return Ok(None);
     }
 
     stats.evaluated_edges += 1;
     let src = arena[parent].node;
-    let Some((state, stop)) = adapter.eval_edge(src, edge, dest, arena[parent].state(), cache)?
-    else {
+    let candidate = Candidate {
+        src,
+        edge,
+        dest,
+        depth: arena[parent].depth + 1,
+    };
+    let Some((state, action)) = adapter.eval_edge(candidate, arena[parent].state(), cache)? else {
         stats.rejected_edges += 1;
         return Ok(None);
     };
@@ -275,8 +314,31 @@ where
         edge,
         dest,
         state,
-        stop,
+        action,
     }))
+}
+
+/// Reconstructs one path, projecting its arena entries from end to start.
+pub(super) fn collect_path<S, N, E>(
+    arena: &[PathEntry<S>],
+    mut path: usize,
+    mut project: impl FnMut(&PathEntry<S>) -> Result<(N, Option<E>)>,
+) -> Result<(Vec<N>, Vec<E>)> {
+    let mut nodes = Vec::with_capacity(arena[path].depth + 1);
+    let mut edges = Vec::with_capacity(arena[path].depth);
+    loop {
+        let entry = &arena[path];
+        let (node, edge) = project(entry)?;
+        nodes.push(node);
+        edges.extend(edge);
+        match entry.parent {
+            Some(parent) => path = parent,
+            None => break,
+        }
+    }
+    nodes.reverse();
+    edges.reverse();
+    Ok((nodes, edges))
 }
 
 fn child_entry<S>(arena: &[PathEntry<S>], parent: usize, edge: EdgeEval<S>) -> PathEntry<S> {
@@ -320,6 +382,100 @@ fn can_visit_arena<S>(
             None => return true,
         }
     }
+}
+
+/// Test the newly closed simple cycle without storing per-path cycle state.
+/// The disabled path does not call this function or allocate extra memory.
+#[cold]
+#[inline(never)]
+fn exceeds_cycle_limit<S>(
+    arena: &[PathEntry<S>],
+    parent: usize,
+    edge: EdgeId,
+    destination: NodeId,
+    limit: usize,
+    deadline: Deadline,
+) -> Result<bool> {
+    if !arena[parent].visits.might_contain(destination) {
+        return Ok(false);
+    }
+
+    // The nearest earlier destination defines the closed walk. If an interior
+    // node repeats, the walk is not a simple cycle and is not counted.
+    let mut cursor = parent;
+    let mut nodes = std::collections::HashSet::new();
+    let mut cycle = Vec::new();
+    loop {
+        deadline.check_every(cycle.len())?;
+        let entry = &arena[cursor];
+        if entry.node == destination {
+            break;
+        }
+        if !nodes.insert(entry.node) {
+            return Ok(false);
+        }
+        let Some(previous) = entry.parent else {
+            return Ok(false);
+        };
+        cycle.push(
+            entry
+                .incoming_edge
+                .expect("non-root path entry has an edge"),
+        );
+        cursor = previous;
+    }
+    if limit == 0 {
+        return Ok(true);
+    }
+    cycle.reverse();
+    cycle.push(edge);
+
+    let mut history = Vec::with_capacity(arena[parent].depth + 1);
+    let mut cursor = parent;
+    loop {
+        deadline.check_every(history.len())?;
+        let entry = &arena[cursor];
+        let Some(previous) = entry.parent else { break };
+        history.push(
+            entry
+                .incoming_edge
+                .expect("non-root path entry has an edge"),
+        );
+        cursor = previous;
+    }
+    history.reverse();
+    history.push(edge);
+
+    // Count matching rotations greedily from the start of the path. Overlapping
+    // rotations of a single traversal do not count as additional completions.
+    let mut count = 0;
+    let mut previous_end = 0;
+    for start in 0..=history.len() - cycle.len() {
+        deadline.check_every(start)?;
+        if start < previous_end {
+            continue;
+        }
+        let candidate = &history[start..start + cycle.len()];
+        let Some(offset) = cycle.iter().position(|&id| id == candidate[0]) else {
+            continue;
+        };
+        let mut same_cycle = true;
+        for (i, &id) in candidate.iter().enumerate() {
+            deadline.check_every(i)?;
+            if id != cycle[(offset + i) % cycle.len()] {
+                same_cycle = false;
+                break;
+            }
+        }
+        if same_cycle {
+            count += 1;
+            if count > limit {
+                return Ok(true);
+            }
+            previous_end = start + cycle.len();
+        }
+    }
+    Ok(false)
 }
 
 fn merge_stats(into: &mut SearchStats, from: SearchStats) {

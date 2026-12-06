@@ -1,5 +1,6 @@
 //! Larger graphs and search spaces, with bounded result retention.
 use super::*;
+use anyhow::Result;
 use rxgraph::OwnedGraphId;
 
 const BATCH_SIZE: usize = 4096;
@@ -262,7 +263,7 @@ fn execute_large<const COUNT: bool>(
         calls: &calls,
         reject_depth: None,
     };
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: data.starts.clone(),
         strategy: TraversalStrategy::DepthFirst,
         parallel,
@@ -287,14 +288,11 @@ fn execute_large<const COUNT: bool>(
     macro_rules! search {
         ($kernel:expr) => {{
             if eager {
-                let result = data.case.graph.search_with($kernel, run)?;
+                let result = data.case.graph.search($kernel, run)?;
                 consume(&result.paths);
                 result.stats
             } else {
-                let mut stream = data
-                    .case
-                    .graph
-                    .search_batches_with($kernel, run, BATCH_SIZE)?;
+                let mut stream = data.case.graph.search_batches($kernel, run, BATCH_SIZE)?;
                 for batch in stream.by_ref() {
                     consume(&batch?);
                 }

@@ -1,6 +1,7 @@
 //! Fixed native workloads timed with the normal system allocator.
 mod native_fixture;
 use anyhow::Result;
+use rxgraph::plugin::TypedSource;
 use rxgraph::*;
 use std::{hint::black_box, time::Instant};
 fn main() -> Result<()> {
@@ -18,14 +19,14 @@ fn main() -> Result<()> {
         } = case;
         let execute = || -> Result<(usize, SearchStats)> {
             if mode.starts_with("bound") {
-                let result = graph.search_paths_with(kernel.clone(), run.clone())?;
+                let result = graph.search(kernel.clone(), run.clone())?;
                 black_box(&result);
                 Ok((result.paths.len(), result.stats))
             } else {
                 let result = match mode {
-                    "typed-cold" => typed.run_eager(graph, run.clone())?,
-                    "typed-warm" => typed.run_eager_cached(graph, cache, run.clone())?,
-                    _ => typed.run_parquet_lazy(graph, paths.clone(), run.clone())?,
+                    "typed-cold" => typed.run(graph, TypedSource::Arrow, run.clone())?,
+                    "typed-warm" => typed.run(graph, TypedSource::Cached(cache), run.clone())?,
+                    _ => typed.run(graph, TypedSource::Parquet(paths), run.clone())?,
                 };
                 black_box(&result);
                 Ok((result.paths.len(), result.stats))

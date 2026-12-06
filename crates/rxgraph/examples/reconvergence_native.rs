@@ -14,13 +14,17 @@ use fixture::{
 };
 use heap::{Buffer, HeapKernel, HeapState};
 use rxgraph::{
-    GraphPath, MemoizableKernel, RunOptions, SearchStats, TargetOptions, TraversalStrategy,
+    GraphPath, SearchOptions, SearchStats, TargetOptions, TraversalStrategy,
+    plugin::MemoizableKernel,
 };
 use serde_json::json;
 use std::{
     hint::black_box,
     marker::PhantomData,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 
@@ -71,6 +75,7 @@ struct Spec {
     bfs: bool,
     parallel: bool,
     eager: bool,
+    shared: bool,
 }
 
 fn consume<S: Inspect>(
@@ -109,7 +114,7 @@ where
     K::State: Inspect + Send + Sync,
 {
     let mut validator = audit.then(|| Validator::new(data, payload));
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: data.starts.clone(),
         strategy: if spec.bfs {
             TraversalStrategy::BreadthFirst
@@ -130,7 +135,7 @@ where
         }};
     }
     let stats = if arm >= 3 {
-        consume_stream!(data.case.graph.search_batches_with(
+        consume_stream!(data.case.graph.search_batches(
             kernel,
             run.with_optimizations(TargetOptions {
                 release_expanded: arm == 4,
@@ -140,26 +145,24 @@ where
         ))
     } else if spec.eager {
         let result = if arm != 0 {
-            data.case.graph.search_paths_memoized_with(
-                kernel,
-                run,
-                if arm == 1 { 0 } else { 4096 },
-            )?
+            data.case
+                .graph
+                .search_memoized(kernel, run, if arm == 1 { 0 } else { 4096 })?
         } else {
-            data.case.graph.search_paths_with(kernel, run)?
+            data.case.graph.search(kernel, run)?
         };
         let stats = result.stats;
         consume(result.paths, &mut validator, spec.words, &mut count);
         stats
     } else if arm != 0 {
-        consume_stream!(data.case.graph.search_batches_memoized_with(
+        consume_stream!(data.case.graph.search_memoized_batches(
             kernel,
             run,
             1024,
             if arm == 1 { 0 } else { 4096 }
         ))
     } else {
-        consume_stream!(data.case.graph.search_batches_with(kernel, run, 1024))
+        consume_stream!(data.case.graph.search_batches(kernel, run, 1024))
     };
     assert_eq!(count, data.case.expected_paths);
     if spec.parallel {
@@ -185,6 +188,19 @@ fn run<const COUNT: bool>(
     };
     if spec.words == 0 {
         execute(data, inner, spec, arm, audit, payload)
+    } else if spec.shared {
+        execute(
+            data,
+            HeapKernel::<Arc<Vec<u64>>, COUNT> {
+                inner,
+                words: spec.words,
+                marker: PhantomData,
+            },
+            spec,
+            arm,
+            audit,
+            payload,
+        )
     } else {
         execute(
             data,
@@ -225,7 +241,9 @@ fn main() -> Result<()> {
     anyhow::ensure!(!cfg!(debug_assertions), "run with --release");
     let name = std::env::var("RX_NATIVE_CASE").unwrap_or_else(|_| "vec-bfs".into());
     let mode = std::env::var("RX_NATIVE_MODE").unwrap_or_else(|_| "timing".into());
-    let spec = match name.as_str() {
+    let shared = name.starts_with("arc-");
+    let case_name = name.replacen("arc-", "vec-", 1);
+    let spec = match case_name.as_str() {
         "small-bfs" | "small-bfs-parallel" => Spec {
             shape: Shape::Diamonds {
                 components: 16,
@@ -237,6 +255,7 @@ fn main() -> Result<()> {
             bfs: true,
             parallel: name == "small-bfs-parallel",
             eager: false,
+            shared,
         },
         "vec-bfs" => Spec {
             shape: Shape::Diamonds {
@@ -249,6 +268,7 @@ fn main() -> Result<()> {
             bfs: true,
             parallel: false,
             eager: false,
+            shared,
         },
         "vec-bfs-parallel" => Spec {
             shape: Shape::Diamonds {
@@ -261,6 +281,7 @@ fn main() -> Result<()> {
             bfs: true,
             parallel: true,
             eager: false,
+            shared,
         },
         "vec-dfs" => Spec {
             shape: Shape::Diamonds {
@@ -273,6 +294,7 @@ fn main() -> Result<()> {
             bfs: false,
             parallel: false,
             eager: false,
+            shared,
         },
         "vec-dfs-parallel" => Spec {
             shape: Shape::Diamonds {
@@ -285,6 +307,7 @@ fn main() -> Result<()> {
             bfs: false,
             parallel: true,
             eager: false,
+            shared,
         },
         "vec-eager" => Spec {
             shape: Shape::Diamonds {
@@ -297,6 +320,7 @@ fn main() -> Result<()> {
             bfs: false,
             parallel: false,
             eager: true,
+            shared,
         },
         "vec-unique" => Spec {
             shape: Shape::Diamonds {
@@ -309,6 +333,7 @@ fn main() -> Result<()> {
             bfs: false,
             parallel: false,
             eager: false,
+            shared,
         },
         "cpu-dfs" => Spec {
             shape: Shape::Diamonds {
@@ -321,6 +346,7 @@ fn main() -> Result<()> {
             bfs: false,
             parallel: false,
             eager: false,
+            shared,
         },
         "cpu-bfs" => Spec {
             shape: Shape::Diamonds {
@@ -333,6 +359,7 @@ fn main() -> Result<()> {
             bfs: true,
             parallel: false,
             eager: false,
+            shared,
         },
         _ => anyhow::bail!("unknown case {name}"),
     };

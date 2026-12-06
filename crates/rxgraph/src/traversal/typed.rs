@@ -1,10 +1,11 @@
 //! Typed native traversal support.
 //!
 //! This layer keeps the user-facing native payload contract small:
-//! implement `TryFrom<ArrowRow<'_>, Error = anyhow::Error>` for node/edge structs, then implement
+//! implement `TryFrom<ArrowRow<'_>, Error = crate::GraphError>` for node/edge structs, then implement
 //! [`TypedKernel`] over those structs. Stores may batch/projection-read however
 //! they want before calling `TryFrom` per row.
 
+use std::result::Result;
 use std::{
     any::{Any, TypeId},
     cell::RefCell,
@@ -12,12 +13,12 @@ use std::{
     fs::File,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result as AnyResult, bail};
 use arrow::{
     array::{
         Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int8Array, Int16Array,
@@ -34,12 +35,13 @@ use rayon::prelude::*;
 
 use crate::{
     dsl::{StateRow, Value, arrow_value},
-    graph::{EdgeId, Graph, GraphId, GraphRepo, NodeId, OwnedGraphId},
+    graph::{EdgeId, Graph, NodeId, OwnedGraphId},
     traversal::{
-        SearchStats, TargetOptions,
-        engine::{self, RunConfig, cursor::GraphCursor},
-        native::{self, DecodedPayloads},
+        SearchOptions, SearchStats, TargetOptions,
+        engine::RunConfig,
+        native::{self, GraphStore, InMemoryPayloads, Native},
         ownership::Owner,
+        stream::SearchCursor,
         timeout::Deadline,
     },
 };
@@ -67,105 +69,108 @@ impl<'a> ArrowRow<'a> {
     }
 
     /// Reads `col` as `u64`, accepting lossless integer coercions.
-    pub fn u64(&self, col: &str) -> Result<Option<u64>> {
-        read_u64(self.column(col)?.as_ref(), self.row, col)
+    pub fn u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
+        read_u64(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as `u64`; absent or null columns return `None`.
-    pub fn opt_u64(&self, col: &str) -> Result<Option<u64>> {
+    pub fn opt_u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
         match self.optional_column(col) {
-            Some(array) => read_u64(array.as_ref(), self.row, col),
+            Some(array) => read_u64(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
     }
 
     /// Reads `col` as `i64`, accepting lossless integer coercions.
-    pub fn i64(&self, col: &str) -> Result<Option<i64>> {
-        read_i64(self.column(col)?.as_ref(), self.row, col)
+    pub fn i64(&self, col: &str) -> Result<Option<i64>, crate::GraphError> {
+        read_i64(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as `f64`.
-    pub fn f64(&self, col: &str) -> Result<Option<f64>> {
-        read_f64(self.column(col)?.as_ref(), self.row, col)
+    pub fn f64(&self, col: &str) -> Result<Option<f64>, crate::GraphError> {
+        read_f64(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as `bool`.
-    pub fn bool(&self, col: &str) -> Result<Option<bool>> {
-        read_bool(self.column(col)?.as_ref(), self.row, col)
+    pub fn bool(&self, col: &str) -> Result<Option<bool>, crate::GraphError> {
+        read_bool(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as `bool`; absent or null columns return `None`.
-    pub fn opt_bool(&self, col: &str) -> Result<Option<bool>> {
+    pub fn opt_bool(&self, col: &str) -> Result<Option<bool>, crate::GraphError> {
         match self.optional_column(col) {
-            Some(array) => read_bool(array.as_ref(), self.row, col),
+            Some(array) => read_bool(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
     }
 
     /// Reads `col` as an owned string.
-    pub fn string(&self, col: &str) -> Result<Option<String>> {
-        read_string(self.column(col)?.as_ref(), self.row, col)
+    pub fn string(&self, col: &str) -> Result<Option<String>, crate::GraphError> {
+        read_string(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as a string; absent or null columns return `None`.
-    pub fn opt_string(&self, col: &str) -> Result<Option<String>> {
+    pub fn opt_string(&self, col: &str) -> Result<Option<String>, crate::GraphError> {
         match self.optional_column(col) {
-            Some(array) => read_string(array.as_ref(), self.row, col),
+            Some(array) => read_string(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
     }
 
     /// Reads `col` as a DSL value, including nested list and struct values.
-    pub fn value(&self, col: &str) -> Result<Value> {
+    pub fn value(&self, col: &str) -> Result<Value, crate::GraphError> {
         let array = self.column(col)?;
-        arrow_value::array_row_to_value(array.as_ref(), self.row)
+        arrow_value::array_row_to_value(array.as_ref(), self.row).map_err(Into::into)
     }
 
     /// Reads `col` as a list value.
-    pub fn list(&self, col: &str) -> Result<Option<Vec<Value>>> {
+    pub fn list(&self, col: &str) -> Result<Option<Vec<Value>>, crate::GraphError> {
         self.value(col)?.into_list()
     }
 
     /// Reads `col` as a typed Arrow list view.
-    pub fn list_items(&self, col: &str) -> Result<Option<ArrowList>> {
-        read_list(self.column(col)?.as_ref(), self.row, col)
+    pub fn list_items(&self, col: &str) -> Result<Option<ArrowList>, crate::GraphError> {
+        read_list(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as an Arrow list; absent or null columns return `None`.
-    pub fn opt_list_items(&self, col: &str) -> Result<Option<ArrowList>> {
+    pub fn opt_list_items(&self, col: &str) -> Result<Option<ArrowList>, crate::GraphError> {
         match self.optional_column(col) {
-            Some(array) => read_list(array.as_ref(), self.row, col),
+            Some(array) => read_list(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
     }
 
     /// Reads `col` as a struct value, preserving Arrow field order.
-    pub fn struct_fields(&self, col: &str) -> Result<Option<Vec<(String, Value)>>> {
+    pub fn struct_fields(
+        &self,
+        col: &str,
+    ) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
         self.value(col)?.into_struct()
     }
 
     /// Reads `col` as a typed Arrow struct row view.
-    pub fn struct_(&self, col: &str) -> Result<Option<ArrowStruct<'_>>> {
-        read_struct(self.column(col)?.as_ref(), self.row, col)
+    pub fn struct_(&self, col: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
+        read_struct(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as an Arrow struct; absent or null columns return `None`.
-    pub fn opt_struct(&self, col: &str) -> Result<Option<ArrowStruct<'_>>> {
+    pub fn opt_struct(&self, col: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
         match self.optional_column(col) {
-            Some(array) => read_struct(array.as_ref(), self.row, col),
+            Some(array) => read_struct(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
     }
 
     /// Reads `col` as a custom struct decoded from [`ArrowStruct`].
-    pub fn struct_as<T>(&self, col: &str) -> Result<Option<T>>
+    pub fn struct_as<T>(&self, col: &str) -> Result<Option<T>, crate::GraphError>
     where
-        T: for<'row> TryFrom<ArrowStruct<'row>, Error = anyhow::Error>,
+        T: for<'row> TryFrom<ArrowStruct<'row>, Error = crate::GraphError>,
     {
         self.struct_(col)?.map(T::try_from).transpose()
     }
 
-    fn column(&self, col: &str) -> Result<&ArrayRef> {
+    fn column(&self, col: &str) -> AnyResult<&ArrayRef> {
         let index = self
             .batch
             .schema_ref()
@@ -196,64 +201,67 @@ impl<'a> ArrowStruct<'a> {
     }
 
     /// Reads `field` as `u64`, accepting lossless integer coercions.
-    pub fn u64(&self, field: &str) -> Result<Option<u64>> {
-        read_u64(self.field(field)?.as_ref(), self.row, field)
+    pub fn u64(&self, field: &str) -> Result<Option<u64>, crate::GraphError> {
+        read_u64(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
     }
 
     /// Reads `field` as `i64`, accepting lossless integer coercions.
-    pub fn i64(&self, field: &str) -> Result<Option<i64>> {
-        read_i64(self.field(field)?.as_ref(), self.row, field)
+    pub fn i64(&self, field: &str) -> Result<Option<i64>, crate::GraphError> {
+        read_i64(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
     }
 
     /// Reads `field` as `f64`.
-    pub fn f64(&self, field: &str) -> Result<Option<f64>> {
-        read_f64(self.field(field)?.as_ref(), self.row, field)
+    pub fn f64(&self, field: &str) -> Result<Option<f64>, crate::GraphError> {
+        read_f64(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
     }
 
     /// Reads `field` as `bool`.
-    pub fn bool(&self, field: &str) -> Result<Option<bool>> {
-        read_bool(self.field(field)?.as_ref(), self.row, field)
+    pub fn bool(&self, field: &str) -> Result<Option<bool>, crate::GraphError> {
+        read_bool(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
     }
 
     /// Reads `field` as an owned string.
-    pub fn string(&self, field: &str) -> Result<Option<String>> {
-        read_string(self.field(field)?.as_ref(), self.row, field)
+    pub fn string(&self, field: &str) -> Result<Option<String>, crate::GraphError> {
+        read_string(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
     }
 
     /// Reads `field` as a DSL value, including nested list and struct values.
-    pub fn value(&self, field: &str) -> Result<Value> {
-        arrow_value::array_row_to_value(self.field(field)?.as_ref(), self.row)
+    pub fn value(&self, field: &str) -> Result<Value, crate::GraphError> {
+        arrow_value::array_row_to_value(self.field(field)?.as_ref(), self.row).map_err(Into::into)
     }
 
     /// Reads `field` as a list value.
-    pub fn list(&self, field: &str) -> Result<Option<Vec<Value>>> {
+    pub fn list(&self, field: &str) -> Result<Option<Vec<Value>>, crate::GraphError> {
         self.value(field)?.into_list()
     }
 
     /// Reads `field` as a typed Arrow list view.
-    pub fn list_items(&self, field: &str) -> Result<Option<ArrowList>> {
-        read_list(self.field(field)?.as_ref(), self.row, field)
+    pub fn list_items(&self, field: &str) -> Result<Option<ArrowList>, crate::GraphError> {
+        read_list(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
     }
 
     /// Reads `field` as a struct value, preserving Arrow field order.
-    pub fn struct_fields(&self, field: &str) -> Result<Option<Vec<(String, Value)>>> {
+    pub fn struct_fields(
+        &self,
+        field: &str,
+    ) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
         self.value(field)?.into_struct()
     }
 
     /// Reads `field` as a typed Arrow struct row view.
-    pub fn struct_(&self, field: &str) -> Result<Option<ArrowStruct<'_>>> {
-        read_struct(self.field(field)?.as_ref(), self.row, field)
+    pub fn struct_(&self, field: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
+        read_struct(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
     }
 
     /// Reads `field` as a custom struct decoded from [`ArrowStruct`].
-    pub fn struct_as<T>(&self, field: &str) -> Result<Option<T>>
+    pub fn struct_as<T>(&self, field: &str) -> Result<Option<T>, crate::GraphError>
     where
-        T: for<'row> TryFrom<ArrowStruct<'row>, Error = anyhow::Error>,
+        T: for<'row> TryFrom<ArrowStruct<'row>, Error = crate::GraphError>,
     {
         self.struct_(field)?.map(T::try_from).transpose()
     }
 
-    fn field(&self, name: &str) -> Result<&ArrayRef> {
+    fn field(&self, name: &str) -> AnyResult<&ArrayRef> {
         let index = self
             .array
             .fields()
@@ -281,72 +289,75 @@ impl ArrowList {
     }
 
     /// Reads `index` as `u64`, accepting lossless integer coercions.
-    pub fn u64(&self, index: usize) -> Result<Option<u64>> {
+    pub fn u64(&self, index: usize) -> Result<Option<u64>, crate::GraphError> {
         self.check_index(index)?;
-        read_u64(self.array.as_ref(), index, "list item")
+        read_u64(self.array.as_ref(), index, "list item").map_err(Into::into)
     }
 
     /// Reads `index` as `i64`, accepting lossless integer coercions.
-    pub fn i64(&self, index: usize) -> Result<Option<i64>> {
+    pub fn i64(&self, index: usize) -> Result<Option<i64>, crate::GraphError> {
         self.check_index(index)?;
-        read_i64(self.array.as_ref(), index, "list item")
+        read_i64(self.array.as_ref(), index, "list item").map_err(Into::into)
     }
 
     /// Reads `index` as `f64`.
-    pub fn f64(&self, index: usize) -> Result<Option<f64>> {
+    pub fn f64(&self, index: usize) -> Result<Option<f64>, crate::GraphError> {
         self.check_index(index)?;
-        read_f64(self.array.as_ref(), index, "list item")
+        read_f64(self.array.as_ref(), index, "list item").map_err(Into::into)
     }
 
     /// Reads `index` as `bool`.
-    pub fn bool(&self, index: usize) -> Result<Option<bool>> {
+    pub fn bool(&self, index: usize) -> Result<Option<bool>, crate::GraphError> {
         self.check_index(index)?;
-        read_bool(self.array.as_ref(), index, "list item")
+        read_bool(self.array.as_ref(), index, "list item").map_err(Into::into)
     }
 
     /// Reads `index` as an owned string.
-    pub fn string(&self, index: usize) -> Result<Option<String>> {
+    pub fn string(&self, index: usize) -> Result<Option<String>, crate::GraphError> {
         self.check_index(index)?;
-        read_string(self.array.as_ref(), index, "list item")
+        read_string(self.array.as_ref(), index, "list item").map_err(Into::into)
     }
 
     /// Reads `index` as a DSL value, including nested list and struct values.
-    pub fn value(&self, index: usize) -> Result<Value> {
+    pub fn value(&self, index: usize) -> Result<Value, crate::GraphError> {
         self.check_index(index)?;
-        arrow_value::array_row_to_value(self.array.as_ref(), index)
+        arrow_value::array_row_to_value(self.array.as_ref(), index).map_err(Into::into)
     }
 
     /// Reads every list item as a DSL value.
-    pub fn values(&self) -> Result<Vec<Value>> {
+    pub fn values(&self) -> Result<Vec<Value>, crate::GraphError> {
         (0..self.len()).map(|index| self.value(index)).collect()
     }
 
     /// Reads `index` as a nested typed Arrow list view.
-    pub fn list_items(&self, index: usize) -> Result<Option<ArrowList>> {
+    pub fn list_items(&self, index: usize) -> Result<Option<ArrowList>, crate::GraphError> {
         self.check_index(index)?;
-        read_list(self.array.as_ref(), index, "list item")
+        read_list(self.array.as_ref(), index, "list item").map_err(Into::into)
     }
 
     /// Reads `index` as a struct value, preserving Arrow field order.
-    pub fn struct_fields(&self, index: usize) -> Result<Option<Vec<(String, Value)>>> {
+    pub fn struct_fields(
+        &self,
+        index: usize,
+    ) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
         self.value(index)?.into_struct()
     }
 
     /// Reads `index` as a typed Arrow struct row view.
-    pub fn struct_(&self, index: usize) -> Result<Option<ArrowStruct<'_>>> {
+    pub fn struct_(&self, index: usize) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
         self.check_index(index)?;
-        read_struct(self.array.as_ref(), index, "list item")
+        read_struct(self.array.as_ref(), index, "list item").map_err(Into::into)
     }
 
     /// Reads `index` as a custom struct decoded from [`ArrowStruct`].
-    pub fn struct_as<T>(&self, index: usize) -> Result<Option<T>>
+    pub fn struct_as<T>(&self, index: usize) -> Result<Option<T>, crate::GraphError>
     where
-        T: for<'row> TryFrom<ArrowStruct<'row>, Error = anyhow::Error>,
+        T: for<'row> TryFrom<ArrowStruct<'row>, Error = crate::GraphError>,
     {
         self.struct_(index)?.map(T::try_from).transpose()
     }
 
-    fn check_index(&self, index: usize) -> Result<()> {
+    fn check_index(&self, index: usize) -> AnyResult<()> {
         if index >= self.len() {
             bail!(
                 "list index {index} out of bounds for list of length {}",
@@ -357,117 +368,55 @@ impl ArrowList {
     }
 }
 
-fn read_u64(array: &dyn Array, row: usize, label: &str) -> Result<Option<u64>> {
+macro_rules! numeric_value {
+    ($array:expr, $row:expr, $type:ty) => {
+        $array
+            .as_any()
+            .downcast_ref::<$type>()
+            .context(concat!(stringify!($type), " column downcast failed"))?
+            .value($row)
+    };
+}
+
+fn read_u64(array: &dyn Array, row: usize, label: &str) -> AnyResult<Option<u64>> {
     if array.is_null(row) {
         return Ok(None);
     }
     let value = match array.data_type() {
-        DataType::UInt8 => array
-            .as_any()
-            .downcast_ref::<UInt8Array>()
-            .context("UInt8 column downcast failed")?
-            .value(row) as u64,
-        DataType::UInt16 => array
-            .as_any()
-            .downcast_ref::<UInt16Array>()
-            .context("UInt16 column downcast failed")?
-            .value(row) as u64,
-        DataType::UInt32 => array
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .context("UInt32 column downcast failed")?
-            .value(row) as u64,
-        DataType::UInt64 => array
-            .as_any()
-            .downcast_ref::<UInt64Array>()
-            .context("UInt64 column downcast failed")?
-            .value(row),
-        DataType::Int8 => non_negative_i64(
-            array
-                .as_any()
-                .downcast_ref::<Int8Array>()
-                .context("Int8 column downcast failed")?
-                .value(row) as i64,
-        )?,
-        DataType::Int16 => non_negative_i64(
-            array
-                .as_any()
-                .downcast_ref::<Int16Array>()
-                .context("Int16 column downcast failed")?
-                .value(row) as i64,
-        )?,
-        DataType::Int32 => non_negative_i64(
-            array
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .context("Int32 column downcast failed")?
-                .value(row) as i64,
-        )?,
-        DataType::Int64 => non_negative_i64(
-            array
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .context("Int64 column downcast failed")?
-                .value(row),
-        )?,
+        DataType::UInt8 => numeric_value!(array, row, UInt8Array) as u64,
+        DataType::UInt16 => numeric_value!(array, row, UInt16Array) as u64,
+        DataType::UInt32 => numeric_value!(array, row, UInt32Array) as u64,
+        DataType::UInt64 => numeric_value!(array, row, UInt64Array),
+        DataType::Int8 => non_negative_i64(numeric_value!(array, row, Int8Array) as i64)?,
+        DataType::Int16 => non_negative_i64(numeric_value!(array, row, Int16Array) as i64)?,
+        DataType::Int32 => non_negative_i64(numeric_value!(array, row, Int32Array) as i64)?,
+        DataType::Int64 => non_negative_i64(numeric_value!(array, row, Int64Array))?,
         other => bail!("{label:?} must be an integer column, got {other:?}"),
     };
     Ok(Some(value))
 }
 
-fn non_negative_i64(value: i64) -> Result<u64> {
+fn non_negative_i64(value: i64) -> AnyResult<u64> {
     if value < 0 {
         bail!("cannot read negative value {value} as u64");
     }
     Ok(value as u64)
 }
 
-fn read_i64(array: &dyn Array, row: usize, label: &str) -> Result<Option<i64>> {
+fn read_i64(array: &dyn Array, row: usize, label: &str) -> AnyResult<Option<i64>> {
     if array.is_null(row) {
         return Ok(None);
     }
     let value = match array.data_type() {
-        DataType::Int8 => array
-            .as_any()
-            .downcast_ref::<Int8Array>()
-            .context("Int8 column downcast failed")?
-            .value(row) as i64,
-        DataType::Int16 => array
-            .as_any()
-            .downcast_ref::<Int16Array>()
-            .context("Int16 column downcast failed")?
-            .value(row) as i64,
-        DataType::Int32 => array
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .context("Int32 column downcast failed")?
-            .value(row) as i64,
-        DataType::Int64 => array
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .context("Int64 column downcast failed")?
-            .value(row),
-        DataType::UInt8 => array
-            .as_any()
-            .downcast_ref::<UInt8Array>()
-            .context("UInt8 column downcast failed")?
-            .value(row) as i64,
-        DataType::UInt16 => array
-            .as_any()
-            .downcast_ref::<UInt16Array>()
-            .context("UInt16 column downcast failed")?
-            .value(row) as i64,
-        DataType::UInt32 => array
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .context("UInt32 column downcast failed")?
-            .value(row) as i64,
+        DataType::Int8 => numeric_value!(array, row, Int8Array) as i64,
+        DataType::Int16 => numeric_value!(array, row, Int16Array) as i64,
+        DataType::Int32 => numeric_value!(array, row, Int32Array) as i64,
+        DataType::Int64 => numeric_value!(array, row, Int64Array),
+        DataType::UInt8 => numeric_value!(array, row, UInt8Array) as i64,
+        DataType::UInt16 => numeric_value!(array, row, UInt16Array) as i64,
+        DataType::UInt32 => numeric_value!(array, row, UInt32Array) as i64,
         DataType::UInt64 => {
-            let value = array
-                .as_any()
-                .downcast_ref::<UInt64Array>()
-                .context("UInt64 column downcast failed")?
-                .value(row);
+            let value = numeric_value!(array, row, UInt64Array);
             if value > i64::MAX as u64 {
                 bail!("cannot read u64 {value} as i64");
             }
@@ -478,67 +427,27 @@ fn read_i64(array: &dyn Array, row: usize, label: &str) -> Result<Option<i64>> {
     Ok(Some(value))
 }
 
-fn read_f64(array: &dyn Array, row: usize, label: &str) -> Result<Option<f64>> {
+fn read_f64(array: &dyn Array, row: usize, label: &str) -> AnyResult<Option<f64>> {
     if array.is_null(row) {
         return Ok(None);
     }
     let value = match array.data_type() {
-        DataType::Float32 => array
-            .as_any()
-            .downcast_ref::<Float32Array>()
-            .context("Float32 column downcast failed")?
-            .value(row) as f64,
-        DataType::Float64 => array
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .context("Float64 column downcast failed")?
-            .value(row),
-        DataType::Int8 => array
-            .as_any()
-            .downcast_ref::<Int8Array>()
-            .context("Int8 column downcast failed")?
-            .value(row) as f64,
-        DataType::Int16 => array
-            .as_any()
-            .downcast_ref::<Int16Array>()
-            .context("Int16 column downcast failed")?
-            .value(row) as f64,
-        DataType::Int32 => array
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .context("Int32 column downcast failed")?
-            .value(row) as f64,
-        DataType::Int64 => array
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .context("Int64 column downcast failed")?
-            .value(row) as f64,
-        DataType::UInt8 => array
-            .as_any()
-            .downcast_ref::<UInt8Array>()
-            .context("UInt8 column downcast failed")?
-            .value(row) as f64,
-        DataType::UInt16 => array
-            .as_any()
-            .downcast_ref::<UInt16Array>()
-            .context("UInt16 column downcast failed")?
-            .value(row) as f64,
-        DataType::UInt32 => array
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .context("UInt32 column downcast failed")?
-            .value(row) as f64,
-        DataType::UInt64 => array
-            .as_any()
-            .downcast_ref::<UInt64Array>()
-            .context("UInt64 column downcast failed")?
-            .value(row) as f64,
+        DataType::Float32 => numeric_value!(array, row, Float32Array) as f64,
+        DataType::Float64 => numeric_value!(array, row, Float64Array),
+        DataType::Int8 => numeric_value!(array, row, Int8Array) as f64,
+        DataType::Int16 => numeric_value!(array, row, Int16Array) as f64,
+        DataType::Int32 => numeric_value!(array, row, Int32Array) as f64,
+        DataType::Int64 => numeric_value!(array, row, Int64Array) as f64,
+        DataType::UInt8 => numeric_value!(array, row, UInt8Array) as f64,
+        DataType::UInt16 => numeric_value!(array, row, UInt16Array) as f64,
+        DataType::UInt32 => numeric_value!(array, row, UInt32Array) as f64,
+        DataType::UInt64 => numeric_value!(array, row, UInt64Array) as f64,
         other => bail!("{label:?} must be numeric, got {other:?}"),
     };
     Ok(Some(value))
 }
 
-fn read_bool(array: &dyn Array, row: usize, label: &str) -> Result<Option<bool>> {
+fn read_bool(array: &dyn Array, row: usize, label: &str) -> AnyResult<Option<bool>> {
     if array.is_null(row) {
         return Ok(None);
     }
@@ -554,7 +463,7 @@ fn read_bool(array: &dyn Array, row: usize, label: &str) -> Result<Option<bool>>
     }
 }
 
-fn read_string(array: &dyn Array, row: usize, label: &str) -> Result<Option<String>> {
+fn read_string(array: &dyn Array, row: usize, label: &str) -> AnyResult<Option<String>> {
     if array.is_null(row) {
         return Ok(None);
     }
@@ -587,7 +496,7 @@ fn read_string(array: &dyn Array, row: usize, label: &str) -> Result<Option<Stri
     }
 }
 
-fn read_list(array: &dyn Array, row: usize, label: &str) -> Result<Option<ArrowList>> {
+fn read_list(array: &dyn Array, row: usize, label: &str) -> AnyResult<Option<ArrowList>> {
     if array.is_null(row) {
         return Ok(None);
     }
@@ -611,7 +520,7 @@ fn read_struct<'a>(
     array: &'a dyn Array,
     row: usize,
     label: &str,
-) -> Result<Option<ArrowStruct<'a>>> {
+) -> AnyResult<Option<ArrowStruct<'a>>> {
     if array.is_null(row) {
         return Ok(None);
     }
@@ -622,9 +531,9 @@ fn read_struct<'a>(
 }
 
 impl TryFrom<ArrowRow<'_>> for () {
-    type Error = anyhow::Error;
+    type Error = crate::GraphError;
 
-    fn try_from(_row: ArrowRow<'_>) -> Result<Self> {
+    fn try_from(_row: ArrowRow<'_>) -> Result<Self, Self::Error> {
         Ok(())
     }
 }
@@ -653,12 +562,13 @@ impl PayloadField {
     }
 }
 
-/// Native Rust traversal kernel over typed node and edge payloads.
-pub trait TypedKernel: Clone {
-    type Node: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>;
-    type Edge: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>;
-    type State: Clone;
-
+/// Payload columns decoded for a native kernel exposed to Python.
+pub trait TypedKernel:
+    native::Kernel<
+        Node: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
+        Edge: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
+    > + Clone
+{
     fn node_fields(&self) -> Vec<PayloadField> {
         Vec::new()
     }
@@ -666,73 +576,40 @@ pub trait TypedKernel: Clone {
     fn edge_fields(&self) -> Vec<PayloadField> {
         Vec::new()
     }
-
-    fn initial_state(
-        &self,
-        cx: &native::StartCtx<'_, Self::Node, Self::Edge>,
-    ) -> Result<Self::State>;
-
-    fn transition(
-        &self,
-        cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<crate::Transition<Self::State>>;
-
-    /// Return a conservative set of possible ending node IDs, or `None` if unknown.
-    fn possible_targets<'a>(
-        &'a self,
-        _cx: &native::TargetCtx<'a, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>> {
-        Ok(None)
-    }
-
-    /// Whether the target bound may change after the transition computes child state.
-    fn targets_depend_on_child_state(&self) -> bool {
-        true
-    }
 }
 
 #[derive(Clone)]
-pub(crate) struct TypedKernelAdapter<K> {
-    kernel: K,
-}
+struct KernelAdapter<K>(K);
 
-impl<K> TypedKernelAdapter<K> {
-    pub(crate) fn new(kernel: K) -> Self {
-        Self { kernel }
-    }
-}
-
-impl<K> native::Kernel for TypedKernelAdapter<K>
-where
-    K: TypedKernel,
-{
+impl<K: TypedKernel> native::Kernel for KernelAdapter<K> {
     type Node = K::Node;
     type Edge = K::Edge;
     type State = K::State;
+    type Error = K::Error;
 
     fn initial_state(
         &self,
         cx: &native::StartCtx<'_, Self::Node, Self::Edge>,
-    ) -> Result<Self::State> {
-        self.kernel.initial_state(cx)
+    ) -> Result<Self::State, Self::Error> {
+        self.0.initial_state(cx)
     }
 
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<crate::Transition<Self::State>> {
-        self.kernel.transition(cx)
+    ) -> Result<crate::Transition<Self::State>, Self::Error> {
+        self.0.transition(cx)
     }
 
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>> {
-        self.kernel.possible_targets(cx)
+    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>, Self::Error> {
+        self.0.possible_targets(cx)
     }
 
     fn targets_depend_on_child_state(&self) -> bool {
-        self.kernel.targets_depend_on_child_state()
+        self.0.targets_depend_on_child_state()
     }
 }
 
@@ -764,7 +641,7 @@ struct TypedCacheKey {
     edge_fields: Vec<PayloadField>,
 }
 
-type PayloadSlot<N, E> = Arc<OnceLock<Arc<DecodedPayloads<N, E>>>>;
+type PayloadSlot<N, E> = Arc<OnceLock<Arc<InMemoryPayloads<N, E>>>>;
 
 impl TypedPayloadCache {
     fn payloads<K>(
@@ -772,7 +649,7 @@ impl TypedPayloadCache {
         graph: &Graph,
         kernel: &K,
         run: &RunConfig,
-    ) -> Result<Arc<DecodedPayloads<K::Node, K::Edge>>>
+    ) -> AnyResult<Arc<InMemoryPayloads<K::Node, K::Edge>>>
     where
         K: TypedKernel + 'static,
         K::Node: Send + 'static,
@@ -782,7 +659,7 @@ impl TypedPayloadCache {
         cached_payloads(&slot, graph, kernel, run.deadline, run.parallel)
     }
 
-    fn payload_slot<K>(&self, kernel: &K) -> Result<PayloadSlot<K::Node, K::Edge>>
+    fn payload_slot<K>(&self, kernel: &K) -> AnyResult<PayloadSlot<K::Node, K::Edge>>
     where
         K: TypedKernel + 'static,
         K::Node: 'static,
@@ -818,7 +695,7 @@ fn cached_payloads<K: TypedKernel>(
     kernel: &K,
     deadline: Deadline,
     parallel: bool,
-) -> Result<Arc<DecodedPayloads<K::Node, K::Edge>>>
+) -> AnyResult<Arc<InMemoryPayloads<K::Node, K::Edge>>>
 where
     K::Node: Send,
     K::Edge: Send,
@@ -829,7 +706,7 @@ where
     }
     let node_batch = project_batch(graph.node_payloads(), &kernel.node_fields())?;
     let edge_batch = project_batch(graph.edge_payloads(), &kernel.edge_fields())?;
-    let payloads = Arc::new(DecodedPayloads {
+    let payloads = Arc::new(InMemoryPayloads {
         nodes: decode_all::<K::Node>(&node_batch, deadline, parallel)?,
         edges: decode_all::<K::Edge>(&edge_batch, deadline, parallel)?,
     });
@@ -839,15 +716,15 @@ where
 pub(crate) fn run_typed_eager<K>(
     graph: &Graph,
     kernel: K,
-    run: impl Into<super::NativeRunOptions>,
-) -> Result<OwnedSearchResult>
+    run: SearchOptions,
+) -> AnyResult<OwnedSearchResult>
 where
     K: TypedKernel + Sync,
     K::Node: Send + Sync,
     K::Edge: Send + Sync,
     K::State: serde::Serialize + Send + Sync,
 {
-    let (run, optimizations) = run.into().start();
+    let (run, optimizations) = run.start();
     run.deadline.check()?;
     let node_batch = project_batch(graph.node_payloads(), &kernel.node_fields())?;
     let edge_batch = project_batch(graph.edge_payloads(), &kernel.edge_fields())?;
@@ -860,15 +737,15 @@ pub(crate) fn run_typed_eager_cached<K>(
     graph: &Graph,
     cache: &TypedPayloadCache,
     kernel: K,
-    run: impl Into<super::NativeRunOptions>,
-) -> Result<OwnedSearchResult>
+    run: SearchOptions,
+) -> AnyResult<OwnedSearchResult>
 where
     K: TypedKernel + Sync + 'static,
     K::Node: Send + Sync + 'static,
     K::Edge: Send + Sync + 'static,
     K::State: serde::Serialize + Send + Sync,
 {
-    let (run, optimizations) = run.into().start();
+    let (run, optimizations) = run.start();
     let payloads = cache.payloads(graph, &kernel, &run)?;
     run_typed_payloads(
         graph,
@@ -887,50 +764,41 @@ fn run_typed_payloads<K>(
     edges: &[K::Edge],
     run: RunConfig,
     optimizations: Option<TargetOptions>,
-) -> Result<OwnedSearchResult>
+) -> AnyResult<OwnedSearchResult>
 where
     K: TypedKernel + Sync,
     K::Node: Send + Sync,
     K::Edge: Send + Sync,
     K::State: serde::Serialize + Send + Sync,
 {
-    let store = native::EagerGraphStore::new(graph, nodes, edges)?;
-    let adapter = TypedKernelAdapter::new(kernel);
-    search_owned(&store, &adapter, run, optimizations)
+    let store = graph.with_store((nodes, edges))?;
+    search_owned(&store, &KernelAdapter(kernel), run, optimizations)
 }
 
 pub(crate) fn run_typed_parquet_lazy<K>(
     graph: &Graph,
     paths: ParquetPaths,
     kernel: K,
-    run: impl Into<super::NativeRunOptions>,
-) -> Result<OwnedSearchResult>
+    run: SearchOptions,
+) -> AnyResult<OwnedSearchResult>
 where
     K: TypedKernel + Sync,
     K::Node: Send + Sync,
     K::Edge: Send + Sync,
     K::State: serde::Serialize + Send + Sync,
 {
-    let (mut run, optimizations) = run.into().start();
+    let (mut run, optimizations) = run.start();
     // Keep row-group prefetch and lazy I/O on the same traversal cursor.
     run.parallel = false;
     run.deadline.check()?;
-    let store = ParquetGraphStore::<K::Node, K::Edge>::new(
+    let payloads = ParquetPayloads::<K::Node, K::Edge>::open(
         graph,
         paths,
         kernel.node_fields(),
         kernel.edge_fields(),
     )?;
-    let adapter = TypedKernelAdapter::new(kernel);
-    let mut owned = search_owned(&store, &adapter, run, optimizations)?;
-    owned.stats.materialized_node_payloads = store.loaded_node_count();
-    owned.stats.materialized_edge_payloads = store.loaded_edge_count();
-    let io = store.io_stats();
-    owned.stats.lazy_payload_read_calls = io.read_calls;
-    owned.stats.lazy_payload_requested_rows = io.requested_rows;
-    owned.stats.lazy_payload_selected_rows = io.selected_rows;
-    owned.stats.lazy_payload_row_groups = io.row_groups;
-    Ok(owned)
+    let store = graph.with_store(payloads)?;
+    search_owned(&store, &KernelAdapter(kernel), run, optimizations)
 }
 
 fn search_owned<K, G>(
@@ -938,7 +806,7 @@ fn search_owned<K, G>(
     kernel: &K,
     run: RunConfig,
     optimizations: Option<TargetOptions>,
-) -> Result<OwnedSearchResult>
+) -> AnyResult<OwnedSearchResult>
 where
     K: native::Kernel + Sync,
     K::State: serde::Serialize + Send + Sync,
@@ -951,33 +819,12 @@ where
         materialize_target: materialize_owned_target::<G, K::State>,
         materialize_lazy: materialize_owned_lazy::<G, K::State>,
     };
-    let result = if let Some(options) = optimizations {
-        let reverse = super::targets::build_reverse_for(&adapter, &run, options.reverse)?;
-        match options.evaluation {
-            super::Evaluation::Incremental => engine::search(
-                &super::targets::TargetAdapter {
-                    inner: adapter,
-                    reverse: reverse.as_ref(),
-                    release: options.release_expanded,
-                },
-                run,
-            )?,
-            super::Evaluation::Lazy => engine::search(
-                &super::lazy::LazyAdapter {
-                    inner: adapter,
-                    reverse: reverse.as_ref(),
-                    retain_history: run.intermediate_states,
-                    release_expanded: options.release_expanded,
-                },
-                run,
-            )?,
-        }
-    } else {
-        engine::search(&adapter, run)?
-    };
+    let result = super::targets::search(adapter, run, optimizations)?;
+    let mut stats = result.stats;
+    store.update_stats(&mut stats);
     Ok(OwnedSearchResult {
         paths: result.paths,
-        stats: result.stats,
+        stats,
     })
 }
 
@@ -985,16 +832,23 @@ trait TypedStore: native::GraphStore {
     const LOAD_PATH_PAYLOADS: bool;
 }
 
-impl<N, E> TypedStore for native::EagerGraphStore<'_, N, E> {
+trait PluginPayloads: GraphStore {
     const LOAD_PATH_PAYLOADS: bool = false;
 }
 
-impl<N, E> TypedStore for ParquetGraphStore<'_, N, E>
+impl<N, E> PluginPayloads for (&[N], &[E]) {}
+impl<N, E> PluginPayloads for Arc<InMemoryPayloads<N, E>> {}
+
+impl<N, E> PluginPayloads for ParquetPayloads<N, E>
 where
-    N: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
-    E: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
+    N: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
+    E: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
 {
     const LOAD_PATH_PAYLOADS: bool = true;
+}
+
+impl<P: PluginPayloads> TypedStore for Graph<Native<'_, P>> {
+    const LOAD_PATH_PAYLOADS: bool = P::LOAD_PATH_PAYLOADS;
 }
 
 /// Project directly from traversal state, avoiding intermediate typed path/state copies.
@@ -1003,7 +857,7 @@ fn materialize_owned<G: TypedStore, S: serde::Serialize>(
     arena: &[super::engine::PathEntry<S>],
     path: usize,
     intermediate_states: bool,
-) -> Result<OwnedGraphPath> {
+) -> AnyResult<OwnedGraphPath> {
     materialize_owned_projected(store, arena, path, intermediate_states, |s| s)
 }
 
@@ -1012,7 +866,7 @@ fn materialize_owned_target<G: TypedStore, S: serde::Serialize>(
     arena: &[super::engine::PathEntry<super::targets::TargetState<S>>],
     path: usize,
     intermediate_states: bool,
-) -> Result<OwnedGraphPath> {
+) -> AnyResult<OwnedGraphPath> {
     materialize_owned_projected(store, arena, path, intermediate_states, |s| {
         s.state.as_ref().expect("requested state retained")
     })
@@ -1021,9 +875,9 @@ fn materialize_owned_target<G: TypedStore, S: serde::Serialize>(
 fn materialize_owned_lazy<G: TypedStore, S: serde::Serialize>(
     store: &G,
     arena: &[super::engine::PathEntry<super::lazy::LazyState<S>>],
-    mut path: usize,
+    path: usize,
     intermediate_states: bool,
-) -> Result<OwnedGraphPath> {
+) -> AnyResult<OwnedGraphPath> {
     let completed = arena[path].state();
     let state = super::registry::encode_state(
         completed
@@ -1031,51 +885,18 @@ fn materialize_owned_lazy<G: TypedStore, S: serde::Serialize>(
             .as_ref()
             .expect("completed path has state"),
     )?;
-    let intermediate_states = if intermediate_states {
-        Some(
+    let intermediate_states = intermediate_states
+        .then(|| {
             completed
                 .history
                 .as_ref()
                 .expect("history retained")
                 .iter()
                 .map(super::registry::encode_state)
-                .collect::<Result<Vec<_>>>()?,
-        )
-    } else {
-        None
-    };
-    let depth = arena[path].depth;
-    let mut nodes = Vec::with_capacity(depth + 1);
-    let mut edges = Vec::with_capacity(depth);
-    loop {
-        let entry = &arena[path];
-        if G::LOAD_PATH_PAYLOADS {
-            store.node(entry.node)?;
-        }
-        nodes.push(
-            store
-                .external_node(entry.node)?
-                .context("path references missing node")?
-                .into_owned(),
-        );
-        if let Some(edge) = entry.incoming_edge {
-            if G::LOAD_PATH_PAYLOADS {
-                store.edge(edge)?;
-            }
-            edges.push(
-                store
-                    .external_edge(edge)?
-                    .context("path references missing edge")?
-                    .into_owned(),
-            );
-        }
-        match entry.parent {
-            Some(parent) => path = parent,
-            None => break,
-        }
-    }
-    nodes.reverse();
-    edges.reverse();
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let (nodes, edges) = owned_path_ids(store, arena, path, |_| Ok(()))?;
     Ok(OwnedGraphPath {
         nodes,
         edges,
@@ -1087,47 +908,18 @@ fn materialize_owned_lazy<G: TypedStore, S: serde::Serialize>(
 fn materialize_owned_projected<G: TypedStore, S: serde::Serialize, T>(
     store: &G,
     arena: &[super::engine::PathEntry<T>],
-    mut path: usize,
+    path: usize,
     intermediate_states: bool,
     project: impl Fn(&T) -> &S,
-) -> Result<OwnedGraphPath> {
+) -> AnyResult<OwnedGraphPath> {
     let state = super::registry::encode_state(project(arena[path].state()))?;
-    let mut nodes = Vec::with_capacity(arena[path].depth + 1);
-    let mut edges = Vec::with_capacity(arena[path].depth);
     let mut history = intermediate_states.then(|| Vec::with_capacity(arena[path].depth + 1));
-    loop {
-        let entry = &arena[path];
-        // Eager payloads were validated before traversal.
-        if G::LOAD_PATH_PAYLOADS {
-            store.node(entry.node)?;
-        }
-        nodes.push(
-            store
-                .external_node(entry.node)?
-                .context("path references missing node")?
-                .into_owned(),
-        );
-        if let Some(edge) = entry.incoming_edge {
-            if G::LOAD_PATH_PAYLOADS {
-                store.edge(edge)?;
-            }
-            edges.push(
-                store
-                    .external_edge(edge)?
-                    .context("path references missing edge")?
-                    .into_owned(),
-            );
-        }
+    let (nodes, edges) = owned_path_ids(store, arena, path, |entry| {
         if let Some(history) = &mut history {
             history.push(super::registry::encode_state(project(entry.state()))?);
         }
-        match entry.parent {
-            Some(parent) => path = parent,
-            None => break,
-        }
-    }
-    nodes.reverse();
-    edges.reverse();
+        Ok(())
+    })?;
     if let Some(history) = &mut history {
         history.reverse();
     }
@@ -1139,43 +931,77 @@ fn materialize_owned_projected<G: TypedStore, S: serde::Serialize, T>(
     })
 }
 
+fn owned_path_ids<G: TypedStore, T>(
+    store: &G,
+    arena: &[super::engine::PathEntry<T>],
+    path: usize,
+    mut capture: impl FnMut(&super::engine::PathEntry<T>) -> AnyResult<()>,
+) -> AnyResult<(Vec<OwnedGraphId>, Vec<OwnedGraphId>)> {
+    super::engine::collect_path(arena, path, |entry| {
+        if G::LOAD_PATH_PAYLOADS {
+            store.node(entry.node)?;
+        }
+        let node = store
+            .external_node(entry.node)?
+            .context("path references missing node")?
+            .into_owned();
+        let edge = entry
+            .incoming_edge
+            .map(|edge| -> AnyResult<OwnedGraphId> {
+                if G::LOAD_PATH_PAYLOADS {
+                    store.edge(edge)?;
+                }
+                Ok(store
+                    .external_edge(edge)?
+                    .context("path references missing edge")?
+                    .into_owned())
+            })
+            .transpose()?;
+        capture(entry)?;
+        Ok((node, edge))
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct ParquetPaths {
     pub nodes: PathBuf,
     pub edges: PathBuf,
 }
 
-pub(crate) fn read_parquet_topology(paths: &ParquetPaths) -> Result<(RecordBatch, RecordBatch)> {
+pub(crate) fn read_parquet_topology(paths: &ParquetPaths) -> AnyResult<(RecordBatch, RecordBatch)> {
     let nodes = read_projected_parquet(&paths.nodes, &[PayloadField::new("id")])?;
-    let edges = read_projected_parquet(
-        &paths.edges,
-        &[
-            PayloadField::new("id"),
-            PayloadField::aliased(edge_src_col(&paths.edges)?, "src"),
-            PayloadField::aliased(edge_dest_col(&paths.edges)?, "dest"),
-        ],
-    )?;
+    let fields = edge_topology_fields(parquet_schema(&paths.edges)?.as_ref())?;
+    let edges = read_projected_parquet(&paths.edges, &fields)?;
     Ok((nodes, edges))
 }
 
-pub(crate) fn read_parquet_tables(paths: &ParquetPaths) -> Result<(RecordBatch, RecordBatch)> {
+pub(crate) fn read_parquet_tables(paths: &ParquetPaths) -> AnyResult<(RecordBatch, RecordBatch)> {
     let nodes = read_projected_parquet(&paths.nodes, &all_parquet_fields(&paths.nodes)?)?;
     let edges = read_projected_parquet(&paths.edges, &edge_table_fields(&paths.edges)?)?;
     Ok((nodes, edges))
 }
 
-fn all_parquet_fields(path: &Path) -> Result<Vec<PayloadField>> {
-    Ok(parquet_schema(path)?
+fn all_parquet_fields(path: &Path) -> AnyResult<Vec<PayloadField>> {
+    let schema = parquet_schema(path)?;
+    Ok(all_fields(&schema))
+}
+
+fn all_fields(schema: &Schema) -> Vec<PayloadField> {
+    schema
         .fields()
         .iter()
         .map(|field| PayloadField::new(field.name()))
-        .collect())
+        .collect()
 }
 
-fn edge_table_fields(path: &Path) -> Result<Vec<PayloadField>> {
+fn edge_table_fields(path: &Path) -> AnyResult<Vec<PayloadField>> {
     let schema = parquet_schema(path)?;
-    let src = edge_src_col_from_schema(&schema)?;
-    let dest = edge_dest_col_from_schema(&schema)?;
+    edge_fields(&schema)
+}
+
+fn edge_fields(schema: &Schema) -> AnyResult<Vec<PayloadField>> {
+    let src = edge_src_col_from_schema(schema)?;
+    let dest = edge_dest_col_from_schema(schema)?;
     let mut fields = Vec::with_capacity(schema.fields().len());
     for field in schema.fields() {
         let name = field.name().as_str();
@@ -1183,21 +1009,22 @@ fn edge_table_fields(path: &Path) -> Result<Vec<PayloadField>> {
             fields.push(PayloadField::aliased(name, "src"));
         } else if name == dest {
             fields.push(PayloadField::aliased(name, "dest"));
-        } else if matches!(name, "src" | "src_id" | "dest" | "dest_id") {
-            continue;
-        } else {
+        } else if !matches!(name, "src" | "src_id" | "dest" | "dest_id") {
             fields.push(PayloadField::new(name));
         }
     }
     Ok(fields)
 }
 
-fn edge_src_col(path: &Path) -> Result<&'static str> {
-    let schema = parquet_schema(path)?;
-    edge_src_col_from_schema(&schema)
+fn edge_topology_fields(schema: &Schema) -> AnyResult<[PayloadField; 3]> {
+    Ok([
+        PayloadField::new("id"),
+        PayloadField::aliased(edge_src_col_from_schema(schema)?, "src"),
+        PayloadField::aliased(edge_dest_col_from_schema(schema)?, "dest"),
+    ])
 }
 
-fn edge_src_col_from_schema(schema: &Schema) -> Result<&'static str> {
+fn edge_src_col_from_schema(schema: &Schema) -> AnyResult<&'static str> {
     if schema.index_of("src_id").is_ok() {
         Ok("src_id")
     } else if schema.index_of("src").is_ok() {
@@ -1207,12 +1034,7 @@ fn edge_src_col_from_schema(schema: &Schema) -> Result<&'static str> {
     }
 }
 
-fn edge_dest_col(path: &Path) -> Result<&'static str> {
-    let schema = parquet_schema(path)?;
-    edge_dest_col_from_schema(&schema)
-}
-
-fn edge_dest_col_from_schema(schema: &Schema) -> Result<&'static str> {
+fn edge_dest_col_from_schema(schema: &Schema) -> AnyResult<&'static str> {
     if schema.index_of("dest_id").is_ok() {
         Ok("dest_id")
     } else if schema.index_of("dest").is_ok() {
@@ -1222,22 +1044,22 @@ fn edge_dest_col_from_schema(schema: &Schema) -> Result<&'static str> {
     }
 }
 
-fn parquet_schema(path: &Path) -> Result<std::sync::Arc<Schema>> {
+fn parquet_schema(path: &Path) -> AnyResult<std::sync::Arc<Schema>> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .with_context(|| format!("failed to read parquet metadata from {}", path.display()))?;
     Ok(builder.schema().clone())
 }
 
-fn decode_all<T>(batch: &RecordBatch, deadline: Deadline, parallel: bool) -> Result<Vec<T>>
+fn decode_all<T>(batch: &RecordBatch, deadline: Deadline, parallel: bool) -> AnyResult<Vec<T>>
 where
-    T: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error> + Send,
+    T: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError> + Send,
 {
     const MIN_ROWS_PER_JOB: usize = 8_192;
     let rows = 0..batch.num_rows();
     let decode = |row| {
         deadline.check_every(row)?;
-        T::try_from(ArrowRow::new(batch, row))
+        T::try_from(ArrowRow::new(batch, row)).map_err(anyhow::Error::from)
     };
     if parallel && rows.len() >= 2 * MIN_ROWS_PER_JOB && rayon::current_num_threads() > 1 {
         rows.into_par_iter()
@@ -1253,7 +1075,7 @@ where
     }
 }
 
-fn project_batch(batch: &RecordBatch, fields: &[PayloadField]) -> Result<RecordBatch> {
+fn project_batch(batch: &RecordBatch, fields: &[PayloadField]) -> AnyResult<RecordBatch> {
     if fields.is_empty() {
         return empty_batch(batch.num_rows());
     }
@@ -1277,7 +1099,7 @@ fn project_batch(batch: &RecordBatch, fields: &[PayloadField]) -> Result<RecordB
         .context("failed to project payload batch")
 }
 
-fn empty_batch(rows: usize) -> Result<RecordBatch> {
+fn empty_batch(rows: usize) -> AnyResult<RecordBatch> {
     RecordBatch::try_new_with_options(
         std::sync::Arc::new(Schema::empty()),
         Vec::new(),
@@ -1286,8 +1108,11 @@ fn empty_batch(rows: usize) -> Result<RecordBatch> {
     .context("failed to build empty payload batch")
 }
 
-fn read_projected_parquet(path: &Path, fields: &[PayloadField]) -> Result<RecordBatch> {
-    read_projected_parquet_range(path, fields, None, None)
+fn read_projected_parquet(path: &Path, fields: &[PayloadField]) -> AnyResult<RecordBatch> {
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+        .with_context(|| format!("failed to read parquet metadata from {}", path.display()))?;
+    read_projected_parquet_with_builder(path, builder, fields)
 }
 
 fn read_selected_parquet_with_builder(
@@ -1296,7 +1121,7 @@ fn read_selected_parquet_with_builder(
     fields: &[PayloadField],
     rows: &[usize],
     total_rows: usize,
-) -> Result<RecordBatch> {
+) -> AnyResult<RecordBatch> {
     if rows.is_empty() {
         return empty_batch(0);
     }
@@ -1318,7 +1143,7 @@ fn read_selected_parquet_with_builder(
                 .index_of(&field.source)
                 .with_context(|| format!("missing parquet column {:?}", field.source))
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<AnyResult<Vec<_>>>()?;
     let projection = parquet::arrow::ProjectionMask::roots(builder.parquet_schema(), indexes);
     let ranges = rows.iter().copied().map(|row| row..row + 1);
     let reader = builder
@@ -1327,7 +1152,7 @@ fn read_selected_parquet_with_builder(
         .build()
         .with_context(|| format!("failed to build parquet reader for {}", path.display()))?;
 
-    let batches = reader.collect::<std::result::Result<Vec<_>, _>>()?;
+    let batches = reader.collect::<Result<Vec<_>, _>>()?;
     let batch = concat_batches(&batches)?;
     if batch.num_rows() != rows.len() {
         bail!(
@@ -1340,19 +1165,13 @@ fn read_selected_parquet_with_builder(
     alias_batch(batch, fields)
 }
 
-fn read_projected_parquet_range(
+fn read_projected_parquet_with_builder(
     path: &Path,
+    builder: ParquetRecordBatchReaderBuilder<File>,
     fields: &[PayloadField],
-    offset: Option<usize>,
-    limit: Option<usize>,
-) -> Result<RecordBatch> {
-    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .with_context(|| format!("failed to read parquet metadata from {}", path.display()))?;
+) -> AnyResult<RecordBatch> {
     if fields.is_empty() {
-        return empty_batch(
-            limit.unwrap_or(builder.metadata().file_metadata().num_rows() as usize),
-        );
+        return empty_batch(builder.metadata().file_metadata().num_rows() as usize);
     }
 
     let schema = builder.schema().clone();
@@ -1363,25 +1182,19 @@ fn read_projected_parquet_range(
                 .index_of(&field.source)
                 .with_context(|| format!("missing parquet column {:?}", field.source))
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<AnyResult<Vec<_>>>()?;
     let projection = parquet::arrow::ProjectionMask::roots(builder.parquet_schema(), indexes);
-    let mut builder = builder.with_projection(projection);
-    if let Some(offset) = offset {
-        builder = builder.with_offset(offset);
-    }
-    if let Some(limit) = limit {
-        builder = builder.with_limit(limit);
-    }
     let reader = builder
+        .with_projection(projection)
         .build()
         .with_context(|| format!("failed to build parquet reader for {}", path.display()))?;
 
-    let batches = reader.collect::<std::result::Result<Vec<_>, _>>()?;
+    let batches = reader.collect::<Result<Vec<_>, _>>()?;
     let batch = concat_batches(&batches)?;
     alias_batch(batch, fields)
 }
 
-fn concat_batches(batches: &[RecordBatch]) -> Result<RecordBatch> {
+fn concat_batches(batches: &[RecordBatch]) -> AnyResult<RecordBatch> {
     match batches {
         [] => empty_batch(0),
         [batch] => Ok(batch.clone()),
@@ -1395,13 +1208,13 @@ fn concat_batches(batches: &[RecordBatch]) -> Result<RecordBatch> {
                         .collect::<Vec<_>>();
                     arrow::compute::concat(&arrays).context("failed to concatenate parquet batches")
                 })
-                .collect::<Result<Vec<_>>>()?;
+                .collect::<AnyResult<Vec<_>>>()?;
             RecordBatch::try_new(schema.clone(), columns).context("failed to concatenate batches")
         }
     }
 }
 
-fn alias_batch(batch: RecordBatch, fields: &[PayloadField]) -> Result<RecordBatch> {
+fn alias_batch(batch: RecordBatch, fields: &[PayloadField]) -> AnyResult<RecordBatch> {
     if fields.is_empty() {
         return Ok(batch);
     }
@@ -1425,14 +1238,16 @@ fn alias_batch(batch: RecordBatch, fields: &[PayloadField]) -> Result<RecordBatc
 fn decode_selected<T>(
     batch: RecordBatch,
     rows: impl IntoIterator<Item = usize>,
-) -> Result<Vec<(usize, T)>>
+) -> AnyResult<Vec<(usize, T)>>
 where
-    T: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
+    T: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
 {
     rows.into_iter()
         .enumerate()
         .map(|(offset, row)| {
-            T::try_from(ArrowRow::new(&batch, offset)).map(|payload| (row, payload))
+            T::try_from(ArrowRow::new(&batch, offset))
+                .map(|payload| (row, payload))
+                .map_err(anyhow::Error::from)
         })
         .collect()
 }
@@ -1441,9 +1256,9 @@ fn read_many<T>(
     source: &ParquetPayloadFile,
     fields: &[PayloadField],
     rows: Vec<usize>,
-) -> Result<Vec<(usize, T)>>
+) -> AnyResult<Vec<(usize, T)>>
 where
-    T: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
+    T: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
 {
     // missing_rows already sorted and deduplicated the demand set.
     if rows.is_empty() {
@@ -1499,7 +1314,7 @@ impl LazyPayloadIoStats {
 }
 
 impl ParquetPayloadFile {
-    fn open(path: impl Into<PathBuf>) -> Result<Self> {
+    fn open(path: impl Into<PathBuf>) -> AnyResult<Self> {
         let path = path.into();
         let file =
             File::open(&path).with_context(|| format!("failed to open {}", path.display()))?;
@@ -1515,7 +1330,37 @@ impl ParquetPayloadFile {
         })
     }
 
-    fn read_selected(&self, fields: &[PayloadField], rows: &[usize]) -> Result<RecordBatch> {
+    fn payload_fields(&self, topology_columns: &[&str]) -> Vec<PayloadField> {
+        self.metadata
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| field.name().as_str())
+            .filter(|name| !topology_columns.contains(name))
+            .map(PayloadField::new)
+            .collect()
+    }
+
+    fn row_count(&self) -> usize {
+        self.row_group_offsets.last().copied().unwrap_or(0)
+    }
+
+    fn builder(&self) -> AnyResult<ParquetRecordBatchReaderBuilder<File>> {
+        let file = self
+            .file
+            .try_clone()
+            .with_context(|| format!("failed to clone file handle for {}", self.path.display()))?;
+        Ok(ParquetRecordBatchReaderBuilder::new_with_metadata(
+            file,
+            self.metadata.clone(),
+        ))
+    }
+
+    fn read_projected(&self, fields: &[PayloadField]) -> AnyResult<RecordBatch> {
+        read_projected_parquet_with_builder(&self.path, self.builder()?, fields)
+    }
+
+    fn read_selected(&self, fields: &[PayloadField], rows: &[usize]) -> AnyResult<RecordBatch> {
         let selection = self.selection(rows)?;
         if fields.is_empty() {
             return empty_batch(rows.len());
@@ -1526,13 +1371,7 @@ impl ParquetPayloadFile {
             selection.row_groups.len(),
         );
 
-        let file = self
-            .file
-            .try_clone()
-            .with_context(|| format!("failed to clone file handle for {}", self.path.display()))?;
-        let builder =
-            ParquetRecordBatchReaderBuilder::new_with_metadata(file, self.metadata.clone())
-                .with_row_groups(selection.row_groups);
+        let builder = self.builder()?.with_row_groups(selection.row_groups);
         read_selected_parquet_with_builder(
             &self.path,
             builder,
@@ -1542,7 +1381,7 @@ impl ParquetPayloadFile {
         )
     }
 
-    fn selection(&self, rows: &[usize]) -> Result<RowGroupSelection> {
+    fn selection(&self, rows: &[usize]) -> AnyResult<RowGroupSelection> {
         if rows.is_empty() {
             return Ok(RowGroupSelection {
                 row_groups: Vec::new(),
@@ -1551,7 +1390,7 @@ impl ParquetPayloadFile {
             });
         }
 
-        let total_rows = self.row_group_offsets.last().copied().unwrap_or(0);
+        let total_rows = self.row_count();
         if let Some(&row) = rows.last()
             && row >= total_rows
         {
@@ -1615,323 +1454,254 @@ fn row_group_offsets(metadata: &parquet::file::metadata::ParquetMetaData) -> Vec
     offsets
 }
 
-struct ParquetGraphStore<'a, N, E> {
-    graph: Owner<'a, Graph>,
-    loaded_nodes: AtomicUsize,
-    loaded_edges: AtomicUsize,
-    node_file: ParquetPayloadFile,
-    edge_file: ParquetPayloadFile,
-    node_fields: Vec<PayloadField>,
-    edge_fields: Vec<PayloadField>,
-    nodes: Vec<OnceLock<Result<N, String>>>,
-    edges: Vec<OnceLock<Result<E, String>>>,
-    outgoing: native::OutgoingRows,
+impl Graph {
+    /// Loads Parquet topology and decodes native payloads as the search reaches them.
+    ///
+    /// The topology and payloads use the same open files. Each payload type decodes
+    /// an [`ArrowRow`] containing payload columns. The provider caches decoded
+    /// rows for the graph's lifetime and batches reads from a serial frontier.
+    /// Keep the backing files stable while the graph is in use.
+    pub fn from_parquet_lazy<N, E>(
+        nodes: impl Into<PathBuf>,
+        edges: impl Into<PathBuf>,
+    ) -> Result<Graph<Native<'static, ParquetPayloads<N, E>>>, crate::GraphError>
+    where
+        N: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
+        E: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
+    {
+        let nodes = ParquetPayloadFile::open(nodes)?;
+        let edges = ParquetPayloadFile::open(edges)?;
+        let graph = Graph::from_arrow(
+            nodes.read_projected(&[PayloadField::new("id")])?,
+            edges.read_projected(&edge_topology_fields(edges.metadata.schema())?)?,
+        )?;
+        let node_fields = nodes.payload_fields(&["id"]);
+        let edge_fields = edges.payload_fields(&["id", "src", "src_id", "dest", "dest_id"]);
+        let payloads = ParquetPayloads::new(nodes, edges, node_fields, edge_fields);
+        Ok(Graph::with_native(Owner::Shared(Arc::new(graph)), payloads).serial())
+    }
 }
 
-impl<'a, N, E> ParquetGraphStore<'a, N, E> {
+/// Row-group-backed payload storage built by [`Graph::from_parquet_lazy`].
+pub struct ParquetPayloads<N, E> {
+    nodes: ParquetRows<N>,
+    edges: ParquetRows<E>,
+}
+
+impl<N, E> ParquetPayloads<N, E> {
     fn new(
-        graph: &'a Graph,
+        nodes: ParquetPayloadFile,
+        edges: ParquetPayloadFile,
+        node_fields: Vec<PayloadField>,
+        edge_fields: Vec<PayloadField>,
+    ) -> Self {
+        Self {
+            nodes: ParquetRows::new(nodes, node_fields),
+            edges: ParquetRows::new(edges, edge_fields),
+        }
+    }
+
+    fn open(
+        graph: &Graph,
         paths: ParquetPaths,
         node_fields: Vec<PayloadField>,
         edge_fields: Vec<PayloadField>,
-    ) -> Result<Self> {
-        Self::from_owner(Owner::Borrowed(graph), paths, node_fields, edge_fields)
-    }
-
-    fn from_owner(
-        graph: Owner<'a, Graph>,
-        paths: ParquetPaths,
-        node_fields: Vec<PayloadField>,
-        edge_fields: Vec<PayloadField>,
-    ) -> Result<Self> {
-        Ok(Self {
-            nodes: (0..graph.node_count()).map(|_| OnceLock::new()).collect(),
-            edges: (0..graph.edge_count()).map(|_| OnceLock::new()).collect(),
-            outgoing: native::OutgoingRows::default(),
-            graph,
-            loaded_nodes: AtomicUsize::new(0),
-            loaded_edges: AtomicUsize::new(0),
-            node_file: ParquetPayloadFile::open(paths.nodes)?,
-            edge_file: ParquetPayloadFile::open(paths.edges)?,
-            node_fields,
-            edge_fields,
-        })
-    }
-
-    fn loaded_node_count(&self) -> usize {
-        self.loaded_nodes.load(Ordering::Relaxed)
-    }
-    fn loaded_edge_count(&self) -> usize {
-        self.loaded_edges.load(Ordering::Relaxed)
-    }
-
-    fn io_stats(&self) -> LazyPayloadIoSnapshot {
-        let node = self.node_file.stats();
-        let edge = self.edge_file.stats();
-        LazyPayloadIoSnapshot {
-            read_calls: node.read_calls + edge.read_calls,
-            requested_rows: node.requested_rows + edge.requested_rows,
-            selected_rows: node.selected_rows + edge.selected_rows,
-            row_groups: node.row_groups + edge.row_groups,
-        }
+    ) -> AnyResult<Self> {
+        let nodes = ParquetPayloadFile::open(paths.nodes)?;
+        let edges = ParquetPayloadFile::open(paths.edges)?;
+        anyhow::ensure!(
+            nodes.row_count() == graph.node_count() && edges.row_count() == graph.edge_count(),
+            "Parquet payload row counts do not match the graph topology"
+        );
+        Ok(Self::new(nodes, edges, node_fields, edge_fields))
     }
 }
 
-impl<N, E> ParquetGraphStore<'_, N, E>
+impl<N, E> GraphStore for ParquetPayloads<N, E>
 where
-    N: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
-    E: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
-{
-    fn missing_node_rows(&self, rows: impl IntoIterator<Item = usize>) -> Result<Vec<usize>> {
-        missing_rows(&self.nodes, rows, "node")
-    }
-
-    fn missing_edge_rows(&self, rows: impl IntoIterator<Item = usize>) -> Result<Vec<usize>> {
-        missing_rows(&self.edges, rows, "edge")
-    }
-
-    fn fill_nodes(&self, rows: impl IntoIterator<Item = usize>) -> Result<()> {
-        let rows = self.missing_node_rows(rows)?;
-        for (row, payload) in read_many::<N>(&self.node_file, &self.node_fields, rows)? {
-            let cell = self
-                .nodes
-                .get(row)
-                .with_context(|| format!("node row {row} is out of range"))?;
-            if cell.set(Ok(payload)).is_ok() {
-                self.loaded_nodes.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        Ok(())
-    }
-
-    fn fill_edges(&self, rows: impl IntoIterator<Item = usize>) -> Result<()> {
-        let rows = self.missing_edge_rows(rows)?;
-        for (row, payload) in read_many::<E>(&self.edge_file, &self.edge_fields, rows)? {
-            let cell = self
-                .edges
-                .get(row)
-                .with_context(|| format!("edge row {row} is out of range"))?;
-            if cell.set(Ok(payload)).is_ok() {
-                self.loaded_edges.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        Ok(())
-    }
-}
-
-fn missing_rows<T>(
-    cells: &[OnceLock<Result<T, String>>],
-    rows: impl IntoIterator<Item = usize>,
-    label: &str,
-) -> Result<Vec<usize>> {
-    let mut missing = Vec::new();
-    for row in rows {
-        let cell = cells
-            .get(row)
-            .with_context(|| format!("{label} row {row} is out of range"))?;
-        if cell.get().is_none() {
-            missing.push(row);
-        }
-    }
-    missing.sort_unstable();
-    missing.dedup();
-    Ok(missing)
-}
-
-impl<N, E> native::GraphStore for ParquetGraphStore<'_, N, E>
-where
-    N: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
-    E: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
+    N: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
+    E: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
 {
     type Node = N;
     type Edge = E;
 
-    fn dense_node_count(&self) -> Option<usize> {
-        Some(self.graph.node_count())
+    fn node(&self, id: NodeId) -> Result<&N, crate::GraphError> {
+        self.nodes.get(id as usize).map_err(Into::into)
     }
 
-    fn graph(&self) -> Option<&Graph> {
-        Some(&self.graph)
+    fn edge(&self, id: EdgeId) -> Result<&E, crate::GraphError> {
+        self.edges.get(id as usize).map_err(Into::into)
     }
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>> {
-        Ok(self.graph.repo.internal_node(external))
+    fn prefetches_outgoing(&self) -> bool {
+        !self.nodes.fields.is_empty() || !self.edges.fields.is_empty()
     }
 
-    fn external_node(&self, internal: NodeId) -> Result<Option<GraphId<'_>>> {
-        Ok(self.graph.repo.external_node(internal))
-    }
-
-    fn external_edge(&self, internal: EdgeId) -> Result<Option<GraphId<'_>>> {
-        Ok(self.graph.repo.external_edge(internal))
-    }
-
-    fn outgoing(&self, src: NodeId) -> Result<&[native::OutgoingEdge]> {
-        self.outgoing.get(&self.graph, src)
-    }
-
-    fn outgoing_columns(&self, src: NodeId) -> Option<(&[EdgeId], &[NodeId])> {
-        ((src as usize) < self.graph.node_count()).then(|| self.graph.repo.outgoing_slice(src))
-    }
-
-    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> Result<()> {
-        let mut node_rows = Vec::new();
-        let mut edge_rows = Vec::new();
-        for &node in nodes {
-            let (edges, dests) = self
-                .outgoing_columns(node)
-                .with_context(|| format!("node row {node} is out of range"))?;
-            if !self.node_fields.is_empty() {
-                node_rows.push(node as usize);
-                node_rows.extend(dests.iter().map(|&dest| dest as usize));
-            }
-            if !self.edge_fields.is_empty() {
-                edge_rows.extend(edges.iter().map(|&edge| edge as usize));
-            }
+    fn prefetch_payloads(
+        &self,
+        graph: &Graph,
+        sources: &[NodeId],
+    ) -> Result<(), crate::GraphError> {
+        if !self.nodes.fields.is_empty() {
+            self.nodes.fill(
+                sources
+                    .iter()
+                    .copied()
+                    .flat_map(|src| {
+                        let (_, destinations) = graph.repo.outgoing_slice(src);
+                        std::iter::once(src).chain(destinations.iter().copied())
+                    })
+                    .map(|id| id as usize),
+            )?;
         }
-        self.fill_nodes(node_rows)?;
-        self.fill_edges(edge_rows)?;
+        if !self.edges.fields.is_empty() {
+            self.edges.fill(
+                sources
+                    .iter()
+                    .flat_map(|&src| graph.repo.outgoing_slice(src).0.iter().copied())
+                    .map(|id| id as usize),
+            )?;
+        }
         Ok(())
     }
 
-    fn node(&self, id: NodeId) -> Result<&Self::Node> {
-        let row = id as usize;
-        if self
-            .nodes
-            .get(row)
-            .with_context(|| format!("node row {id} is out of range"))?
-            .get()
-            .is_none()
-        {
-            self.fill_nodes([row])?;
+    fn update_stats(&self, stats: &mut SearchStats) {
+        let nodes = self.nodes.file.stats();
+        let edges = self.edges.file.stats();
+        stats.materialized_node_payloads = self.nodes.loaded.load(Ordering::Relaxed);
+        stats.materialized_edge_payloads = self.edges.loaded.load(Ordering::Relaxed);
+        stats.lazy_payload_read_calls = nodes.read_calls + edges.read_calls;
+        stats.lazy_payload_requested_rows = nodes.requested_rows + edges.requested_rows;
+        stats.lazy_payload_selected_rows = nodes.selected_rows + edges.selected_rows;
+        stats.lazy_payload_row_groups = nodes.row_groups + edges.row_groups;
+    }
+}
+
+const PAYLOAD_PAGE_ROWS: usize = 256;
+
+struct ParquetRows<T> {
+    file: ParquetPayloadFile,
+    fields: Vec<PayloadField>,
+    // Consecutive rows share an allocation. Untouched pages have one empty
+    // slot regardless of the size of a decoded row.
+    pages: Vec<OnceLock<Box<[OnceLock<T>]>>>,
+    loading: Mutex<()>,
+    loaded: AtomicUsize,
+}
+
+impl<T> ParquetRows<T> {
+    fn new(file: ParquetPayloadFile, fields: Vec<PayloadField>) -> Self {
+        let pages = (0..file.row_count().div_ceil(PAYLOAD_PAGE_ROWS))
+            .map(|_| OnceLock::new())
+            .collect();
+        Self {
+            file,
+            fields,
+            pages,
+            loading: Mutex::new(()),
+            loaded: AtomicUsize::new(0),
         }
-        let value = self
-            .nodes
-            .get(row)
-            .and_then(OnceLock::get)
-            .with_context(|| format!("node row {id} was not materialized"))?;
-        value
-            .as_ref()
-            .map_err(|err| anyhow!("failed to materialize node row {id}: {err}"))
     }
 
-    fn edge(&self, id: EdgeId) -> Result<&Self::Edge> {
-        let row = id as usize;
-        if self
-            .edges
-            .get(row)
-            .with_context(|| format!("edge row {id} is out of range"))?
-            .get()
-            .is_none()
-        {
-            self.fill_edges([row])?;
+    fn cached(&self, row: usize) -> Option<&T> {
+        self.pages[row / PAYLOAD_PAGE_ROWS].get()?[row % PAYLOAD_PAGE_ROWS].get()
+    }
+
+    fn validate_row(&self, row: usize) -> AnyResult<()> {
+        anyhow::ensure!(
+            row < self.file.row_count(),
+            "payload row {row} is out of range in {}",
+            self.file.path.display()
+        );
+        Ok(())
+    }
+}
+
+impl<T> ParquetRows<T>
+where
+    T: for<'row> TryFrom<ArrowRow<'row>, Error = crate::GraphError>,
+{
+    fn fill(&self, rows: impl IntoIterator<Item = usize>) -> AnyResult<()> {
+        let mut missing = Vec::new();
+        for row in rows {
+            self.validate_row(row)?;
+            if self.cached(row).is_none() {
+                missing.push(row);
+            }
         }
-        let value = self
-            .edges
-            .get(row)
-            .and_then(OnceLock::get)
-            .with_context(|| format!("edge row {id} was not materialized"))?;
-        value
-            .as_ref()
-            .map_err(|err| anyhow!("failed to materialize edge row {id}: {err}"))
+        if missing.is_empty() {
+            return Ok(());
+        }
+        // Parquet readers clone the file descriptor and share its seek position.
+        // Serialize misses and recheck the cache after another caller completes.
+        let _loading = self.loading.lock().unwrap_or_else(PoisonError::into_inner);
+        missing.retain(|&row| self.cached(row).is_none());
+        missing.sort_unstable();
+        missing.dedup();
+
+        for (row, payload) in read_many::<T>(&self.file, &self.fields, missing)? {
+            let page_index = row / PAYLOAD_PAGE_ROWS;
+            let page = self.pages[page_index].get_or_init(|| {
+                let rows =
+                    (self.file.row_count() - page_index * PAYLOAD_PAGE_ROWS).min(PAYLOAD_PAGE_ROWS);
+                (0..rows).map(|_| OnceLock::new()).collect()
+            });
+            if page[row % PAYLOAD_PAGE_ROWS].set(payload).is_ok() {
+                self.loaded.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Ok(())
+    }
+
+    fn get(&self, row: usize) -> AnyResult<&T> {
+        self.validate_row(row)?;
+        if let Some(payload) = self.cached(row) {
+            return Ok(payload);
+        }
+        self.fill([row])?;
+        Ok(self
+            .cached(row)
+            .expect("successfully loaded row must be cached"))
     }
 }
 
 struct TypedStream<K: TypedKernel, G> {
     store: G,
-    kernel: TypedKernelAdapter<K>,
-    cursor: TypedCursor<K::State>,
-    preparation: Option<RunConfig>,
-    reverse: Option<super::targets::Reverse>,
-    options: Option<super::TargetOptions>,
-    retain_history: bool,
-    update_stats: fn(&G, &mut SearchStats),
+    kernel: KernelAdapter<K>,
+    cursor: SearchCursor<K::State, ()>,
 }
 
-enum TypedCursor<S> {
-    Direct(GraphCursor<S, ()>),
-    Target(GraphCursor<super::targets::TargetState<S>, ()>),
-    Lazy(GraphCursor<super::lazy::LazyState<S>, ()>),
-}
-
-impl<S: Clone> TypedCursor<S> {
-    fn new(run: RunConfig, options: Option<super::TargetOptions>) -> Result<Self> {
-        Ok(match options.map(|o| o.evaluation) {
-            None => Self::Direct(GraphCursor::new(run)?),
-            Some(super::Evaluation::Incremental) => Self::Target(GraphCursor::new(run)?),
-            Some(super::Evaluation::Lazy) => Self::Lazy(GraphCursor::new(run)?),
-        })
-    }
-    fn stats(&self) -> SearchStats {
-        match self {
-            Self::Direct(c) => c.stats(),
-            Self::Target(c) => c.stats(),
-            Self::Lazy(c) => c.stats(),
-        }
-    }
-    fn close(&mut self) {
-        match self {
-            Self::Direct(c) => c.close(),
-            Self::Target(c) => c.close(),
-            Self::Lazy(c) => c.close(),
-        }
-    }
-}
 impl<K, G> super::NativeBatchStream for TypedStream<K, G>
 where
     K: TypedKernel + Send + Sync + 'static,
     K::State: serde::Serialize + Send + Sync,
     G: TypedStore<Node = K::Node, Edge = K::Edge> + Send + Sync,
 {
-    fn next_batch(&mut self, size: usize) -> Result<Option<OwnedSearchResult>> {
-        let result = (|| {
-            let adapter = native::NativeSearchAdapter {
+    fn next_batch(&mut self, size: usize) -> Result<Option<OwnedSearchResult>, crate::GraphError> {
+        let paths = self.cursor.next_batch(
+            native::NativeSearchAdapter {
                 store: &self.store,
                 kernel: &self.kernel,
                 materialize: materialize_owned::<G, K::State>,
                 materialize_target: materialize_owned_target::<G, K::State>,
                 materialize_lazy: materialize_owned_lazy::<G, K::State>,
-            };
-            if let Some(run) = self.preparation.take() {
-                self.reverse = super::targets::build_reverse_for(&adapter, &run, true)?;
-            }
-            let paths = match &mut self.cursor {
-                TypedCursor::Direct(c) => c.next_batch(&adapter, size)?,
-                TypedCursor::Target(c) => c.next_batch(
-                    &super::targets::TargetAdapter {
-                        inner: adapter,
-                        reverse: self.reverse.as_ref(),
-                        release: self.options.unwrap().release_expanded,
-                    },
-                    size,
-                )?,
-                TypedCursor::Lazy(c) => c.next_batch(
-                    &super::lazy::LazyAdapter {
-                        inner: adapter,
-                        reverse: self.reverse.as_ref(),
-                        retain_history: self.retain_history,
-                        release_expanded: self.options.unwrap().release_expanded,
-                    },
-                    size,
-                )?,
-            };
-            let stats = self.stats();
-            Ok(paths.map(|paths| OwnedSearchResult { paths, stats }))
-        })();
-        if result.is_err() {
-            self.cursor.close();
-        }
-        result
+            },
+            size,
+        )?;
+        Ok(paths.map(|paths| OwnedSearchResult {
+            paths,
+            stats: self.stats(),
+        }))
     }
+
     fn stats(&self) -> SearchStats {
         let mut stats = self.cursor.stats();
-        (self.update_stats)(&self.store, &mut stats);
+        self.store.update_stats(&mut stats);
         stats
     }
+
     fn close(&mut self) {
         self.cursor.close();
-        self.reverse = None;
-        self.preparation = None;
     }
 }
 
@@ -1939,8 +1709,8 @@ pub(crate) fn stream_typed_eager_cached<K>(
     graph: Arc<Graph>,
     cache: &TypedPayloadCache,
     kernel: K,
-    run: impl Into<super::NativeRunOptions>,
-) -> Result<Box<dyn super::NativeBatchStream>>
+    run: SearchOptions,
+) -> AnyResult<Box<dyn super::NativeBatchStream>>
 where
     K: TypedKernel + Send + Sync + 'static,
     K::Node: Send + Sync + 'static,
@@ -1948,24 +1718,17 @@ where
     K::State: serde::Serialize + Send + Sync,
 {
     let slot = cache.payload_slot(&kernel)?;
-    let (run, optimizations) = run.into().start();
+    let (run, optimizations) = run.start();
     let deadline = run.deadline;
     let parallel = run.parallel;
-    let preparation = optimizations.filter(|o| o.reverse).map(|_| run.clone());
-    let retain_history = run.intermediate_states;
-    let cursor = TypedCursor::new(run, optimizations)?;
+    let cursor = SearchCursor::new(run, optimizations)?;
     Ok(super::stream::deferred(move || {
         let payloads = cached_payloads(&slot, &graph, &kernel, deadline, parallel)?;
-        let store = native::EagerGraphStore::shared(graph, payloads);
+        let store = Graph::with_native(Owner::Shared(graph), payloads);
         Ok(super::stream::managed(TypedStream {
             store,
-            kernel: TypedKernelAdapter::new(kernel),
+            kernel: KernelAdapter(kernel),
             cursor,
-            preparation,
-            reverse: None,
-            options: optimizations,
-            retain_history,
-            update_stats: |_, _| {},
         }))
     }))
 }
@@ -1974,45 +1737,30 @@ pub(crate) fn stream_typed_parquet_lazy<K>(
     graph: Arc<Graph>,
     paths: ParquetPaths,
     kernel: K,
-    run: impl Into<super::NativeRunOptions>,
-) -> Result<Box<dyn super::NativeBatchStream>>
+    run: SearchOptions,
+) -> AnyResult<Box<dyn super::NativeBatchStream>>
 where
     K: TypedKernel + Send + Sync + 'static,
     K::Node: Send + Sync + 'static,
     K::Edge: Send + Sync + 'static,
     K::State: serde::Serialize + Send + Sync,
 {
-    let (mut run, optimizations) = run.into().start();
+    let (mut run, optimizations) = run.start();
     run.parallel = false;
     let deadline = run.deadline;
-    let preparation = optimizations.filter(|o| o.reverse).map(|_| run.clone());
-    let retain_history = run.intermediate_states;
-    let cursor = TypedCursor::new(run, optimizations)?;
+    let cursor = SearchCursor::new(run, optimizations)?;
     Ok(super::stream::deferred(move || {
         deadline.check()?;
-        let store = ParquetGraphStore::<K::Node, K::Edge>::from_owner(
-            Owner::Shared(graph),
+        let payloads = ParquetPayloads::<K::Node, K::Edge>::open(
+            &graph,
             paths,
             kernel.node_fields(),
             kernel.edge_fields(),
         )?;
         Ok(super::stream::managed(TypedStream {
-            store,
-            kernel: TypedKernelAdapter::new(kernel),
+            store: Graph::with_native(Owner::Shared(graph), payloads),
+            kernel: KernelAdapter(kernel),
             cursor,
-            preparation,
-            reverse: None,
-            options: optimizations,
-            retain_history,
-            update_stats: |store, stats| {
-                stats.materialized_node_payloads = store.loaded_node_count();
-                stats.materialized_edge_payloads = store.loaded_edge_count();
-                let io = store.io_stats();
-                stats.lazy_payload_read_calls = io.read_calls;
-                stats.lazy_payload_requested_rows = io.requested_rows;
-                stats.lazy_payload_selected_rows = io.selected_rows;
-                stats.lazy_payload_row_groups = io.row_groups;
-            },
         }))
     }))
 }

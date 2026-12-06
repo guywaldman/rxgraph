@@ -1,12 +1,14 @@
 //! Checks that expanded BFS prefixes share target bounds.
 use std::borrow::Cow;
+use std::result::Result;
 use std::{alloc::System, sync::Arc};
 
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, Kernel, NodeId, RunOptions, TargetCtx, TargetOptions, Transition,
-    TraversalStrategy,
+    Evaluation, Graph, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::ColumnarTargetCtx as TargetCtx,
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
@@ -19,17 +21,20 @@ const TARGETS: u64 = 16;
 struct ManyTargets;
 impl Kernel for ManyTargets {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<()> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), rxgraph::GraphError> {
         Ok(())
     }
-    fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>> {
+    fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
         Ok(if u64::from(cx.dest()) > CHAIN {
             Transition::Complete(())
         } else {
             Transition::Continue(())
         })
     }
-    fn possible_targets<'a>(&'a self, cx: &TargetCtx<'_, ()>) -> Result<Option<Cow<'a, [NodeId]>>> {
+    fn possible_targets<'a>(
+        &'a self,
+        cx: &TargetCtx<'_, ()>,
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok((match cx {
             TargetCtx::Start { .. } => Some((1..=TARGETS).map(|n| (CHAIN + n) as NodeId).collect()),
             TargetCtx::Edge { .. } => None,
@@ -38,7 +43,7 @@ impl Kernel for ManyTargets {
     }
 }
 
-fn graph() -> Result<Graph> {
+fn graph() -> AnyResult<Graph> {
     let mut src = Vec::new();
     let mut dest = Vec::new();
     for node in 0..CHAIN {
@@ -57,12 +62,12 @@ fn graph() -> Result<Graph> {
         ("src", column(src)),
         ("dest", column(dest)),
     ])?;
-    Graph::new(nodes, edges)
+    Ok(Graph::from_arrow(nodes, edges)?)
 }
 
-fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> Result<i64> {
+fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> AnyResult<i64> {
     let region = Region::new(GLOBAL);
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
@@ -74,7 +79,7 @@ fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> Result<i64> {
         release_expanded,
     };
     let run = run.with_optimizations(options);
-    let mut stream = graph.search_batches_with(ManyTargets, run, 1)?;
+    let mut stream = graph.search_batches(ManyTargets, run, 1)?;
     let first = stream.next().expect("first result")?;
     assert_eq!(first[0].nodes.len(), CHAIN as usize + 2);
     drop(first);
@@ -85,7 +90,7 @@ fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> Result<i64> {
 }
 
 #[test]
-fn expanded_prefixes_share_large_target_bounds() -> Result<()> {
+fn expanded_prefixes_share_large_target_bounds() -> AnyResult<()> {
     let graph = graph()?;
     let keep = retained_search_bytes(&graph, false)?;
     let release = retained_search_bytes(&graph, true)?;

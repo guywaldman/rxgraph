@@ -1,22 +1,6 @@
-//! Path traversal over a [`Graph`](crate::graph::Graph).
-//!
-//! Traversal is configured with [`TraversalConfigBuilder`] and a
-//! [`DslKernel`](crate::dsl::DslKernel). The kernel decides which candidate
-//! edges are accepted, how per-path state changes, and when a path is emitted.
-//!
-//! Returned paths contain external graph IDs, not compact internal indexes.
-//! Ordering is stable for serial traversal and intentionally unspecified when
-//! parallel traversal is enabled.
-//!
-//! The public flow is:
-//!
-//! 1. Build a [`DslKernel`](crate::dsl::DslKernel).
-//! 2. Build a [`TraversalConfig`] with [`TraversalConfigBuilder`].
-//! 3. Call [`Graph::search`](crate::graph::Graph::search).
-//!
-//! `max_paths` limits the returned vector exactly. When parallel traversal is
-//! enabled, workers may complete a little extra in-flight work, so
-//! [`SearchStats`] can report more stopped paths than the returned path count.
+//! Kernel adapters, search options, and traversal results.
+
+use std::result::Result;
 
 mod algo;
 mod config;
@@ -36,17 +20,19 @@ mod typed;
 
 use crate::{dsl::StateRow, graph::GraphId};
 
-pub use algo::{NativeRunOptions, RunOptions};
-pub use config::{TraversalConfig, TraversalConfigBuilder, TraversalStrategy};
+pub use algo::SearchKernel;
+pub use config::{SearchOptions, TraversalStrategy};
+pub(crate) use engine::Candidate;
 pub use kernel::{EdgeCtx, EdgeField, FieldValue, Kernel, NodeField};
 pub use memo::{MemoOptions, MemoizableKernel, MemoizedGraphSearchStream, MemoizedKernel};
-pub use native::search_native;
 pub use registry::{
-    BoxedRun, BoxedTypedRun, KernelEntry, RunKernel, RunTypedKernel, TypedKernelEntry,
+    BoxedRun, BoxedTypedRun, KernelEntry, RunKernel, RunTypedKernel, TypedKernelEntry, TypedSource,
     boxed_memoizable_run, boxed_run, boxed_typed_run, build_kernel, build_typed_kernel, inventory,
-    register_kernel, try_build_kernel, try_build_typed_kernel,
 };
-pub use stream::{GraphSearchStream, NativeBatchStream, NativeSearchStream};
+#[cfg(feature = "python")]
+pub(crate) use registry::{try_build_kernel, try_build_typed_kernel};
+pub(crate) use stream::NativeSearchStream;
+pub use stream::{GraphSearchStream, NativeBatchStream};
 pub use targets::{Evaluation, TargetCtx, TargetOptions};
 pub use timeout::SearchTimeout;
 pub use typed::ParquetPaths;
@@ -73,7 +59,7 @@ pub struct GraphPath<'a, S = StateRow> {
     pub state: S,
     /// Optional per-node state history in path order.
     ///
-    /// Present only when [`TraversalConfigBuilder::with_intermediate_states`]
+    /// Present only when [`SearchOptions::intermediate_states`]
     /// is enabled. The first entry is the initial state at the start node; the
     /// final entry equals [`GraphPath::state`].
     pub intermediate_states: Option<Vec<S>>,
@@ -86,13 +72,15 @@ pub enum Transition<S> {
     Reject,
     /// Accept the edge and continue traversal from the child state.
     Continue(S),
+    /// Accept the edge, emit the path, and continue expanding it.
+    Yield(S),
     /// Accept the edge and emit the completed path without expanding it.
     Complete(S),
 }
 
 /// Result of a graph traversal.
 ///
-/// `paths` contains only stopped paths, never intermediate frontier states.
+/// `paths` contains paths emitted by `Yield` or `Complete`, not other frontier states.
 /// Use `stats` to inspect how much work was evaluated.
 #[derive(Debug)]
 pub struct SearchResult<'a, S = StateRow> {
@@ -102,15 +90,12 @@ pub struct SearchResult<'a, S = StateRow> {
     pub stats: SearchStats,
 }
 
-/// Deterministic first completed path plus traversal counters.
+/// Deterministic first emitted path plus traversal counters.
 #[derive(Debug)]
 pub struct FirstResult<'a, S = StateRow> {
     pub path: Option<GraphPath<'a, S>>,
     pub stats: SearchStats,
 }
-
-/// Explicit name for a path-enumeration result.
-pub type PathsResult<'a, S = StateRow> = SearchResult<'a, S>;
 
 impl<'a, S> SearchResult<'a, S> {
     pub(crate) fn into_first(mut self) -> FirstResult<'a, S> {
@@ -121,10 +106,10 @@ impl<'a, S> SearchResult<'a, S> {
     }
 
     /// Converts path state at the result boundary without affecting traversal.
-    pub fn try_map_state<T>(
+    pub(crate) fn try_map_state<T, E>(
         self,
-        mut map: impl FnMut(&S) -> anyhow::Result<T>,
-    ) -> anyhow::Result<SearchResult<'a, T>> {
+        mut map: impl FnMut(&S) -> Result<T, E>,
+    ) -> Result<SearchResult<'a, T>, E> {
         let paths = self
             .paths
             .into_iter()
@@ -141,7 +126,7 @@ impl<'a, S> SearchResult<'a, S> {
                     intermediate_states,
                 })
             })
-            .collect::<anyhow::Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>, E>>()?;
         Ok(SearchResult {
             paths,
             stats: self.stats,
@@ -173,7 +158,7 @@ pub struct SearchStats {
     pub rejected_edges: usize,
     /// Candidate edges skipped before evaluation because of revisit limits.
     pub skipped_revisits: usize,
-    /// Accepted paths where `stop` evaluated to true.
+    /// Paths emitted by `Complete` (or the DSL `stop` predicate).
     pub stopped_paths: usize,
     /// Maximum accepted-edge depth reached by any completed path state.
     pub max_depth: usize,

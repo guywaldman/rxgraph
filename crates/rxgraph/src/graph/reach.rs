@@ -1,10 +1,8 @@
 //! Reusable reverse-reachability index for named sets of internal nodes.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, result::Result, sync::Arc};
 
-use anyhow::{Result, bail};
-
-use super::{EdgeId, Graph, GraphRepo, NodeId};
+use super::{EdgeId, Graph, NodeId};
 
 /// Groups of possible ending nodes and an optional topology-only edge filter.
 ///
@@ -43,17 +41,21 @@ pub struct ReachIndex {
     storage: ReachStorage,
 }
 
-impl Graph {
+impl<T> Graph<T> {
     /// Builds a reusable reachability index. Duplicate group IDs and unknown
     /// internal node IDs are errors. The graph's reverse adjacency is cached.
-    pub fn reach_index(&self, mut spec: ReachSpec<'_>) -> Result<ReachIndex> {
+    pub fn reach_index(&self, mut spec: ReachSpec<'_>) -> Result<ReachIndex, crate::GraphError> {
         spec.sets.sort_unstable_by_key(|(group, _)| *group);
         if spec.sets.windows(2).any(|sets| sets[0].0 == sets[1].0) {
-            bail!("duplicate reachability group ID");
+            return Err(crate::GraphError::message(
+                "duplicate reachability group ID",
+            ));
         }
         for (group, nodes) in &mut spec.sets {
             if let Some(&node) = nodes.iter().find(|&&n| n as usize >= self.node_count()) {
-                bail!("unknown internal target node {node} in reachability group {group}");
+                return Err(crate::GraphError::message(format!(
+                    "unknown internal target node {node} in reachability group {group}"
+                )));
             }
             nodes.sort_unstable();
             nodes.dedup();
@@ -136,7 +138,7 @@ impl Graph {
 impl ReachIndex {
     /// Returns the distinct, sorted internal targets in a named group.
     /// Errors if the index belongs to another graph or the group is unknown.
-    pub fn targets(&self, graph: &Graph, group: u32) -> Result<&[NodeId]> {
+    pub fn targets<T>(&self, graph: &Graph<T>, group: u32) -> Result<&[NodeId], crate::GraphError> {
         self.validate_graph(graph)?;
         let position = self
             .positions
@@ -147,10 +149,17 @@ impl ReachIndex {
 
     /// Whether the given internal node can reach at least one target in the
     /// group. Returns an error for a different graph, node, or unknown group.
-    pub fn reaches(&self, graph: &Graph, group: u32, node: NodeId) -> Result<bool> {
+    pub fn reaches<T>(
+        &self,
+        graph: &Graph<T>,
+        group: u32,
+        node: NodeId,
+    ) -> Result<bool, crate::GraphError> {
         self.validate_graph(graph)?;
         if node as usize >= self.node_count {
-            bail!("unknown internal node {node}");
+            return Err(crate::GraphError::message(format!(
+                "unknown internal node {node}"
+            )));
         }
         let position = *self
             .positions
@@ -167,9 +176,11 @@ impl ReachIndex {
         })
     }
 
-    fn validate_graph(&self, graph: &Graph) -> Result<()> {
+    fn validate_graph<T>(&self, graph: &Graph<T>) -> Result<(), crate::GraphError> {
         if !Arc::ptr_eq(&self.identity, &graph.repo.topology_identity) {
-            bail!("reachability index belongs to a different graph");
+            return Err(crate::GraphError::message(
+                "reachability index belongs to a different graph",
+            ));
         }
         Ok(())
     }
@@ -213,7 +224,7 @@ mod tests {
             ],
         )
         .unwrap();
-        Graph::new(nodes, edges).unwrap()
+        Graph::from_arrow(nodes, edges).unwrap()
     }
 
     #[test]

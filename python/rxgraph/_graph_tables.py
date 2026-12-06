@@ -1,4 +1,5 @@
-from collections.abc import Hashable, Iterable, Mapping
+from array import array
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -33,28 +34,6 @@ def normalize_table(value: Any) -> Any:
             )
         return value[0][1]
     return value
-
-
-def build_labeled_tables(
-    edges: Iterable[EdgeInput],
-    nodes: Iterable[NodeInput] | None,
-    *,
-    bidirectional: bool = False,
-) -> GraphTables:
-    builder = _LabeledTableBuilder(track_edge_labels=bidirectional)
-
-    if nodes is not None:
-        for node in nodes:
-            label, attrs = _parse_node(node)
-            builder.add_node(label, attrs)
-
-    for edge_id, edge in enumerate(edges):
-        src, dest, attrs = _parse_edge(edge)
-        builder.add_edge(src, dest, attrs, edge_id)
-        if bidirectional:
-            builder.add_edge(dest, src, attrs, edge_id)
-
-    return builder.build()
 
 
 def build_bidirectional_edges(
@@ -98,6 +77,13 @@ class _LabeledTableBuilder:
         self.edge_dests = []
         self.edge_attrs = []
         self.edge_id_to_label = {} if track_edge_labels else None
+        # Directed edges keep their generated IDs across removals without a
+        # per-edge Python integer/dict; bidirectional edges use the label map.
+        self.edge_ids = None if track_edge_labels else array("Q")
+        self.next_edge_label = 0
+        self.next_node_label = 0
+        self.node_schema: dict[str, pl.DataType] = {}
+        self.edge_schema: dict[str, pl.DataType] = {}
 
     def add_node(self, label: Hashable, attrs: Mapping[str, Any] | None = None) -> int:
         if label in self.label_to_id:
@@ -124,25 +110,51 @@ class _LabeledTableBuilder:
         self.edge_attrs.append(_attrs(attrs or {}, "edge"))
         if self.edge_id_to_label is not None:
             self.edge_id_to_label[edge_id] = label
+        else:
+            assert self.edge_ids is not None
+            self.edge_ids.append(cast(int, label))
+
+    def new_node_label(self) -> int:
+        while self.next_node_label in self.label_to_id:
+            self.next_node_label += 1
+        label = self.next_node_label
+        self.next_node_label += 1
+        return label
 
     def build(self) -> GraphTables:
         node_data = _rows_to_columns(self.node_attrs)
+        node_overrides = {ID_COL: pl.UInt64}
+        for name, dtype in self.node_schema.items():
+            if name not in node_data:
+                node_data[name] = [None] * len(self.node_attrs)
+                node_overrides[name] = dtype
         node_data[ID_COL] = list(range(len(self.id_to_label)))
         edge_data = _rows_to_columns(self.edge_attrs)
-        edge_data[ID_COL] = list(range(len(self.edge_srcs)))
+        edge_overrides = {ID_COL: pl.UInt64, SRC_COL: pl.UInt64, DEST_COL: pl.UInt64}
+        for name, dtype in self.edge_schema.items():
+            if name not in edge_data:
+                edge_data[name] = [None] * len(self.edge_attrs)
+                edge_overrides[name] = dtype
+        edge_data[ID_COL] = (
+            self.edge_ids
+            if self.edge_ids is not None
+            else list(range(len(self.edge_srcs)))
+        )
         edge_data[SRC_COL] = self.edge_srcs
         edge_data[DEST_COL] = self.edge_dests
-
+        nodes = pl.DataFrame(node_data, schema_overrides=node_overrides)
+        edges = pl.DataFrame(edge_data, schema_overrides=edge_overrides)
+        self.node_schema = {
+            name: dtype for name, dtype in nodes.schema.items() if name != ID_COL
+        }
+        self.edge_schema = {
+            name: dtype
+            for name, dtype in edges.schema.items()
+            if name not in (ID_COL, SRC_COL, DEST_COL)
+        }
         return GraphTables(
-            nodes=pl.DataFrame(node_data, schema_overrides={ID_COL: pl.UInt64}),
-            edges=pl.DataFrame(
-                edge_data,
-                schema_overrides={
-                    ID_COL: pl.UInt64,
-                    SRC_COL: pl.UInt64,
-                    DEST_COL: pl.UInt64,
-                },
-            ),
+            nodes=nodes,
+            edges=edges,
             label_to_id=self.label_to_id,
             id_to_label=self.id_to_label,
             edge_id_to_label=self.edge_id_to_label,

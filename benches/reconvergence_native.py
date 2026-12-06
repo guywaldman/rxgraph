@@ -18,6 +18,10 @@ CASES = [
     "vec-bfs-parallel",
     "vec-dfs",
     "vec-eager",
+    "arc-bfs",
+    "arc-bfs-parallel",
+    "arc-dfs",
+    "arc-eager",
     "cpu-dfs",
 ]
 
@@ -69,7 +73,7 @@ def main():
             "Timing uses uninstrumented isolated processes: three samples per arm, at least two seconds per sample, rotating arm order.",
             "Each search has a cold, globally bounded 4096-entry cache; caches are worker-local.",
             "Arms: baseline, early BFS state release with no cache, early release plus cache; early release has no effect for DFS.",
-            "The Vec fixture uses a compact exact key because its buffer is fully determined by the scalar state.",
+            "Vec and Arc fixtures use a compact exact key because the buffer is fully determined by the scalar state.",
         ],
         "cases": [],
     }

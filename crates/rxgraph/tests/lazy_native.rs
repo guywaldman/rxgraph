@@ -1,17 +1,19 @@
 use std::borrow::Cow;
+use std::result::Result;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphId, GraphPath, Kernel, NodeId, RunOptions, TargetCtx,
-    TargetOptions, Transition, TraversalStrategy,
+    Evaluation, Graph, GraphId, GraphPath, NodeId, SearchOptions, TargetOptions, Transition,
+    TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::ColumnarTargetCtx as TargetCtx,
 };
 
-fn optimized(run: RunOptions, options: TargetOptions) -> rxgraph::NativeRunOptions {
+fn optimized(run: SearchOptions, options: TargetOptions) -> SearchOptions {
     run.with_optimizations(options)
 }
 
@@ -23,13 +25,13 @@ struct Example {
 
 impl Kernel for Example {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>> {
+    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         if self.fail && cx.edge() == 4 {
-            bail!("intentional failure");
+            return Err(rxgraph::GraphError::message("intentional failure"));
         }
         let next = *cx.state() + u64::from(cx.edge()) + 1;
         Ok(
@@ -43,7 +45,7 @@ impl Kernel for Example {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         let targets = match cx {
             TargetCtx::Start { .. } => Some(vec![1, 3]),
             TargetCtx::Edge { edge, .. } if edge.edge() == 2 => Some(vec![]),
@@ -64,36 +66,36 @@ impl Kernel for Example {
     }
 }
 
-fn graph() -> Result<Graph> {
-    Graph::new(
+fn graph() -> AnyResult<Graph> {
+    Ok(Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2, 3, 4, 5, 6]),
             ("src", UInt64, [0, 0, 0, 1, 1, 2, 2]),
             ("dest", UInt64, [1, 2, 4, 2, 3, 1, 3])
         )?,
-    )
+    )?)
 }
 
 struct Unknown(Example);
 impl Kernel for Unknown {
     type State = u64;
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<u64> {
+    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<u64, rxgraph::GraphError> {
         self.0.initial_state(graph, start)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>> {
+    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.0.transition(cx)
     }
 }
 
 #[test]
-fn unknown_targets_consider_every_node_a_candidate() -> Result<()> {
+fn unknown_targets_consider_every_node_a_candidate() -> AnyResult<()> {
     let graph = graph()?;
     for strategy in [
         TraversalStrategy::DepthFirst,
         TraversalStrategy::BreadthFirst,
     ] {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into()],
             strategy,
             parallel: false,
@@ -105,8 +107,8 @@ fn unknown_targets_consider_every_node_a_candidate() -> Result<()> {
             calls: Arc::new(AtomicUsize::new(0)),
             fail: false,
         };
-        let expected = graph.search_paths_with(Unknown(kernel.clone()), run.clone())?;
-        let actual = graph.search_paths_with(
+        let expected = graph.search(Unknown(kernel.clone()), run.clone())?;
+        let actual = graph.search(
             Unknown(kernel),
             optimized(
                 run,
@@ -138,20 +140,20 @@ fn rows(paths: Vec<GraphPath<'_, u64>>) -> Vec<Row> {
 }
 
 #[test]
-fn deferred_matches_exact_paths_history_cycles_and_limits() -> Result<()> {
+fn deferred_matches_exact_paths_history_cycles_and_limits() -> AnyResult<()> {
     let graph = graph()?;
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
-    pool.install(||->Result<()> {
+    pool.install(||->AnyResult<()> {
         for strategy in [TraversalStrategy::DepthFirst,TraversalStrategy::BreadthFirst] {
             for parallel in [false,true] {
                 for visits in [1,2] {
                     for history in [false,true] {
                         for reverse in [false,true] {
                             for release in [false,true] {
-                                let run=RunOptions {start_nodes:vec![0u64.into();if parallel{512}else{1}],strategy,parallel,max_depth:Some(6),max_visits_per_node:visits,intermediate_states:history,..Default::default()};
+                                let run=SearchOptions {start_nodes:vec![0u64.into();if parallel{512}else{1}],strategy,parallel,max_depth:Some(6),max_visits_per_node:visits,intermediate_states:history,..Default::default()};
                                 let kernel=Example{calls:Arc::new(AtomicUsize::new(0)),fail:false};
-                                let expected=graph.search_paths_with(kernel.clone(),run.clone())?;
-                                let mut stream=graph.search_batches_with(kernel,optimized(run,TargetOptions{reverse,release_expanded:release,evaluation:Evaluation::Lazy}),7)?;
+                                let expected=graph.search(kernel.clone(),run.clone())?;
+                                let mut stream=graph.search_batches(kernel,optimized(run,TargetOptions{reverse,release_expanded:release,evaluation:Evaluation::Lazy}),7)?;
                                 let mut actual=Vec::new();for batch in stream.by_ref(){actual.extend(batch?);}
                                 let (mut expected,mut actual)=(rows(expected.paths),rows(actual));
                                 if parallel {expected.sort();actual.sort();}
@@ -164,10 +166,10 @@ fn deferred_matches_exact_paths_history_cycles_and_limits() -> Result<()> {
                 }
             }
             for limit in [0,1,2,20] {
-                let run=RunOptions{start_nodes:vec![0u64.into()],strategy,parallel:false,max_depth:Some(6),max_visits_per_node:2,max_paths:Some(limit),intermediate_states:true,..Default::default()};
+                let run=SearchOptions{start_nodes:vec![0u64.into()],strategy,parallel:false,max_depth:Some(6),max_visits_per_node:2,max_paths:Some(limit),intermediate_states:true,..Default::default()};
                 let kernel=Example{calls:Arc::new(AtomicUsize::new(0)),fail:false};
-                let expected=graph.search_paths_with(kernel.clone(),run.clone())?;
-                let actual=graph.search_paths_with(kernel,optimized(run,TargetOptions{reverse:true,release_expanded:true,evaluation:Evaluation::Lazy}))?;
+                let expected=graph.search(kernel.clone(),run.clone())?;
+                let actual=graph.search(kernel,optimized(run,TargetOptions{reverse:true,release_expanded:true,evaluation:Evaluation::Lazy}))?;
                 assert_eq!(rows(actual.paths),rows(expected.paths));
             }
         }
@@ -176,20 +178,20 @@ fn deferred_matches_exact_paths_history_cycles_and_limits() -> Result<()> {
 }
 
 #[test]
-fn deferred_propagates_errors_and_does_not_execute_after_close() -> Result<()> {
+fn deferred_propagates_errors_and_does_not_execute_after_close() -> AnyResult<()> {
     let graph = graph()?;
     let calls = Arc::new(AtomicUsize::new(0));
     let kernel = Example {
         calls: Arc::clone(&calls),
         fail: true,
     };
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy: TraversalStrategy::DepthFirst,
         parallel: false,
         ..Default::default()
     };
-    let mut stream = graph.search_batches_with(
+    let mut stream = graph.search_batches(
         kernel,
         optimized(
             run,
@@ -224,32 +226,35 @@ struct Spy {
 }
 impl Kernel for Spy {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<()> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
-    fn transition(&self, _: &EdgeCtx<'_, ()>) -> Result<Transition<()>> {
+    fn transition(&self, _: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         Ok(Transition::Reject)
     }
-    fn possible_targets<'a>(&'a self, _: &TargetCtx<'_, ()>) -> Result<Option<Cow<'a, [NodeId]>>> {
+    fn possible_targets<'a>(
+        &'a self,
+        _: &TargetCtx<'_, ()>,
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         self.hooks.fetch_add(1, Ordering::Relaxed);
         Ok(Some(Cow::Owned(vec![])))
     }
 }
 #[test]
-fn deferred_empty_and_zero_limit_skip_kernel_work() -> Result<()> {
+fn deferred_empty_and_zero_limit_skip_kernel_work() -> AnyResult<()> {
     let graph = graph()?;
     for limit in [None, Some(0)] {
         let hooks = Arc::new(AtomicUsize::new(0));
         let calls = Arc::new(AtomicUsize::new(0));
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into()],
             parallel: false,
             max_paths: limit,
             ..Default::default()
         };
-        let mut stream = graph.search_batches_with(
+        let mut stream = graph.search_batches(
             Spy {
                 hooks: Arc::clone(&hooks),
                 calls: Arc::clone(&calls),
@@ -276,16 +281,16 @@ fn deferred_empty_and_zero_limit_skip_kernel_work() -> Result<()> {
 struct InvalidPostBound;
 impl Kernel for InvalidPostBound {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>> {
+    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         Ok(Transition::Complete(*cx.state() + 1))
     }
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok((match cx {
             TargetCtx::Start { .. } => Some(vec![1]),
             TargetCtx::Edge { child: Some(_), .. } => Some(vec![]),
@@ -296,8 +301,8 @@ impl Kernel for InvalidPostBound {
 }
 
 #[test]
-fn completed_path_excluded_by_post_bound_reports_contract_error() -> Result<()> {
-    let graph = Graph::new(
+fn completed_path_excluded_by_post_bound_reports_contract_error() -> AnyResult<()> {
+    let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1]))?,
         record_batch!(
             ("id", UInt64, [0]),
@@ -306,12 +311,12 @@ fn completed_path_excluded_by_post_bound_reports_contract_error() -> Result<()> 
         )?,
     )?;
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into()],
             parallel: false,
             ..Default::default()
         };
-        let result = graph.search_paths_with(
+        let result = graph.search(
             InvalidPostBound,
             optimized(
                 run,

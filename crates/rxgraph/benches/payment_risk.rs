@@ -6,10 +6,7 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use criterion::{Criterion, criterion_group, criterion_main};
-use rxgraph::{
-    DslExpr as e, DslKernel, Graph, TraversalConfig, TraversalConfigBuilder, TraversalStrategy,
-    Value,
-};
+use rxgraph::{DslExpr as e, DslKernel, Graph, SearchOptions, TraversalStrategy, Value};
 
 fn bench_payment_risk(c: &mut Criterion) {
     let workload = Workload::new(500_000);
@@ -26,7 +23,9 @@ fn bench_payment_risk(c: &mut Criterion) {
         started.elapsed(),
     );
 
-    let result = graph.search(workload.traversal(true)).unwrap();
+    let result = graph
+        .search(workload.kernel(), workload.traversal(true))
+        .unwrap();
     eprintln!(
         "rxgraph payment_risk warmup: paths={} evaluated_edges={} accepted_edges={} rejected_edges={} skipped_revisits={}",
         result.paths.len(),
@@ -37,11 +36,23 @@ fn bench_payment_risk(c: &mut Criterion) {
     );
 
     c.bench_function("payment_risk/search_serial", |b| {
-        b.iter(|| black_box(graph.search(workload.traversal(false)).unwrap()))
+        b.iter(|| {
+            black_box(
+                graph
+                    .search(workload.kernel(), workload.traversal(false))
+                    .unwrap(),
+            )
+        })
     });
 
     c.bench_function("payment_risk/search_parallel", |b| {
-        b.iter(|| black_box(graph.search(workload.traversal(true)).unwrap()))
+        b.iter(|| {
+            black_box(
+                graph
+                    .search(workload.kernel(), workload.traversal(true))
+                    .unwrap(),
+            )
+        })
     });
 
     c.bench_function("payment_risk/build_graph", |b| {
@@ -65,17 +76,17 @@ impl Workload {
     }
 
     fn graph(self) -> Graph {
-        Graph::new(self.accounts_table(), self.transactions_table()).unwrap()
+        Graph::from_arrow(self.accounts_table(), self.transactions_table()).unwrap()
     }
 
-    fn traversal(self, parallel: bool) -> TraversalConfig {
-        TraversalConfigBuilder::new(self.kernel())
-            .with_start_nodes((0..self.cases()).map(|case| account_id(self.chain(case)[0])))
-            .with_max_depth(self.depth())
-            .with_max_paths(self.cases())
-            .with_strategy(TraversalStrategy::BreadthFirst)
-            .with_parallelism(parallel)
-            .build()
+    fn traversal(self, parallel: bool) -> SearchOptions {
+        SearchOptions {
+            max_depth: Some(self.depth()),
+            max_paths: Some(self.cases()),
+            strategy: TraversalStrategy::BreadthFirst,
+            parallel,
+            ..SearchOptions::new((0..self.cases()).map(|case| account_id(self.chain(case)[0])))
+        }
     }
 
     fn kernel(self) -> DslKernel {

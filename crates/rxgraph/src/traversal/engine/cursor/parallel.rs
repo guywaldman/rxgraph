@@ -225,7 +225,8 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                     deadline.check_every(i)?;
                     if let Some(child) = c.accept::<_, true>(adapter, parent, edge, &mut paths)? {
                         c.frontier.push_back(child);
-                    } else if paths.len() >= size {
+                    }
+                    if paths.len() >= size {
                         break;
                     }
                 }
@@ -336,7 +337,6 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                 c.bfs_edge = end;
             }
             let parallel = edge_total >= MIN_PAR_EDGES || frontier_count >= MIN_PAR_FRONTIER;
-            let max_visits_per_node = c.cfg.max_visits_per_node;
             let evaluate = |jobs: &[(usize, usize, usize)],
                             cache: &C|
              -> Result<EvaluatedChunk<S>> {
@@ -357,7 +357,7 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                             &c.arena,
                             parent,
                             (edge, dest),
-                            max_visits_per_node,
+                            &c.cfg,
                             &mut stats,
                             cache,
                         )? {
@@ -489,13 +489,18 @@ mod tests {
         fn make_cache(&self) {}
         fn eval_edge(
             &self,
-            _: NodeId,
-            _: EdgeId,
-            dest: NodeId,
+            candidate: Candidate,
             state: &usize,
             _: &(),
-        ) -> Result<Option<(usize, bool)>> {
-            Ok(Some((state + 1, dest == self.stop_at)))
+        ) -> Result<Option<(usize, Action)>> {
+            Ok(Some((
+                state + 1,
+                if candidate.dest == self.stop_at {
+                    Action::Complete
+                } else {
+                    Action::Continue
+                },
+            )))
         }
         fn materialize(
             &self,
@@ -521,7 +526,7 @@ mod tests {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
         pool.install(|| {
             for parallel in [false, true] {
-                let run = RunOptions {
+                let run = SearchOptions {
                     start_nodes: vec![0.into()],
                     strategy: TraversalStrategy::BreadthFirst,
                     parallel,
@@ -559,7 +564,7 @@ mod tests {
 
     #[test]
     fn dfs_tracks_repeated_nodes_across_the_scan_threshold() -> Result<()> {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0.into()],
             max_visits_per_node: 2,
             strategy: TraversalStrategy::DepthFirst,
@@ -591,7 +596,7 @@ mod tests {
 
     #[test]
     fn first_bfs_path_does_not_evaluate_a_full_parallel_batch() -> Result<()> {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0.into(); MIN_PAR_FRONTIER],
             max_paths: Some(1),
             strategy: TraversalStrategy::BreadthFirst,
@@ -617,7 +622,7 @@ mod tests {
     fn single_path_dfs_pull_keeps_worker_progress_and_stats() -> Result<()> {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
         pool.install(|| {
-            let run = RunOptions {
+            let run = SearchOptions {
                 start_nodes: vec![0.into(); 3],
                 strategy: TraversalStrategy::DepthFirst,
                 parallel: true,

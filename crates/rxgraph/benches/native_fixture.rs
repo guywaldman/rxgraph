@@ -1,14 +1,20 @@
 //! Shared frozen workloads for eager and streaming measurements.
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use arrow::{
     array::UInt64Array,
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
+use rxgraph::plugin::{ColumnarKernel as Kernel, EdgeField};
 use rxgraph::{
-    traversal::{RunTypedKernel, native},
+    native,
+    plugin::{
+        ParquetPaths, PayloadField, RunTypedKernel, TypedKernel, TypedPayloadCache, boxed_typed_run,
+    },
     *,
 };
+use std::result::Result;
 use std::sync::Arc;
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct State {
@@ -24,10 +30,13 @@ pub(crate) struct Budget {
 }
 impl Kernel for Budget {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(self.initial())
     }
-    fn transition(&self, cx: &EdgeCtx<'_, State>) -> Result<Transition<State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, State>,
+    ) -> Result<Transition<State>, rxgraph::GraphError> {
         Ok(self.step(
             cx.state(),
             cx.edge_field(&self.cost).unwrap_or(0),
@@ -59,25 +68,29 @@ impl Budget {
 #[derive(Clone)]
 pub(crate) struct Cost(u64);
 impl TryFrom<ArrowRow<'_>> for Cost {
-    type Error = anyhow::Error;
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
+    type Error = rxgraph::GraphError;
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, Self::Error> {
         Ok(Self(row.u64("cost")?.unwrap()))
     }
 }
 impl TypedKernel for Budget {
-    type Node = ();
-    type Edge = Cost;
-    type State = State;
     fn edge_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::new("cost")]
     }
-    fn initial_state(&self, _: &native::StartCtx<'_, (), Cost>) -> Result<State> {
+}
+
+impl native::Kernel for Budget {
+    type Node = ();
+    type Edge = Cost;
+    type State = State;
+    type Error = rxgraph::GraphError;
+    fn initial_state(&self, _: &native::StartCtx<'_, (), Cost>) -> Result<State, Self::Error> {
         Ok(self.initial())
     }
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, (), Cost, State>,
-    ) -> Result<Transition<State>> {
+    ) -> Result<Transition<State>, Self::Error> {
         Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_external_id()?))
     }
 }
@@ -105,9 +118,9 @@ pub(crate) struct Case<'a> {
     pub typed: &'a dyn RunTypedKernel,
     pub cache: &'a TypedPayloadCache,
     pub paths: &'a ParquetPaths,
-    pub run: RunOptions,
+    pub run: SearchOptions,
 }
-pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> Result<()>) -> Result<()> {
+pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> AnyResult<()>) -> AnyResult<()> {
     let cases = [
         ("first", 1, 2, 1),
         ("reject", 64, 2, 128),
@@ -151,7 +164,7 @@ pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> Result<()>) -> Res
             &["id", "src", "dest", "cost"],
             vec![(0..src.len() as u64).collect(), src, dest, costs],
         );
-        let graph = Arc::new(Graph::new(nodes.clone(), edges.clone())?);
+        let graph = Arc::new(Graph::from_arrow(nodes.clone(), edges.clone())?);
         let kernel = Budget {
             budget: if name == "reject" { 0 } else { depth },
             target: if name == "no_match" {
@@ -188,7 +201,7 @@ pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> Result<()>) -> Res
                 "typed-warm",
                 "typed-lazy",
             ] {
-                let run = RunOptions {
+                let run = SearchOptions {
                     start_nodes: (0..starts).map(|i| (i * depth).into()).collect(),
                     max_depth: Some(depth as usize),
                     max_paths: if name == "first" { Some(1) } else { None },

@@ -1,378 +1,193 @@
 # rxgraph
 
-High-performance graph traversal engine for Rust, built for usage in the Python library [rxgraph](https://github.com/guywaldman/rxgraph).
+Fast graph algorithms and stateful path search for Rust and Python.
 
-This crate focuses on fast traversal, explicit stateful search, and a small API
-surface for common graph algorithms.
-
-> [!IMPORTANT]
->
-> `rxgraph` is under heavy active development - the core implementation (Python bindings & Rust crate) are usable with decent test coverage, but it is not ready for production and you should use it at your own risk. The public API is likely to change as well.
->
-> Having said that, the library is usable and should work for most scenarios it supports, and I would love for some initial feedback.
-
-## Architecture
-
-Internally, `rxgraph` stores node and edge tables as Arrow `RecordBatch` values,
-validates graph identity columns once, builds compact CSR topology, and
-evaluates stateful traversal kernels without copying user columns out of Arrow.
-
-## Install
-
-```toml
-[dependencies]
-rxgraph = "0.6"
-```
-
-## Data Model
-
-`Graph::new(nodes, edges)` expects:
-
-- nodes: `id`
-- edges: `id`, `src`, `dest`
-- all identity columns uniformly `UInt64` or uniformly string
-- optional `type` columns as strings
-
-Additional node and edge columns can be read by traversal DSL expressions.
-
-## Topology Queries
-
-Use the graph methods for common directed graph algorithms:
-
-- `bfs` / `dfs`
-- `reachable_nodes`
-- `shortest_path`
-- `out_degrees`, `in_degrees`, `degrees`
-- `weakly_connected_components`
-
-Integer-ID graphs also have `_u64` variants that avoid materializing borrowed
-`GraphId` values.
+## Rust quickstart
 
 ```rust
-use std::sync::Arc;
+use std::result::Result;
+use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions};
 
-use arrow::{
-    array::{ArrayRef, UInt64Array},
-    datatypes::{DataType, Field, Schema},
-    record_batch::RecordBatch,
-};
-use rxgraph::Graph;
-
-fn main() -> anyhow::Result<()> {
-    let nodes = RecordBatch::try_new(
-        Arc::new(Schema::new(vec![Field::new("id", DataType::UInt64, false)])),
-        vec![Arc::new(UInt64Array::from(vec![0, 1, 2])) as ArrayRef],
+fn main() -> Result<(), rxgraph::GraphError> {
+    let graph = Graph::from_topology(
+        ["a", "b", "c"],
+        [("ab", "a", "b"), ("bc", "b", "c")],
     )?;
-    let edges = RecordBatch::try_new(
-        Arc::new(Schema::new(vec![
-            Field::new("id", DataType::UInt64, false),
-            Field::new("src", DataType::UInt64, false),
-            Field::new("dest", DataType::UInt64, false),
-            Field::new("price", DataType::UInt64, false),
-        ])),
-        vec![
-            Arc::new(UInt64Array::from(vec![10, 11])) as ArrayRef,
-            Arc::new(UInt64Array::from(vec![0, 1])),
-            Arc::new(UInt64Array::from(vec![1, 2])),
-            Arc::new(UInt64Array::from(vec![5, 6])),
-        ],
-    )?;
-
-    let graph = Graph::new(nodes, edges)?;
-    assert_eq!(graph.shortest_path_u64(0, 2)?, Some(Some(vec![0, 1, 2])));
+    let kernel = DslKernel::new(
+        e::bool_lit(true),
+        [],
+        e::dest_id().eq(e::string_lit("c")),
+        [],
+    );
+    let result = graph.search(kernel, SearchOptions::new(["a"]))?;
+    assert_eq!(
+        result.paths[0].nodes,
+        [GraphId::Str("a"), GraphId::Str("b"), GraphId::Str("c")],
+    );
     Ok(())
 }
 ```
 
-## Stateful Search
+`Graph::from_topology` takes all node IDs and `(edge_id, source, destination)`
+tuples. Use `u64` IDs or string IDs throughout. The graph supports isolated
+nodes, self-loops, and parallel edges.
 
-Traversal uses a `DslKernel` with three parts:
+For columnar data, use `Graph::from_arrow` or `Graph::from_parquet`. Nodes
+need `id` and edges need `id`, `src`, and `dest`. Parquet also accepts
+`src_id` and `dest_id`. Extra columns are available to kernels.
 
-- `visit`: whether a candidate edge is accepted
-- `next_state`: how named path state changes after accepting the edge
-- `stop`: whether the accepted path should be returned
+Use `graph.search(kernel, options)` with a `DslKernel` for columnar graphs
+and a Rust `Kernel` for typed graphs. Set depth, path count, timeout, and
+other limits through `SearchOptions`. `search_first` returns the shallowest
+matching path in stable order. For topology queries use `bfs`, `dfs`,
+`shortest_path`, degree methods, and `weakly_connected_components`.
 
-```rust
-use rxgraph::{DslExpr as e, DslKernel, TraversalConfigBuilder, Value};
+Use `bfs_with` or `dfs_with` to observe the edges that discover nodes. These
+are ordinary traversals: nodes are visited once globally.
 
-# fn example(graph: &rxgraph::Graph) -> anyhow::Result<()> {
-let kernel = DslKernel::new(
-    e::edge("price").le(e::uint(20)),
-    [("spent".into(), e::state("spent").plus(e::edge("price")))],
-    e::dest_id().eq(e::uint(2)),
-    [("spent".into(), Value::U64(0))],
-);
-
-let config = TraversalConfigBuilder::new(kernel)
-    .with_start_nodes([0_u64])
-    .with_max_depth(3)
-    .with_max_paths(10)
-    .with_parallelism(true)
-    .build();
-
-let result = graph.search(config)?;
-println!("paths={} evaluated={}", result.paths.len(), result.stats.evaluated_edges);
-# Ok(())
-# }
+```rust,ignore
+graph.bfs_with("home", None, |cx| {
+    println!("Reached {:?} at depth {}", cx.dest_id(), cx.depth());
+})?;
 ```
 
-Search can run depth-first or breadth-first, with optional Rayon-backed
-parallelism and optional per-node intermediate state materialization.
+For a path search with a closure, typed graphs also offer `search_with`:
 
-### Native Rust fast path
-
-Native kernels should bind primitive Arrow fields once instead of performing a
-name lookup for every candidate edge:
-
-```rust
-use rxgraph::{EdgeCtx, EdgeField, Graph, Kernel, NodeId, Transition};
-
-#[derive(Clone)]
-struct BudgetKernel {
-    price: EdgeField<u64>,
-    budget: u64,
-}
-
-impl Kernel for BudgetKernel {
-    type State = u64;
-
-    fn initial_state(&self, _graph: &Graph, _start: NodeId) -> anyhow::Result<u64> {
-        Ok(0)
-    }
-
-    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> anyhow::Result<Transition<u64>> {
-        let spent = cx.state() + cx.edge_field(&self.price).unwrap_or(0);
-        Ok(if spent > self.budget {
+```rust,ignore
+let result = graph.search_with(
+    0_u32,
+    |cx| -> Result<_, rxgraph::GraphError> {
+        let cost = cx.state() + cx.edge()?.cost;
+        Ok(if cost > 100 {
             Transition::Reject
         } else {
-            Transition::Continue(spent)
+            Transition::Yield(cost)
         })
-    }
-}
-
-# fn example(graph: &Graph) -> anyhow::Result<()> {
-let kernel = BudgetKernel {
-    price: graph.edge_field("price")?,
-    budget: 100,
-};
-# let _ = kernel;
-# Ok(())
-# }
+    },
+    SearchOptions::new(["home"]),
+)?;
 ```
 
-The name-based `EdgeCtx` getters remain available for convenience and coercion.
-Pre-bound fields use exact Arrow types and are the intended maximum-throughput
-path.
+Unlike `bfs_with` and `dfs_with`, `search_with` enumerates paths, and its
+revisit and other limits apply per path. It uses the configured search strategy
+(breadth-first by default) and supports parallel execution. Each start receives
+a clone of the supplied initial state; implement `Kernel` when initial state
+must depend on the starting node. Columnar and implicit graphs also provide
+`search_with`, using their corresponding edge contexts. The transition context's
+`depth()` returns the destination's path depth.
 
-Typed payload decoders can use `ArrowRow::has` or `ArrowStruct::has` to check
-for an optional field without constructing an error. `ArrowRow::opt_string`,
-`opt_u64`, `opt_bool`, `opt_list_items`, and `opt_struct` return `None` for
-absent or null values and retain existing getter semantics for present values.
-`ArrowRow::schema` exposes the projected schema, including aliases. A field
-explicitly requested by `node_fields` or `edge_fields` must still exist in the
-source; these accessors do not change projection validation.
+A kernel can return `Transition::Yield(state)` to emit a path and continue
+expanding it, or `Transition::Complete(state)` to emit it and stop that
+branch. For DSL searches, `.with_emit(expression)` provides the same behavior;
+`stop` still emits and stops. In Python, pass `emit=expression` to `search`
+or `Kernel`. If both expressions match, the path is emitted once and stops.
+`max_paths` counts yielded and completed paths, while `stats.stopped_paths`
+counts only completed paths.
 
-### Reusable reachability index
+To limit how often each distinct cycle completes within a path, set
+`max_visits_per_cycle: Some(n)` in `SearchOptions`. A cycle is a directed
+simple cycle identified by its edge IDs; rotations are equivalent, parallel
+edges distinguish cycles, and overlapping rotations of one traversal are
+counted once. `Some(0)` disallows completing any simple cycle. The separate
+`max_visits_per_node` limit still applies and defaults to 1, so raise it to
+allow cycles. The cycle limit defaults to `None` and adds no per-path storage
+when disabled. When enabled, checking a completed cycle scans its path and may
+allocate temporary memory proportional to path depth.
 
-Build a reachability index once for named sets of internal ending nodes and
-reuse it across searches:
+A Rust `Kernel` chooses its own `Error` type; use `std::convert::Infallible`
+when it cannot fail. Typed searches return `SearchError::Kernel(error)` for
+that error and `SearchError::Graph(error)` for graph or storage failures.
+`GraphError` implements `std::error::Error` and exposes a `kind()` and source.
 
-```rust
-use rxgraph::{Graph, ReachIndex, ReachSpec};
+## Typed payloads
 
-fn index(graph: &Graph) -> anyhow::Result<ReachIndex> {
-    let target = graph.internal_node_id(42_u64).expect("target exists");
-    graph.reach_index(ReachSpec {
-        sets: vec![(3, vec![target])],
-        skip_edge: None,
-    })
-}
+Build a typed graph by providing each node and edge row once.
+
+```rust,ignore
+let graph = Graph::from_parts(
+    [(1_u64, station_a), (2, station_b)],
+    [(10_u64, 1, 2, route)],
+)?;
+let result = graph.search(TripKernel { destination: 2, limit }, options)?;
 ```
 
-Call `cx.reaches(&index, 3, cx.dest())?` from a graph kernel transition, or
-return `Some(Cow::Borrowed(index.targets(graph, 3)?))` from `possible_targets`
-to reuse a group's endpoints without allocating in the hook. A `skip_edge`
-predicate can exclude edges only when they cannot occur in any valid
-continuation. An index belongs to its source topology and must not be used with
-a different graph.
+`Graph::from_parts` stores the payloads in memory. A `Kernel` reads
+them through its context. The [parallel BFS example](examples/parallel_bfs.rs)
+uses station and route metadata to track travel time and fare.
+Use `Graph::new::<Node, Edge>()?` to start with an empty typed graph. The
+resulting graph supports `add_node`, `add_edge`, `remove_node`, and
+`remove_edge`. Each edit rebuilds its compact topology, and node removal also
+removes incident edges.
 
-### Cached graph-derived data
-
-Typed kernels can derive data once per graph and reuse it across searches:
-
-```rust
-use std::sync::Arc;
-use rxgraph::{EdgeId, traversal::native};
-
-struct Node;
-struct Edge { cost: u64 }
-
-fn edge_costs(cx: &native::StartCtx<'_, Node, Edge>) -> anyhow::Result<Arc<Vec<u64>>> {
-    let graph = cx.graph().ok_or_else(|| anyhow::anyhow!("graph-backed store required"))?;
-    graph.cached("edge-costs:v1", || {
-        (0..graph.edge_count())
-            .map(|id| Ok(cx.edge_at(id as EdgeId)?.cost))
-            .collect()
-    })
-}
+```sh
+cargo run -p rxgraph --example parallel_bfs
 ```
 
-`Graph::cached` keys entries by result type and string key. Concurrent callers
-for the same entry share one successful initialization; errors can be retried.
-Include every dependency, including payload type and version, in the key.
-`Graph::set_payloads` preserves the cache, so use a new key when replaced
-payloads affect a cached result. `StartCtx` and `EdgeCtx` can read any node or
-edge via `node_at` and `edge_at`; for lazy Parquet stores, those calls load rows
-on demand, so a full scan loads all rows. Untyped kernels can access Arrow rows
-through `Graph::node_at` and `Graph::edge_at`.
+`Graph::from_parquet_lazy::<Station, Route>(nodes, edges)` builds the same
+typed graph API from files. It reads IDs and endpoints up front, then batches
+payload reads in serial searches. Payload types implement
+`TryFrom<ArrowRow<'_>>`, and decoded rows stay cached for the graph's
+lifetime. Searches over in-memory rows can run in parallel.
 
-### Target-aware native search
+For graphs generated on demand, `ImplicitGraph::new(neighbors)` assigns IDs
+and caches generated nodes and edges. Pass starting node payloads directly to
+each search, for example `graph.search_first([start], kernel, options)`. The
+[infinite grid example](examples/infinite_graph.rs) searches such a graph
+with a depth limit. Use `ImplicitGraph::with_edges` for edge payloads.
+Implicit searches run serially.
 
-For a `Graph` search using `rxgraph::Kernel`, implement `possible_targets` to
-give the engine a conservative bound on where a path can **end**. This hook is
-optional and the normal native search path does not call it unless optimizations
-are requested. `None` means no additional information, an empty slice means the
-prefix cannot complete, and a nonempty result lists possible ending nodes by
-internal `NodeId`. Each refinement is intersected with the path's previous bound.
+For custom storage, implement `native::GraphStore` and attach it with
+`graph.with_store(store)?`. The store supplies rows by internal ID and can
+implement batched prefetch. Topology algorithms are available directly on
+the graph. A backend can also provide adjacency.
 
-The following kernel uses an `allowed: bool` edge column and completes at node
-`42`. The graph must contain start node `1` and target node `42`.
-
-```rust
-use rxgraph::{
-    EdgeCtx, EdgeField, Evaluation, Graph, Kernel, NodeId,
-    RunOptions, TargetCtx, TargetOptions, Transition,
-};
-use std::borrow::Cow;
-
-struct TargetKernel {
-    allowed: EdgeField<bool>,
-    target: NodeId,
-}
-
-impl Kernel for TargetKernel {
-    type State = u64;
-
-    fn initial_state(&self, _: &Graph, _: NodeId) -> anyhow::Result<u64> {
-        Ok(0)
-    }
-
-    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> anyhow::Result<Transition<u64>> {
-        if !cx.edge_field(&self.allowed).unwrap_or(false) {
-            return Ok(Transition::Reject);
-        }
-        let next = cx.state() + 1;
-        Ok(if cx.dest() == self.target {
-            Transition::Complete(next)
-        } else {
-            Transition::Continue(next)
-        })
-    }
-
-    fn possible_targets<'a>(
-        &'a self,
-        cx: &TargetCtx<'_, u64>,
-    ) -> anyhow::Result<Option<Cow<'a, [NodeId]>>> {
-        Ok(match cx {
-            TargetCtx::Start { .. } => Some(Cow::Borrowed(std::slice::from_ref(&self.target))),
-            TargetCtx::Edge { edge, .. }
-                if !edge.edge_field(&self.allowed).unwrap_or(false) => Some(Cow::Borrowed(&[])),
-            _ => None,
-        })
-    }
-
-    fn targets_depend_on_child_state(&self) -> bool {
-        false
-    }
-}
-
-fn search(graph: &Graph) -> anyhow::Result<()> {
-    let kernel = TargetKernel {
-        allowed: graph.edge_field("allowed")?,
-        target: graph.internal_node_id(42_u64).expect("target exists"),
-    };
-    let run = RunOptions {
-        start_nodes: vec![1_u64.into()],
-        ..Default::default()
-    }
-    .with_optimizations(TargetOptions {
-        evaluation: Evaluation::Incremental,
-        reverse: true,
-        release_expanded: false,
-    });
-    let mut stream = graph.search_batches_with(kernel, run, 1024)?;
-    for batch in stream.by_ref() {
-        for path in batch? {
-            println!("{:?}: {}", path.nodes, path.state);
-        }
-    }
-    println!("{:?}", stream.stats());
-    Ok(())
-}
-```
-
-Every bound must include every node at which the current prefix or any of its
-valid continuations could complete. A possible ending can still be traversed as
-an intermediate node; `transition` decides whether a path completes. A missing
-ending can silently remove valid results. The hook must be deterministic and
-must not depend on call count or side effects: the engine may skip transitions
-and their errors on pruned branches. Edge contexts expose the source, edge and
-destination in graph direction. Parent and child state may be absent, so return
-`None` when a state-dependent restriction cannot be established safely.
-Return `false` from `targets_depend_on_child_state` when the bound does not
-depend on the child state to skip the post-transition callback.
-
-`TargetOptions` selects independent, opt-in execution settings:
-
-- `evaluation`: `Incremental` evaluates transitions during traversal; `Lazy`
-  enumerates candidates and replays the exact kernel at possible endings.
-  Lazy evaluation requires deterministic transitions, can repeat work on shared
-  prefixes, and can be much slower when state rejects branches early. Its
-  `stats.evaluated_edges` counts topology candidates, not replayed calls.
-- `reverse`: builds reverse reachability from stateless start bounds. If a start
-  has no such bound, reverse preprocessing is skipped. For streams, preparation
-  begins on the first pull. This can save work on selective targets but adds
-  preparation time and memory.
-- `release_expanded`: releases expanded BFS states when intermediate history is
-  not requested. This can reduce peak memory at a latency cost.
-
-Implement `MemoizableKernel` and call `kernel.memoized(capacity)` to reuse
-transitions with an optimized search. Equal keys for the same edge must imply
-the same transition behavior, including rejection, completion, errors and the
-entire child state. Errors are not cached. Capacity limits entries, not bytes,
-and the wrapper uses a lock shared by workers. Create a fresh wrapper for each
-search. Memoization and lazy replay are workload-dependent and can increase
-latency or memory; measure them for the kernel and graph in use.
-
-Target options also apply to `traversal::native::GraphStore` and `TypedKernel`
-searches. A custom store without a backing `Graph` must expose a dense node
-count to use reverse preprocessing with known targets. Transition memoization
-remains available for `Graph` kernels.
-
-## Python Bindings
-
-Python bindings are published as the `rxgraph` package on PyPI. The same PyO3
-binding layer is available from this crate via the `python` feature; downstream
-native-kernel plugins enable `features = ["python"]` and use the
-`rxgraph::plugin!` macro to register kernels and build a custom extension; see
-[`examples/rust-kernel-plugin/`](../../examples/rust-kernel-plugin/README.md).
+For columnar plugin kernels, bind primitive fields once with
+`graph.node_field` or `graph.edge_field` and read them through
+`plugin::ColumnarEdgeCtx`.
 
 ## Native result streams
 
-`graph.search_batches_with(kernel, run, batch_size)` returns an iterator of
-`Result<Vec<GraphPath<K::State>>>`. For custom stores, use
-`rxgraph::traversal::native::search_batches(&store, kernel, run, batch_size)`.
-Both retain traversal state between calls and expose `stats()` and `close()`.
-Native-store paths borrow the caller's store, so they remain usable after the
-cursor closes. Store traversal remains serial and accepts non-`Send` kernels.
-Graph kernels retain Rayon support; parallel result ordering is unspecified.
+`graph.search_batches(kernel, options, size)` pulls batches of up to `size`
+paths. The stream retains traversal state between calls and exposes
+`stats()` and `close()`. The global path limit applies across batches.
+Parallel path order is unspecified. Use `rxgraph::native::search_batches`
+for custom adjacency or call `search_batches` directly on a typed graph.
 
-The batch size must be positive and is a maximum; batches may be smaller.
-No empty batches are emitted. Errors terminate the cursor, and `max_paths`
-applies across the whole stream. Dropping the cursor releases its scratch state.
+## Target-aware native search
 
-Named runners expose optional `RunKernel::stream`,
-`RunTypedKernel::stream_eager_cached`, and `stream_parquet_lazy` methods returning
-owned `NativeBatchStream` sessions. Existing custom eager-only implementations
-remain valid and report an unsupported-capability error for streaming.
-The standard `boxed_run` and `boxed_typed_run` wrappers implement streaming.
+A kernel can implement `possible_targets` to bound where a path may end.
+Return `None` for an unknown bound, an empty slice for an impossible prefix,
+or a slice of possible graph-local node IDs. Each bound must include every
+valid ending for that prefix and its continuations. Bounds are intersected
+along a path, so treat the hook as deterministic and free of side effects.
+
+Use `options.with_optimizations(TargetOptions { ... })` to opt in.
+
+- `evaluation` selects incremental evaluation or lazy replay. Use deterministic transitions with lazy replay.
+- `reverse` builds reverse reachability from known start bounds. Streams prepare it on the first pull.
+- `release_expanded` can reduce peak BFS memory when state history is disabled.
+
+Use `Graph::reach_index` to reuse named target sets across searches on the same
+graph. `Graph::cached` shares derived data per graph, type, and key. Include
+every dependency in the key. Columnar kernels can implement
+`plugin::MemoizableKernel` to cache transitions whose state keys imply
+identical transition behavior.
+
+## Python
+
+Install with `uv add rxgraph polars` or `pip install rxgraph polars`.
+
+```python
+import rxgraph as rxg
+
+graph = rxg.Graph.from_edges([("a", "b"), ("b", "c")])
+assert graph.shortest_path("a", "c") == ["a", "b", "c"]
+```
+
+See the [Python quickstart](../../README.md#python) for a stateful Polars
+search. To call a Rust kernel from Python, enable the `python` feature and
+register the kernel with `rxgraph::plugin!` or `rxgraph::typed_plugin!`.
+Typed plugins implement `rxgraph::plugin::TypedKernel` and decode payloads
+from `ArrowRow`. Boxed typed runners use `run` and `stream` with a
+`TypedSource` to choose Arrow, cached Arrow, or lazy Parquet. For a full example, see the
+[Python plugin guide](../../examples/rust-kernel-plugin/README.md).

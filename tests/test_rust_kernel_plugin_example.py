@@ -89,3 +89,25 @@ def test_rust_kernel_plugin_import_after_rxgraph_e2e() -> None:
 
 def test_rust_kernel_plugin_example_e2e() -> None:
     _assert_hop_budget_search(_import_plugin())
+
+
+def test_implicit_graph_preserves_callback_exception() -> None:
+    rxg = _import_plugin()
+
+    class NeighborError(Exception):
+        pass
+
+    def neighbors(_point):
+        raise NeighborError("neighbor lookup failed")
+
+    with pytest.raises(NeighborError, match="neighbor lookup failed"):
+        rxg.find_implicit_path(neighbors, (0, 0), (1, 0), max_depth=2)
+
+
+def test_graph_errors_do_not_repeat_wrapped_messages() -> None:
+    rxg = _import_plugin()
+    nodes = pl.DataFrame({"id": [1, 1]})
+    edges = pl.DataFrame({"id": [1], "src": [1], "dest": [1]})
+    with pytest.raises(ValueError) as exc:
+        rxg.Graph(nodes, edges)
+    assert str(exc.value).count("validation failed for nodes table") == 1

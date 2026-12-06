@@ -1,4 +1,4 @@
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from os import PathLike
 from typing import Any, Literal, Self, TypeVar
@@ -17,10 +17,10 @@ class Graph:
 
     def __init__(
         self,
-        nodes: DataFrame | list[tuple[str, DataFrame]],
-        edges: DataFrame | list[tuple[str, DataFrame]],
+        nodes: DataFrame | list[tuple[str, DataFrame]] | None = None,
+        edges: DataFrame | list[tuple[str, DataFrame]] | None = None,
     ) -> None:
-        """Build a graph from node and edge tables.
+        """Build an empty mutable graph or a graph from node and edge tables.
 
         Nodes require ``id`` and edges require ``id``, ``src``, and ``dest``.
         All ID columns must be either UInt64 or string. Optional ``type``
@@ -28,6 +28,21 @@ class Graph:
         """
         ...
 
+    def add_node(self, node: Hashable = ..., **attrs: Any) -> Hashable: ...
+    def add_nodes_from(
+        self, nodes: Iterable[Node | tuple[Node, Mapping[str, Any]]]
+    ) -> None: ...
+    def add_edge(self, src: Hashable, dest: Hashable, **attrs: Any) -> int: ...
+    def add_edges_from(
+        self,
+        edges: Iterable[tuple[Node, Node] | tuple[Node, Node, Mapping[str, Any]]],
+    ) -> None: ...
+    def remove_node(self, node: Hashable) -> None: ...
+    def remove_edge(self, src: Hashable, dest: Hashable) -> None: ...
+    def nodes(self) -> Iterator[tuple[Hashable, dict[str, Any]]]: ...
+    def edges(
+        self,
+    ) -> Iterator[tuple[Hashable, Hashable, Hashable, dict[str, Any]]]: ...
     @classmethod
     def from_edges(
         cls,
@@ -74,17 +89,19 @@ class Graph:
         visit: Expr | str | None = None,
         next_state: Mapping[str, Expr | str] | None = None,
         stop: Expr | str | None = None,
+        emit: Expr | str | None = None,
         initial_state: Mapping[str, Any] | None = None,
-        kernel: str | None = None,
+        kernel: Kernel | str | None = None,
         params: Mapping[str, Any] | None = None,
         columns: Iterable[str] | None = None,
         max_depth: int | None = None,
         max_paths: int | None = None,
         strategy: Literal["dfs", "bfs"] = "dfs",
-        parallel: bool | Literal["auto", "off", "on"] = True,
+        parallel: bool = True,
         intermediate_states: bool = False,
         progress: bool = False,
         max_visits_per_node: int = 1,
+        max_visits_per_cycle: int | None = None,
         optimizations: Mapping[str, Any] | None = None,
         timeout: float | None = None,
     ) -> SearchResult:
@@ -92,7 +109,7 @@ class Graph:
 
         Two mutually exclusive modes:
 
-        * DSL: ``visit``/``next_state``/``stop``/``initial_state`` Polars expressions.
+        * DSL: pass a ``Kernel`` or supply ``visit``/``next_state``/``stop``/``emit``/``initial_state`` inline.
         * Named native kernel: ``kernel`` (registered Rust kernel name) and ``params``.
           The DSL args must not be set in this mode.
 
@@ -101,6 +118,13 @@ class Graph:
         the value is a known node label; other values pass through unchanged.
 
         ``timeout`` limits traversal time in seconds. Expiry raises ``TimeoutError``.
+
+        ``emit`` returns a path and continues expanding it; ``stop`` returns
+        it and stops its branch. If both match, the path is returned once.
+
+        ``max_visits_per_cycle`` limits non-overlapping completions of each
+        directed simple edge cycle per path. Raise ``max_visits_per_node`` to
+        allow cycles; it defaults to one.
 
         ``columns`` lists payload columns to load for ``from_lazy`` before a
         legacy named kernel runs. File-backed ``from_parquet`` graphs use typed
@@ -121,35 +145,15 @@ class Graph:
         max_depth: int | None = None,
         max_paths: int | None = None,
         strategy: Literal["dfs", "bfs"] = "dfs",
-        parallel: bool | Literal["auto", "off", "on"] = True,
+        parallel: bool = True,
         intermediate_states: bool = False,
         progress: bool = False,
         max_visits_per_node: int = 1,
+        max_visits_per_cycle: int | None = None,
         batch_size: int = 1024,
         optimizations: Mapping[str, Any] | None = None,
         timeout: float | None = None,
     ) -> SearchStream: ...
-    def search_paths(
-        self,
-        *,
-        start_nodes: Iterable[Hashable],
-        visit: Expr | str | None = None,
-        next_state: Mapping[str, Expr | str] | None = None,
-        stop: Expr | str | None = None,
-        initial_state: Mapping[str, Any] | None = None,
-        kernel: str | None = None,
-        params: Mapping[str, Any] | None = None,
-        columns: Iterable[str] | None = None,
-        max_depth: int | None = None,
-        max_paths: int | None = None,
-        strategy: Literal["dfs", "bfs"] = "dfs",
-        parallel: bool | Literal["auto", "off", "on"] = True,
-        intermediate_states: bool = False,
-        progress: bool = False,
-        max_visits_per_node: int = 1,
-        optimizations: Mapping[str, Any] | None = None,
-        timeout: float | None = None,
-    ) -> SearchResult: ...
     def search_first(
         self,
         *,
@@ -157,14 +161,16 @@ class Graph:
         visit: Expr | str | None = None,
         next_state: Mapping[str, Expr | str] | None = None,
         stop: Expr | str | None = None,
+        emit: Expr | str | None = None,
         initial_state: Mapping[str, Any] | None = None,
-        kernel: str | None = None,
+        kernel: Kernel | str | None = None,
         params: Mapping[str, Any] | None = None,
         columns: Iterable[str] | None = None,
         max_depth: int | None = None,
         intermediate_states: bool = False,
         progress: bool = False,
         max_visits_per_node: int = 1,
+        max_visits_per_cycle: int | None = None,
         optimizations: Mapping[str, Any] | None = None,
         timeout: float | None = None,
     ) -> SearchPath | None: ...
@@ -173,9 +179,6 @@ class Graph:
         ...
     def dfs(self, start: Hashable, max_depth: int | None = None) -> list[Any]:
         """Return nodes reachable from ``start`` in depth-first pre-order."""
-        ...
-    def reachable_nodes(self, start: Hashable) -> list[Any]:
-        """Return all nodes reachable from ``start``."""
         ...
     def ancestors_many(self, targets: Iterable[Hashable]) -> list[Any]:
         """Return nodes that can reach any target, excluding targets, in BFS order."""
@@ -204,10 +207,10 @@ class DiGraph(Graph):
 
     def __init__(
         self,
-        nodes: DataFrame | list[tuple[str, DataFrame]],
-        edges: DataFrame | list[tuple[str, DataFrame]],
+        nodes: DataFrame | list[tuple[str, DataFrame]] | None = None,
+        edges: DataFrame | list[tuple[str, DataFrame]] | None = None,
     ) -> None:
-        """Build a bidirectional graph from node and edge tables.
+        """Build an empty mutable bidirectional graph or from node and edge tables.
 
         Each input edge is available in both directions. Reverse rows receive
         synthetic engine IDs, but traversal path edges are mapped back to the
@@ -231,6 +234,7 @@ class Kernel:
     visit: Expr | str
     next_state: dict[str, Expr | str]
     stop: Expr | str
+    emit: Expr | str | None
     initial_state: dict[str, Any]
 
     def __init__(
@@ -239,37 +243,16 @@ class Kernel:
         next_state: Mapping[str, Expr | str] | None = None,
         stop: Expr | str | None = None,
         initial_state: Mapping[str, Any] | None = None,
+        *,
+        emit: Expr | str | None = None,
     ) -> None:
         """Create a kernel.
 
         ``visit`` decides whether an edge is accepted, ``next_state`` computes
         state updates for accepted edges, and ``stop`` decides whether an
-        accepted edge materializes a path. Defaults accept every edge, leave
-        state unchanged, never stop, and start with empty state.
-        """
-        ...
-
-class Traversal:
-    """Low-level traversal configuration for the native engine."""
-
-    def __init__(
-        self,
-        kernel: Kernel,
-        start_nodes: list[Hashable],
-        max_depth: int,
-        max_paths: int,
-        strategy: Literal["dfs", "bfs"] = "dfs",
-        parallel: bool | Literal["auto", "off", "on"] = True,
-        intermediate_states: bool = False,
-        progress: bool = False,
-        max_visits_per_node: int = 1,
-        timeout: float | None = None,
-    ) -> None:
-        """Create a traversal.
-
-        ``strategy`` is ``"dfs"`` or ``"bfs"``. ``parallel`` enables or disables
-        rxgraph parallel traversal. ``intermediate_states`` stores per-node
-        state history on returned paths.
+        accepted edge materializes a path and stops its branch. ``emit``
+        materializes a path and continues its branch. Defaults accept every
+        edge, leave state unchanged, never emit or stop, and start empty.
         """
         ...
 
@@ -301,7 +284,7 @@ class SearchStats:
 
 @dataclass(slots=True)
 class SearchPath:
-    """One stopped path returned by a traversal."""
+    """One yielded or completed path returned by a traversal."""
 
     nodes: list[Any]
     edges: list[Any]

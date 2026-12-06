@@ -404,7 +404,7 @@ def test_search_requires_stop_or_a_limit() -> None:
         graph.search(start_nodes=["a"])
 
 
-@pytest.mark.parametrize("method", ["search", "search_paths", "search_first"])
+@pytest.mark.parametrize("method", ["search", "search_first"])
 def test_search_timeout(method: str) -> None:
     graph = rxg.Graph.from_edges([("a", "b")])
     search = getattr(graph, method)
@@ -436,6 +436,20 @@ def test_search_defaults_stop_when_max_paths_is_set_even_if_kernel_does_not() ->
     result = graph.search(start_nodes=["a"], max_depth=1, max_paths=1)
 
     assert result.paths[0].nodes == ["a", "b"]
+
+
+def test_search_accepts_a_reusable_dsl_kernel() -> None:
+    graph = rxg.Graph.from_edges([("a", "b"), ("b", "c")])
+    kernel = rxg.Kernel(stop=rxg.col("dest.id") == graph.node_id("c"))
+
+    assert graph.search(start_nodes=["a"], kernel=kernel).paths[0].nodes == [
+        "a",
+        "b",
+        "c",
+    ]
+    assert graph.search_first(start_nodes=["b"], kernel=kernel).nodes == ["b", "c"]
+    with pytest.raises(ValueError, match="either kernel or inline DSL"):
+        graph.search(start_nodes=["a"], kernel=kernel, stop=rxg.lit(True))
 
 
 def test_search_result_objects_do_not_expose_internals() -> None:
@@ -482,8 +496,7 @@ def test_search_docstrings_include_high_level_params() -> None:
     assert "visit" in rxg.Graph.search.__doc__
     assert "next_state" in rxg.Graph.search.__doc__
     assert "initial_state" in rxg.Graph.search.__doc__
-    assert rxg.Traversal.__init__.__doc__
-    assert "intermediate_states" in rxg.Traversal.__init__.__doc__
+    assert "intermediate_states" in rxg.Graph.search.__doc__
 
 
 def test_parallel_bfs_matches_serial_bfs() -> None:
@@ -503,7 +516,7 @@ def test_parallel_bfs_matches_serial_bfs() -> None:
         max_depth=2,
         max_paths=10,
         strategy="bfs",
-        parallel="off",
+        parallel=False,
     )
     parallel = graph.search(
         start_nodes=[0],
@@ -512,7 +525,7 @@ def test_parallel_bfs_matches_serial_bfs() -> None:
         max_depth=2,
         max_paths=10,
         strategy="bfs",
-        parallel="on",
+        parallel=True,
     )
 
     assert parallel.paths[0].nodes == serial.paths[0].nodes
@@ -570,7 +583,7 @@ def test_search_first_is_stable_and_needs_no_limit() -> None:
 
 def test_max_visits_per_node_counts_total_occurrences() -> None:
     graph = rxg.Graph.from_edges([("a", "b"), ("b", "a")])
-    result = graph.search_paths(
+    result = graph.search(
         start_nodes=["a"],
         stop=pl.col("dest.id") == graph.node_id("a"),
         max_depth=2,
@@ -580,8 +593,70 @@ def test_max_visits_per_node_counts_total_occurrences() -> None:
 
     assert result.paths[0].nodes == ["a", "b", "a"]
     with pytest.raises(RuntimeError, match="max_visits_per_node"):
-        graph.search_paths(
+        graph.search(
             start_nodes=["a"],
             max_paths=1,
             max_visits_per_node=0,
         )
+
+
+@pytest.mark.parametrize("strategy", ["bfs", "dfs"])
+@pytest.mark.parametrize("limit", [0, 1, 2])
+def test_max_visits_per_cycle_for_dsl_and_native_streams(strategy, limit) -> None:
+    graph = rxg.Graph.from_edges(
+        [
+            ("a", "b", {"weight": 1}),
+            ("b", "a", {"weight": 1}),
+            ("a", "goal", {"weight": 1}),
+        ]
+    )
+    options = dict(
+        start_nodes=["a"],
+        max_depth=7,
+        max_visits_per_node=10,
+        max_visits_per_cycle=limit,
+        strategy=strategy,
+        parallel=False,
+    )
+    expected = {
+        tuple(["a"] + ["b", "a"] * cycles + ["goal"]) for cycles in range(limit + 1)
+    }
+    result = graph.search(stop=pl.col("dest.id") == graph.node_id("goal"), **options)
+    assert {tuple(path.nodes) for path in result.paths} == expected
+    assert graph.search_first(
+        start_nodes=["a"],
+        stop=pl.col("dest.id") == graph.node_id("goal"),
+        max_visits_per_node=10,
+        max_visits_per_cycle=limit,
+    ).nodes == ["a", "goal"]
+    with graph.search_batches(
+        kernel="weighted_budget",
+        params={"weight_col": "weight", "budget": 100, "target": "goal"},
+        batch_size=1,
+        **options,
+    ) as stream:
+        assert {tuple(path.nodes) for batch in stream for path in batch} == expected
+
+
+def test_max_visits_per_cycle_with_lazy_parquet(tmp_path) -> None:
+    nodes = tmp_path / "nodes.parquet"
+    edges = tmp_path / "edges.parquet"
+    pl.DataFrame({"id": [0, 1, 2]}, schema={"id": pl.UInt64}).write_parquet(nodes)
+    pl.DataFrame(
+        {"id": [0, 1, 2], "src": [0, 1, 0], "dest": [1, 0, 2], "cost": [1, 1, 1]},
+        schema={key: pl.UInt64 for key in ("id", "src", "dest", "cost")},
+    ).write_parquet(edges)
+    graph = rxg.Graph.from_parquet(nodes, edges, payloads="lazy")
+    options = dict(
+        start_nodes=[0],
+        kernel="weighted_budget",
+        params={"weight_col": "cost", "budget": 10, "target": 2},
+        max_depth=7,
+        max_visits_per_node=10,
+        max_visits_per_cycle=1,
+        parallel=False,
+    )
+    expected = {(0, 2), (0, 1, 0, 2)}
+    assert {tuple(path.nodes) for path in graph.search(**options).paths} == expected
+    with graph.search_batches(**options, batch_size=1) as stream:
+        assert {tuple(path.nodes) for batch in stream for path in batch} == expected

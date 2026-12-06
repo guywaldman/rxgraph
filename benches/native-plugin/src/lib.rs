@@ -1,8 +1,15 @@
 //! Benchmark-only kernels: compare Arrow access, typed access and compound state.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result as AnyResult};
 use pyo3::prelude::*;
-use rxgraph::{traversal::native, *};
+use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
+use rxgraph::plugin::{ColumnarKernel as Kernel, ColumnarTargetCtx as TargetCtx, MemoizableKernel};
+use rxgraph::{
+    native,
+    plugin::{BoxedRun, PayloadField, RunKernel, TypedKernel},
+    *,
+};
 use std::borrow::Cow;
+use std::result::Result;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static EXACT_TRANSITIONS: AtomicUsize = AtomicUsize::new(0);
@@ -33,7 +40,7 @@ struct Budget {
     large: bool,
 }
 impl Budget {
-    fn from_params(p: &serde_json::Value) -> Result<Self> {
+    fn from_params(p: &serde_json::Value) -> AnyResult<Self> {
         Ok(Self {
             budget: p["budget"].as_u64().context("budget")?,
             target: p["target"].as_u64().context("target")?,
@@ -65,17 +72,20 @@ impl Budget {
 }
 impl Kernel for Budget {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(self.initial())
     }
-    fn transition(&self, cx: &EdgeCtx<'_, State>) -> Result<Transition<State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, State>,
+    ) -> Result<Transition<State>, rxgraph::GraphError> {
         EXACT_TRANSITIONS.fetch_add(1, Ordering::Relaxed);
         Ok(self.step(cx.state(), cx.edge_u64("cost")?.unwrap(), cx.dest_id()))
     }
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         let graph = match cx {
             TargetCtx::Start { graph, .. } => graph,
             TargetCtx::Edge { edge, .. } => edge.graph(),
@@ -93,31 +103,35 @@ impl MemoizableKernel for Budget {
 #[derive(Clone)]
 struct Cost(u64);
 impl TryFrom<ArrowRow<'_>> for Cost {
-    type Error = anyhow::Error;
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
+    type Error = rxgraph::GraphError;
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, Self::Error> {
         Ok(Self(row.u64("cost")?.context("cost")?))
     }
 }
 impl TypedKernel for Budget {
-    type Node = ();
-    type Edge = Cost;
-    type State = State;
     fn edge_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::new("cost")]
     }
-    fn initial_state(&self, _: &native::StartCtx<'_, (), Cost>) -> Result<State> {
+}
+
+impl native::Kernel for Budget {
+    type Node = ();
+    type Edge = Cost;
+    type State = State;
+    type Error = rxgraph::GraphError;
+    fn initial_state(&self, _: &native::StartCtx<'_, (), Cost>) -> Result<State, Self::Error> {
         Ok(self.initial())
     }
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, (), Cost, State>,
-    ) -> Result<Transition<State>> {
+    ) -> Result<Transition<State>, Self::Error> {
         Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_external_id()?))
     }
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), Cost, State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
         let target = match cx {
             native::TargetCtx::Start { start, .. } => {
                 start.resolve_node(GraphId::U64(self.target))?
@@ -128,12 +142,12 @@ impl TypedKernel for Budget {
         Ok(Some(Cow::Owned(vec![target])))
     }
 }
-rxgraph::inventory::submit! {rxgraph::KernelEntry {name:"bench_arrow",make:|p|Ok(rxgraph::boxed_run(Budget::from_params(p)?))}}
-rxgraph::inventory::submit! {rxgraph::KernelEntry {name:"bench_memo",make:|p|Ok(rxgraph::boxed_memoizable_run(Budget::from_params(p)?))}}
-rxgraph::inventory::submit! {rxgraph::TypedKernelEntry {name:"bench_typed",make:|p|Ok(rxgraph::boxed_typed_run(Budget::from_params(p)?))}}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_arrow",make:|p|Ok(rxgraph::plugin::boxed_run(Budget::from_params(p)?))}}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_memo",make:|p|Ok(rxgraph::plugin::boxed_memoizable_run(Budget::from_params(p)?))}}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::TypedKernelEntry {name:"bench_typed",make:|p|Ok(rxgraph::plugin::boxed_typed_run(Budget::from_params(p)?))}}
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    rxgraph::register(m)?;
+    rxgraph::plugin::register(m)?;
     m.add_function(wrap_pyfunction!(reset_exact_transitions, m)?)?;
     m.add_function(wrap_pyfunction!(exact_transitions, m)?)?;
     Ok(())
@@ -141,8 +155,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 struct LegacyRunner(BoxedRun);
 impl RunKernel for LegacyRunner {
-    fn run<'g>(&self, graph: &'g Graph, run: RunOptions) -> Result<SearchResult<'g>> {
+    fn run<'g>(
+        &self,
+        graph: &'g Graph,
+        run: SearchOptions,
+    ) -> Result<SearchResult<'g>, rxgraph::GraphError> {
         self.0.run(graph, run)
     }
 }
-rxgraph::inventory::submit! {rxgraph::KernelEntry {name:"bench_legacy",make:|p|Ok(Box::new(LegacyRunner(rxgraph::boxed_run(Budget::from_params(p)?))))}}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_legacy",make:|p|Ok(Box::new(LegacyRunner(rxgraph::plugin::boxed_run(Budget::from_params(p)?))))}}

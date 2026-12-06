@@ -1,5 +1,6 @@
 //! Opt-in, per-search transition caching for deterministic Rust kernels.
 
+use std::result::Result;
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -12,21 +13,19 @@ use std::{
 };
 
 use ahash::RandomState;
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result as AnyResult, anyhow};
 
-use crate::{
-    EdgeId, Graph, GraphId, GraphPath, Kernel, NodeId, RunOptions, SearchResult, SearchStats,
-};
+use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchResult, SearchStats};
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
-    engine::{self, PathEntry, SearchAdapter, cursor::GraphCursor},
-    kernel::PayloadCache,
+    engine::{self, Action, Candidate, PathEntry, SearchAdapter, cursor::GraphCursor},
+    kernel::{EdgeCtx, Kernel, PayloadCache},
 };
 
 /// A kernel whose transitions can be reused within a search.
 ///
-/// For a fixed graph, kernel and edge, equal keys must imply identical
+/// For a fixed graph, kernel, edge and path depth, equal keys must imply identical
 /// transition behavior, including rejection, errors, completion, and the entire
 /// child state. Transitions must not rely on side effects or other mutable
 /// context. Keys must remain stable while their states are used. Hash collisions
@@ -85,19 +84,24 @@ impl<K: MemoizableKernel> MemoizedKernel<K> {
 impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     type State = K::State;
 
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        graph: &Graph,
+        start: NodeId,
+    ) -> Result<Self::State, crate::GraphError> {
         self.kernel.initial_state(graph, start)
     }
 
     fn transition(
         &self,
-        cx: &crate::EdgeCtx<'_, Self::State>,
-    ) -> Result<crate::Transition<Self::State>> {
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<crate::Transition<Self::State>, crate::GraphError> {
         if self.capacity == 0 {
             return self.kernel.transition(cx);
         }
         let key = MemoKey::new(
             cx.edge(),
+            cx.depth(),
             self.kernel.state_key(cx.state()),
             &self.hash_builder,
         );
@@ -111,16 +115,18 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
             if let Some(value) = entries.values.get(&key) {
                 return Ok(match value.clone() {
                     None => crate::Transition::Reject,
-                    Some((state, false)) => crate::Transition::Continue(state),
-                    Some((state, true)) => crate::Transition::Complete(state),
+                    Some((state, Action::Continue)) => crate::Transition::Continue(state),
+                    Some((state, Action::Yield)) => crate::Transition::Yield(state),
+                    Some((state, Action::Complete)) => crate::Transition::Complete(state),
                 });
             }
         }
         let result = self.kernel.transition(cx)?;
         let value = match &result {
             crate::Transition::Reject => None,
-            crate::Transition::Continue(state) => Some((state.clone(), false)),
-            crate::Transition::Complete(state) => Some((state.clone(), true)),
+            crate::Transition::Continue(state) => Some((state.clone(), Action::Continue)),
+            crate::Transition::Yield(state) => Some((state.clone(), Action::Yield)),
+            crate::Transition::Complete(state) => Some((state.clone(), Action::Complete)),
         };
         let mut entries = shard
             .entries
@@ -141,7 +147,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     fn possible_targets<'a>(
         &'a self,
         cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>, crate::GraphError> {
         self.kernel.possible_targets(cx)
     }
 
@@ -207,14 +213,16 @@ impl Budget {
 struct MemoKey<K> {
     hash: u64,
     edge: EdgeId,
+    depth: usize,
     state: K,
 }
 
 impl<K: Hash> MemoKey<K> {
-    fn new(edge: EdgeId, state: K, hash_builder: &RandomState) -> Self {
+    fn new(edge: EdgeId, depth: usize, state: K, hash_builder: &RandomState) -> Self {
         Self {
-            hash: hash_builder.hash_one((edge, &state)),
+            hash: hash_builder.hash_one((edge, depth, &state)),
             edge,
+            depth,
             state,
         }
     }
@@ -245,7 +253,7 @@ impl Hasher for Prehashed {
 }
 
 struct Entries<K, S> {
-    values: HashMap<MemoKey<K>, Option<(S, bool)>, BuildHasherDefault<Prehashed>>,
+    values: HashMap<MemoKey<K>, Option<(S, Action)>, BuildHasherDefault<Prehashed>>,
     order: VecDeque<MemoKey<K>>,
 }
 
@@ -275,16 +283,16 @@ struct MemoAdapter<'k, A, K> {
 impl<'g, 'k, K, P> SearchAdapter for MemoAdapter<'k, GraphSearchAdapter<'g, 'k, K, P, K::State>, K>
 where
     K: MemoizableKernel,
-    P: Fn(&K::State) -> Result<K::State>,
+    P: Fn(&K::State) -> AnyResult<K::State>,
 {
     type State = Option<K::State>;
     type Path = GraphPath<'g, K::State>;
     type Cache = MemoCache<PayloadCache, K::Key, K::State>;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>> {
+    fn resolve_node(&self, external: GraphId<'_>) -> AnyResult<Option<NodeId>> {
         self.inner.resolve_node(external)
     }
-    fn initial_state(&self, node: NodeId) -> Result<Self::State> {
+    fn initial_state(&self, node: NodeId) -> AnyResult<Self::State> {
         self.inner.initial_state(node).map(Some)
     }
     fn dense_node_count(&self) -> Option<usize> {
@@ -293,15 +301,15 @@ where
     fn prefetches_outgoing(&self) -> bool {
         self.inner.prefetches_outgoing()
     }
-    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> Result<()> {
+    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> AnyResult<()> {
         self.inner.prefetch_outgoing(nodes)
     }
-    fn out_degree(&self, node: NodeId) -> Result<usize> {
+    fn out_degree(&self, node: NodeId) -> AnyResult<usize> {
         self.inner.out_degree(node)
     }
-    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, visit: F) -> Result<()>
+    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, visit: F) -> AnyResult<()>
     where
-        F: FnMut(EdgeId, NodeId) -> Result<bool>,
+        F: FnMut(EdgeId, NodeId) -> AnyResult<bool>,
     {
         self.inner.for_each_range(node, start, end, visit)
     }
@@ -318,24 +326,27 @@ where
     }
     fn eval_edge(
         &self,
-        src: NodeId,
-        edge: EdgeId,
-        dest: NodeId,
+        candidate: Candidate,
         state: &Self::State,
         cache: &Self::Cache,
-    ) -> Result<Option<(Self::State, bool)>> {
+    ) -> AnyResult<Option<(Self::State, Action)>> {
         let state = state.as_ref().expect("only unexpanded paths are evaluated");
         if cache.budget.capacity == 0 {
             return self
                 .inner
-                .eval_edge(src, edge, dest, state, &cache.inner)
+                .eval_edge(candidate, state, &cache.inner)
                 .map(|result| result.map(|(state, stop)| (Some(state), stop)));
         }
-        let key = MemoKey::new(edge, self.kernel.state_key(state), &cache.hash_builder);
+        let key = MemoKey::new(
+            candidate.edge,
+            candidate.depth,
+            self.kernel.state_key(state),
+            &cache.hash_builder,
+        );
         if let Some(result) = cache.entries.borrow().values.get(&key) {
             return Ok(result.clone().map(|(state, stop)| (Some(state), stop)));
         }
-        let result = self.inner.eval_edge(src, edge, dest, state, &cache.inner)?;
+        let result = self.inner.eval_edge(candidate, state, &cache.inner)?;
         let mut entries = cache.entries.borrow_mut();
         if !cache.budget.reserve() {
             if let Some(old) = entries.order.pop_front() {
@@ -354,7 +365,7 @@ where
         arena: &[PathEntry<Self::State>],
         path: usize,
         history: bool,
-    ) -> Result<Self::Path> {
+    ) -> AnyResult<Self::Path> {
         materialize_path(self.inner.graph, arena, path, history, |state| {
             (self.inner.project)(state.as_ref().expect("requested path state is retained"))
         })
@@ -369,15 +380,20 @@ impl Graph {
     /// capacity of zero disables caching. Errors are not cached. `MemoOptions`
     /// controls BFS state release independently; a bare capacity retains the
     /// prototype's original behavior of releasing expanded states.
-    pub fn search_paths_memoized_with<K: MemoizableKernel + Sync>(
+    pub fn search_memoized<K: MemoizableKernel + Sync>(
         &self,
         kernel: K,
-        run: RunOptions,
+        run: SearchOptions,
         options: impl Into<MemoOptions>,
-    ) -> Result<SearchResult<'_, K::State>>
+    ) -> Result<SearchResult<'_, K::State>, crate::GraphError>
     where
         K::State: Send + Sync,
     {
+        if run.optimizations.is_some() {
+            return Err(crate::GraphError::message(
+                "use a memoized kernel with target-aware search",
+            ));
+        }
         let options = options.into();
         let adapter = MemoAdapter {
             inner: GraphSearchAdapter {
@@ -398,19 +414,24 @@ impl Graph {
     }
 
     /// Starts a pull stream with a bounded transition cache scoped to the stream.
-    /// See [`Graph::search_paths_memoized_with`] for cache and state-release behavior.
-    pub fn search_batches_memoized_with<K: MemoizableKernel + Sync>(
+    /// See [`Graph::search_memoized`] for cache and state-release behavior.
+    pub fn search_memoized_batches<K: MemoizableKernel + Sync>(
         &self,
         kernel: K,
-        run: RunOptions,
+        run: SearchOptions,
         batch_size: usize,
         options: impl Into<MemoOptions>,
-    ) -> Result<MemoizedGraphSearchStream<'_, K>>
+    ) -> Result<MemoizedGraphSearchStream<'_, K>, crate::GraphError>
     where
         K::State: Send + Sync,
     {
         if batch_size == 0 {
-            bail!("batch_size must be at least 1");
+            return Err(crate::GraphError::message("batch_size must be at least 1"));
+        }
+        if run.optimizations.is_some() {
+            return Err(crate::GraphError::message(
+                "use a memoized kernel with target-aware search",
+            ));
         }
         let options = options.into();
         Ok(MemoizedGraphSearchStream {
@@ -452,7 +473,7 @@ impl<'g, K: MemoizableKernel + Sync> Iterator for MemoizedGraphSearchStream<'g, 
 where
     K::State: Send + Sync,
 {
-    type Item = Result<Vec<GraphPath<'g, K::State>>>;
+    type Item = Result<Vec<GraphPath<'g, K::State>>, crate::GraphError>;
     fn next(&mut self) -> Option<Self::Item> {
         let adapter = MemoAdapter {
             inner: GraphSearchAdapter {
@@ -467,6 +488,7 @@ where
         };
         self.cursor
             .next_batch(&adapter, self.batch_size)
+            .map_err(Into::into)
             .transpose()
     }
 }
