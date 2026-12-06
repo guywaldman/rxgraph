@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.0](https://github.com/guywaldman/rxgraph/compare/v0.18.1...v0.19.0) (2026-12-06)
+
+
+### Features
+
+* simplify graph construction and search APIs ([#54](https://github.com/guywaldman/rxgraph/issues/54)) ([3eab68e](https://github.com/guywaldman/rxgraph/commit/3eab68e0eb55d5bd701f3104739ae12336eba34c))
+
 ## [0.18.1](https://github.com/guywaldman/rxgraph/compare/v0.18.0...v0.18.1) (2026-11-23)
 
 
