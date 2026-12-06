@@ -1,10 +1,11 @@
+use std::result::Result;
 use std::{
     fs::File,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::Result as AnyResult;
 use arrow::{
     array::{
         Array, ArrayRef, BooleanArray, ListArray, RecordBatch, StringArray, StructArray,
@@ -20,7 +21,7 @@ use rxgraph::{
     plugin::{ParquetPaths, PayloadField, TypedKernel, TypedPayloadCache, boxed_typed_run},
 };
 
-fn payload_batch() -> Result<RecordBatch> {
+fn payload_batch() -> AnyResult<RecordBatch> {
     let items =
         ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![Some(3), Some(7)]), None]);
     let fields = vec![
@@ -54,7 +55,7 @@ fn payload_batch() -> Result<RecordBatch> {
 }
 
 #[test]
-fn optional_getters_and_presence_handle_absent_null_values_and_types() -> Result<()> {
+fn optional_getters_and_presence_handle_absent_null_values_and_types() -> AnyResult<()> {
     let batch = payload_batch()?;
     let row = ArrowRow::new(&batch, 0);
     assert!(Arc::ptr_eq(row.schema(), batch.schema_ref()));
@@ -113,7 +114,7 @@ fn optional_getters_and_presence_handle_absent_null_values_and_types() -> Result
 }
 
 #[test]
-fn graph_rows_expose_presence_for_untyped_kernels() -> Result<()> {
+fn graph_rows_expose_presence_for_untyped_kernels() -> AnyResult<()> {
     let nodes = record_batch!(("id", UInt64, [0, 1]), ("name", Utf8, ["a", "b"]))?;
     let edges = record_batch!(
         ("id", UInt64, [0]),
@@ -142,16 +143,16 @@ struct ProjectedNode {
 }
 
 impl TryFrom<ArrowRow<'_>> for ProjectedNode {
-    type Error = anyhow::Error;
+    type Error = rxgraph::GraphError;
 
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
-        ensure!(
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, Self::Error> {
+        assert!(
             !row.has("original"),
             "source name leaked through projection"
         );
-        ensure!(row.schema().index_of("original").is_err());
+        assert!(row.schema().index_of("original").is_err());
         let present = row.has("alias");
-        ensure!(present == row.schema().index_of("alias").is_ok());
+        assert!(present == row.schema().index_of("alias").is_ok());
         Ok(Self {
             present,
             text: row.opt_string("alias")?,
@@ -184,10 +185,11 @@ impl native::Kernel for ProjectionKernel {
     type Node = ProjectedNode;
     type Edge = ();
     type State = ProjectionState;
+    type Error = rxgraph::GraphError;
     fn initial_state(
         &self,
         _: &native::StartCtx<'_, Self::Node, Self::Edge>,
-    ) -> Result<Self::State> {
+    ) -> Result<Self::State, Self::Error> {
         Ok(ProjectionState {
             present: false,
             text_len: 0,
@@ -197,7 +199,7 @@ impl native::Kernel for ProjectionKernel {
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Transition<Self::State>> {
+    ) -> Result<Transition<Self::State>, Self::Error> {
         let node = cx.dest()?;
         Ok(Transition::Complete(ProjectionState {
             present: node.present,
@@ -207,7 +209,7 @@ impl native::Kernel for ProjectionKernel {
 }
 
 #[test]
-fn typed_eager_and_lazy_decoders_see_projected_aliases() -> Result<()> {
+fn typed_eager_and_lazy_decoders_see_projected_aliases() -> AnyResult<()> {
     let nodes = record_batch!(("id", UInt64, [0, 1]), ("original", Utf8, ["a", "dest"]))?;
     let edges = record_batch!(
         ("id", UInt64, [0]),

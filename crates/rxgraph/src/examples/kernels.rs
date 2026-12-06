@@ -5,7 +5,8 @@
 //! target node is reached. It is registered under the name `"weighted_budget"`
 //! so it can also be built by name through [`build_kernel`](crate::plugin::build_kernel).
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result as AnyResult, anyhow};
+use std::result::Result;
 
 use crate::{
     graph::{Graph, NodeId, OwnedGraphId},
@@ -40,11 +41,18 @@ struct WeightedBudget {
 impl Kernel for WeightedBudget {
     type State = BudgetState;
 
-    fn initial_state(&self, _graph: &Graph, _start: NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        _graph: &Graph,
+        _start: NodeId,
+    ) -> Result<Self::State, crate::GraphError> {
         Ok(BudgetState { spent: 0 })
     }
 
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, crate::GraphError> {
         // Null/missing weight rejects the edge (see type docs).
         let Some(weight) = cx.edge_u64(&self.weight_col)? else {
             return Ok(Transition::Reject);
@@ -69,7 +77,7 @@ impl WeightedBudget {
     /// ```json
     /// { "weight_col": "cost", "budget": 10, "target": 3 }
     /// ```
-    fn from_params(params: &serde_json::Value) -> Result<Self> {
+    fn from_params(params: &serde_json::Value) -> AnyResult<Self> {
         let weight_col = params
             .get("weight_col")
             .and_then(|v| v.as_str())
@@ -123,9 +131,9 @@ struct BudgetEdge {
 }
 
 impl TryFrom<ArrowRow<'_>> for BudgetEdge {
-    type Error = anyhow::Error;
+    type Error = crate::GraphError;
 
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, Self::Error> {
         Ok(Self {
             weight: row.u64("weight")?.unwrap_or(0),
         })
@@ -142,17 +150,18 @@ impl native::Kernel for WeightedBudgetTyped {
     type Node = ();
     type Edge = BudgetEdge;
     type State = BudgetState;
+    type Error = crate::GraphError;
     fn initial_state(
         &self,
         _cx: &native::StartCtx<'_, Self::Node, Self::Edge>,
-    ) -> Result<Self::State> {
+    ) -> Result<Self::State, Self::Error> {
         Ok(BudgetState { spent: 0 })
     }
 
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Transition<Self::State>> {
+    ) -> Result<Transition<Self::State>, Self::Error> {
         let state = BudgetState {
             spent: cx.state().spent.saturating_add(cx.edge()?.weight),
         };
@@ -167,7 +176,7 @@ impl native::Kernel for WeightedBudgetTyped {
 }
 
 impl WeightedBudgetTyped {
-    fn from_params(params: &serde_json::Value) -> Result<Self> {
+    fn from_params(params: &serde_json::Value) -> AnyResult<Self> {
         let base = WeightedBudget::from_params(params)?;
         Ok(Self {
             weight_col: base.weight_col,

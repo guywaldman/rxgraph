@@ -1,3 +1,4 @@
+use std::result::Result;
 use std::{
     hash::{Hash, Hasher},
     sync::{
@@ -6,7 +7,7 @@ use std::{
     },
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
     Graph, GraphId, GraphPath, NodeId, SearchOptions, Transition, TraversalStrategy,
@@ -28,10 +29,10 @@ struct TestKernel {
 }
 impl Kernel for TestKernel {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>> {
+    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let state = cx.state() + 1 + u64::from(self.divergent && cx.edge() == 1);
         Ok(match cx.dest() {
@@ -48,15 +49,15 @@ impl MemoizableKernel for TestKernel {
     }
 }
 
-fn graph() -> Result<Graph> {
-    Graph::from_arrow(
+fn graph() -> AnyResult<Graph> {
+    Ok(Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4, 5]))?,
         record_batch!(
             ("id", UInt64, [10, 11, 12, 13, 14, 15, 16, 17]),
             ("src", UInt64, [0, 0, 1, 2, 3, 3, 3, 1]),
             ("dest", UInt64, [1, 2, 3, 3, 1, 4, 5, 4])
         )?,
-    )
+    )?)
 }
 
 type PathRow = (Vec<u64>, Vec<u64>, u64, Option<Vec<u64>>);
@@ -79,10 +80,10 @@ fn rows(paths: Vec<GraphPath<'_, u64>>) -> Vec<PathRow> {
 }
 
 #[test]
-fn cached_paths_match_with_cycles_collisions_and_eviction() -> Result<()> {
+fn cached_paths_match_with_cycles_collisions_and_eviction() -> AnyResult<()> {
     let graph = graph()?;
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
-    pool.install(|| -> Result<()> {
+    pool.install(|| -> AnyResult<()> {
         for strategy in [TraversalStrategy::DepthFirst, TraversalStrategy::BreadthFirst] {
             for parallel in [false, true] {
                 for divergent in [false, true] {
@@ -121,7 +122,7 @@ fn cached_paths_match_with_cycles_collisions_and_eviction() -> Result<()> {
 }
 
 #[test]
-fn cache_is_fresh_per_search_and_fifo_eviction_recomputes() -> Result<()> {
+fn cache_is_fresh_per_search_and_fifo_eviction_recomputes() -> AnyResult<()> {
     let graph = graph()?;
     let calls = Arc::new(AtomicUsize::new(0));
     let kernel = TestKernel {
@@ -155,10 +156,10 @@ fn cache_is_fresh_per_search_and_fifo_eviction_recomputes() -> Result<()> {
 }
 
 #[test]
-fn shared_memoization_checks_equality_across_shards() -> Result<()> {
+fn shared_memoization_checks_equality_across_shards() -> AnyResult<()> {
     let graph = graph()?;
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
-    pool.install(|| -> Result<()> {
+    pool.install(|| -> AnyResult<()> {
         let calls = Arc::new(AtomicUsize::new(0));
         let kernel = TestKernel {
             calls: Arc::clone(&calls),
@@ -184,7 +185,7 @@ fn shared_memoization_checks_equality_across_shards() -> Result<()> {
 }
 
 #[test]
-fn serial_limits_and_multiple_visits_match_the_baseline() -> Result<()> {
+fn serial_limits_and_multiple_visits_match_the_baseline() -> AnyResult<()> {
     let graph = graph()?;
     let calls = Arc::new(AtomicUsize::new(0));
     let kernel = TestKernel {
@@ -240,10 +241,13 @@ impl Drop for TrackedState {
 struct TrackedKernel(Arc<AtomicUsize>);
 impl Kernel for TrackedKernel {
     type State = TrackedState;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<Self::State> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<Self::State, rxgraph::GraphError> {
         Ok(TrackedState::new(0, &self.0))
     }
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
         let next = TrackedState::new(cx.state().value + 1, &self.0);
         Ok(if cx.dest() == 3 {
             Transition::Complete(next)
@@ -260,7 +264,7 @@ impl MemoizableKernel for TrackedKernel {
 }
 
 #[test]
-fn bfs_drops_expanded_states_unless_history_is_requested() -> Result<()> {
+fn bfs_drops_expanded_states_unless_history_is_requested() -> AnyResult<()> {
     let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3]))?,
         record_batch!(
@@ -304,7 +308,7 @@ fn bfs_drops_expanded_states_unless_history_is_requested() -> Result<()> {
 }
 
 #[test]
-fn expanded_state_release_is_independent_of_cache_capacity() -> Result<()> {
+fn expanded_state_release_is_independent_of_cache_capacity() -> AnyResult<()> {
     let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3]))?,
         record_batch!(
@@ -343,12 +347,12 @@ fn expanded_state_release_is_independent_of_cache_capacity() -> Result<()> {
 struct ErrorKernel(TestKernel);
 impl Kernel for ErrorKernel {
     type State = u64;
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<u64> {
+    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<u64, rxgraph::GraphError> {
         self.0.initial_state(graph, start)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>> {
+    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         if cx.dest() == 5 {
-            bail!("intentional failure");
+            return Err(rxgraph::GraphError::message("intentional failure"));
         }
         self.0.transition(cx)
     }
@@ -361,7 +365,7 @@ impl MemoizableKernel for ErrorKernel {
 }
 
 #[test]
-fn transition_errors_end_the_stream_after_delivered_results() -> Result<()> {
+fn transition_errors_end_the_stream_after_delivered_results() -> AnyResult<()> {
     let graph = graph()?;
     for strategy in [
         TraversalStrategy::DepthFirst,

@@ -5,9 +5,10 @@ Fast graph algorithms and stateful path search for Rust and Python.
 ## Rust quickstart
 
 ```rust
+use std::result::Result;
 use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions};
 
-fn main() -> anyhow::Result<()> {
+fn main() -> Result<(), rxgraph::GraphError> {
     let graph = Graph::from_topology(
         ["a", "b", "c"],
         [("ab", "a", "b"), ("bc", "b", "c")],
@@ -41,6 +42,11 @@ other limits through `SearchOptions`. `search_first` returns the shallowest
 matching path in stable order. For topology queries use `bfs`, `dfs`,
 `shortest_path`, degree methods, and `weakly_connected_components`.
 
+A Rust `Kernel` chooses its own `Error` type; use `std::convert::Infallible`
+when it cannot fail. Typed searches return `SearchError::Kernel(error)` for
+that error and `SearchError::Graph(error)` for graph or storage failures.
+`GraphError` implements `std::error::Error` and exposes a `kind()` and source.
+
 ## Typed payloads
 
 Build a typed graph by providing each node and edge row once.
@@ -71,12 +77,16 @@ payload reads in serial searches. Payload types implement
 `TryFrom<ArrowRow<'_>>`, and decoded rows stay cached for the graph's
 lifetime. Searches over in-memory rows can run in parallel.
 
+For graphs generated on demand, `ImplicitGraph::new(start, neighbors)`
+assigns IDs and caches generated nodes and edges. The
+[infinite grid example](examples/infinite_graph.rs) searches such a graph
+with a depth limit. Use `ImplicitGraph::with_edges` for edge payloads.
+Implicit searches run serially.
+
 For custom storage, implement `native::GraphStore` and attach it with
 `graph.with_store(store)?`. The store supplies rows by internal ID and can
 implement batched prefetch. Topology algorithms are available directly on
-the graph. A backend can also provide adjacency. The
-[infinite grid example](examples/infinite_graph.rs)
-generates neighbors on demand and searches with a depth limit.
+the graph. A backend can also provide adjacency.
 
 For columnar plugin kernels, bind primitive fields once with
 `graph.node_field` or `graph.edge_field` and read them through

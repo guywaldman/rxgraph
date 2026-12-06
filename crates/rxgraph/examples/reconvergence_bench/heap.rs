@@ -1,4 +1,5 @@
 //! Shared state/kernel fixtures for the memory and latency experiments.
+use std::result::Result;
 use std::{
     hash::Hash,
     marker::PhantomData,
@@ -6,7 +7,6 @@ use std::{
 };
 
 use crate::fixture::{State, WorkKernel};
-use anyhow::Result;
 use rxgraph::{
     Graph, NodeId, Transition, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
 };
@@ -45,7 +45,11 @@ pub(crate) struct HeapKernel<'a, B, const COUNT: bool> {
 }
 impl<B: Buffer, const COUNT: bool> Kernel for HeapKernel<'_, B, COUNT> {
     type State = HeapState<B>;
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        graph: &Graph,
+        start: NodeId,
+    ) -> Result<Self::State, rxgraph::GraphError> {
         let meta = self.inner.initial_state(graph, start)?;
         let mut values = (0..self.words).map(|i| i as u64 + 19).collect::<Vec<_>>();
         values[0] = meta.score;
@@ -54,7 +58,10 @@ impl<B: Buffer, const COUNT: bool> Kernel for HeapKernel<'_, B, COUNT> {
             buffer: B::new(values),
         })
     }
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
         if COUNT {
             self.inner.calls.fetch_add(1, Ordering::Relaxed);
         }

@@ -11,13 +11,14 @@ use super::{
     targets::TargetBackend,
 };
 use crate::{Graph, GraphPath, SearchOptions, SearchStats, StateRow};
-use anyhow::{Result, bail};
+use anyhow::{Result as AnyResult, bail};
+use std::result::Result;
 use std::{marker::PhantomData, sync::Arc};
 
 /// An owned plugin session. Dispatch occurs once per batch, never per edge.
 pub trait NativeBatchStream: Send {
     /// Returns up to `size` paths, or `None` after exhaustion. Zero is invalid.
-    fn next_batch(&mut self, size: usize) -> Result<Option<OwnedSearchResult>>;
+    fn next_batch(&mut self, size: usize) -> Result<Option<OwnedSearchResult>, crate::GraphError>;
     fn stats(&self) -> SearchStats;
     fn close(&mut self);
 }
@@ -37,12 +38,12 @@ impl Graph {
         kernel: K,
         options: SearchOptions,
         batch_size: usize,
-    ) -> Result<GraphSearchStream<'_, K>>
+    ) -> Result<GraphSearchStream<'_, K>, crate::GraphError>
     where
         K::State: Send + Sync,
     {
         if batch_size == 0 {
-            bail!("batch_size must be at least 1");
+            return Err(crate::GraphError::message("batch_size must be at least 1"));
         }
         let (run, optimizations) = options.start();
         Ok(GraphSearchStream {
@@ -69,7 +70,7 @@ impl<'g, K: Kernel + Sync> Iterator for GraphSearchStream<'g, K>
 where
     K::State: Send + Sync,
 {
-    type Item = Result<Vec<GraphPath<'g, K::State>>>;
+    type Item = Result<Vec<GraphPath<'g, K::State>>, crate::GraphError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let result = self.cursor.next_batch(
@@ -84,7 +85,7 @@ where
         if result.is_err() || matches!(result, Ok(None)) {
             self.kernel = None;
         }
-        result.transpose()
+        result.map_err(Into::into).transpose()
     }
 }
 
@@ -112,7 +113,7 @@ where
         kernel: K,
         options: SearchOptions,
         batch_size: usize,
-    ) -> Result<Self> {
+    ) -> AnyResult<Self> {
         if batch_size == 0 {
             bail!("batch_size must be at least 1");
         }
@@ -145,7 +146,8 @@ where
     K::Edge: Sync + 's,
     K::State: Send + Sync,
 {
-    type Item = Result<Vec<native::Path<'s, K::Node, K::Edge, K::State>>>;
+    type Item =
+        Result<Vec<native::Path<'s, K::Node, K::Edge, K::State>>, crate::SearchError<K::Error>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let result = self.cursor.next_batch(
@@ -161,7 +163,7 @@ where
         if result.is_err() || matches!(result, Ok(None)) {
             self.kernel = None;
         }
-        result.transpose()
+        result.map_err(crate::error::search_error).transpose()
     }
 }
 
@@ -178,7 +180,7 @@ enum CursorMode<S, C> {
 }
 
 impl<S: Clone, C> SearchCursor<S, C> {
-    pub(crate) fn new(run: RunConfig, options: Option<TargetOptions>) -> Result<Self> {
+    pub(crate) fn new(run: RunConfig, options: Option<TargetOptions>) -> AnyResult<Self> {
         let preparation = options
             .filter(|o| o.reverse && run.max_paths != Some(0))
             .map(|_| run.clone());
@@ -219,7 +221,11 @@ impl<S: Clone, C> SearchCursor<S, C> {
         self.preparation = None;
     }
 
-    pub(crate) fn next_batch<A>(&mut self, adapter: A, size: usize) -> Result<Option<Vec<A::Path>>>
+    pub(crate) fn next_batch<A>(
+        &mut self,
+        adapter: A,
+        size: usize,
+    ) -> AnyResult<Option<Vec<A::Path>>>
     where
         A: TargetBackend<State = S, Cache = C> + Sync,
         S: Send + Sync,
@@ -291,7 +297,7 @@ impl<'s, K: native::Kernel, G: native::GraphStore<Node = K::Node, Edge = K::Edge
         kernel: K,
         run: SearchOptions,
         batch_size: usize,
-    ) -> Result<Self> {
+    ) -> AnyResult<Self> {
         if batch_size == 0 {
             bail!("batch_size must be at least 1");
         }
@@ -337,7 +343,8 @@ where
     K::Node: 's,
     K::Edge: 's,
 {
-    type Item = Result<Vec<native::Path<'s, K::Node, K::Edge, K::State>>>;
+    type Item =
+        Result<Vec<native::Path<'s, K::Node, K::Edge, K::State>>, crate::SearchError<K::Error>>;
     fn next(&mut self) -> Option<Self::Item> {
         let adapter = NativeSearchAdapter {
             store: self.store,
@@ -351,7 +358,7 @@ where
                 Ok(reverse) => self.reverse = reverse,
                 Err(err) => {
                     self.close();
-                    return Some(Err(err));
+                    return Some(Err(crate::error::search_error(err)));
                 }
             }
         }
@@ -375,7 +382,7 @@ where
                 self.batch_size,
             ),
         };
-        result.transpose()
+        result.map_err(crate::error::search_error).transpose()
     }
 }
 impl<K: native::Kernel, G: native::GraphStore<Node = K::Node, Edge = K::Edge>> Drop
@@ -406,11 +413,11 @@ pub(crate) fn graph_stream<K, F>(
     kernel: K,
     encode: Arc<F>,
     run: SearchOptions,
-) -> Result<Box<dyn NativeBatchStream>>
+) -> Result<Box<dyn NativeBatchStream>, crate::GraphError>
 where
     K: Kernel + Send + Sync + 'static,
     K::State: Send + Sync + Clone,
-    F: Fn(&K::State) -> Result<StateRow> + Send + Sync + 'static,
+    F: Fn(&K::State) -> Result<StateRow, crate::GraphError> + Send + Sync + 'static,
 {
     struct Stream<K: Kernel, F> {
         graph: Arc<Graph>,
@@ -422,13 +429,16 @@ where
     where
         K: Kernel + Send + Sync + 'static,
         K::State: Send + Sync + Clone,
-        F: Fn(&K::State) -> Result<StateRow> + Send + Sync + 'static,
+        F: Fn(&K::State) -> Result<StateRow, crate::GraphError> + Send + Sync + 'static,
     {
-        fn next_batch(&mut self, size: usize) -> Result<Option<OwnedSearchResult>> {
+        fn next_batch(
+            &mut self,
+            size: usize,
+        ) -> Result<Option<OwnedSearchResult>, crate::GraphError> {
             let adapter = GraphSearchAdapter {
                 graph: self.graph.as_ref(),
                 kernel: &self.kernel,
-                project: |state: &K::State| (self.encode)(state),
+                project: |state: &K::State| (self.encode)(state).map_err(Into::into),
                 output: PhantomData,
             };
             Ok(self
@@ -460,7 +470,10 @@ pub(crate) fn managed<S: NativeBatchStream + 'static>(stream: S) -> Box<dyn Nati
         stats: SearchStats,
     }
     impl<S: NativeBatchStream> NativeBatchStream for Managed<S> {
-        fn next_batch(&mut self, size: usize) -> Result<Option<OwnedSearchResult>> {
+        fn next_batch(
+            &mut self,
+            size: usize,
+        ) -> Result<Option<OwnedSearchResult>, crate::GraphError> {
             let Some(inner) = &mut self.inner else {
                 return Ok(None);
             };
@@ -496,7 +509,7 @@ pub(crate) fn managed<S: NativeBatchStream + 'static>(stream: S) -> Box<dyn Nati
 /// that pull drops the initializer and all of its retained graph ownership.
 pub(crate) fn deferred<F>(initialize: F) -> Box<dyn NativeBatchStream>
 where
-    F: FnOnce() -> Result<Box<dyn NativeBatchStream>> + Send + 'static,
+    F: FnOnce() -> AnyResult<Box<dyn NativeBatchStream>> + Send + 'static,
 {
     struct Deferred<F> {
         initialize: Option<F>,
@@ -504,11 +517,14 @@ where
     }
     impl<F> NativeBatchStream for Deferred<F>
     where
-        F: FnOnce() -> Result<Box<dyn NativeBatchStream>> + Send,
+        F: FnOnce() -> AnyResult<Box<dyn NativeBatchStream>> + Send,
     {
-        fn next_batch(&mut self, size: usize) -> Result<Option<OwnedSearchResult>> {
+        fn next_batch(
+            &mut self,
+            size: usize,
+        ) -> Result<Option<OwnedSearchResult>, crate::GraphError> {
             if size == 0 {
-                bail!("batch_size must be at least 1");
+                return Err(crate::GraphError::message("batch_size must be at least 1"));
             }
             if let Some(initialize) = self.initialize.take() {
                 self.inner = Some(initialize()?);

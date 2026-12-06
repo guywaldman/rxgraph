@@ -1,8 +1,9 @@
 //! Native payloads attached to a graph's compact topology.
 
+use std::result::Result;
 use std::sync::{Arc, OnceLock};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result as AnyResult};
 
 use super::{FirstResult, GraphStore, Kernel, OutgoingEdge, SearchResult};
 use crate::{
@@ -52,7 +53,8 @@ impl Graph {
     /// Creates an empty graph for typed node and edge payloads.
     ///
     /// IDs may be integers or strings. The first node establishes the ID type.
-    pub fn new<N, E>() -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>> {
+    pub fn new<N, E>() -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>, crate::GraphError>
+    {
         Self::from_parts::<u64, N, E>([], [])
     }
 
@@ -64,7 +66,7 @@ impl Graph {
     pub fn from_parts<'id, I: Into<GraphId<'id>>, N, E>(
         nodes: impl IntoIterator<Item = (I, N)>,
         edges: impl IntoIterator<Item = (I, I, I, E)>,
-    ) -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>> {
+    ) -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>, crate::GraphError> {
         let nodes = nodes.into_iter();
         let edges = edges.into_iter();
         let mut payloads = InMemoryPayloads {
@@ -85,7 +87,10 @@ impl Graph {
     }
 
     /// Attaches a provider indexed by this graph's internal node and edge IDs.
-    pub fn with_store<P: GraphStore>(&self, payloads: P) -> Result<Graph<Native<'_, P>>> {
+    pub fn with_store<P: GraphStore>(
+        &self,
+        payloads: P,
+    ) -> Result<Graph<Native<'_, P>>, crate::GraphError> {
         payloads.validate(self)?;
         Ok(Graph::with_native(Owner::Borrowed(self), payloads))
     }
@@ -93,7 +98,11 @@ impl Graph {
 
 impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
     /// Add a node with a unique external ID.
-    pub fn add_node(&mut self, id: impl Into<OwnedGraphId>, payload: N) -> Result<()> {
+    pub fn add_node(
+        &mut self,
+        id: impl Into<OwnedGraphId>,
+        payload: N,
+    ) -> Result<(), crate::GraphError> {
         let (mut nodes, edges) = self.identities();
         nodes.push(id.into());
         let graph = rebuild(&nodes, &edges)?;
@@ -109,7 +118,7 @@ impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
         source: impl Into<OwnedGraphId>,
         destination: impl Into<OwnedGraphId>,
         payload: E,
-    ) -> Result<()> {
+    ) -> Result<(), crate::GraphError> {
         let (nodes, mut edges) = self.identities();
         edges.push((id.into(), source.into(), destination.into()));
         let graph = rebuild(&nodes, &edges)?;
@@ -119,7 +128,10 @@ impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
     }
 
     /// Remove an edge and return its payload.
-    pub fn remove_edge(&mut self, id: impl Into<OwnedGraphId>) -> Result<Option<E>> {
+    pub fn remove_edge(
+        &mut self,
+        id: impl Into<OwnedGraphId>,
+    ) -> Result<Option<E>, crate::GraphError> {
         let id = id.into();
         let (nodes, mut edges) = self.identities();
         let Some(index) = edges.iter().position(|edge| edge.0 == id) else {
@@ -133,7 +145,10 @@ impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
     }
 
     /// Remove a node and all its incident edges, returning the node payload.
-    pub fn remove_node(&mut self, id: impl Into<OwnedGraphId>) -> Result<Option<N>> {
+    pub fn remove_node(
+        &mut self,
+        id: impl Into<OwnedGraphId>,
+    ) -> Result<Option<N>, crate::GraphError> {
         let id = id.into();
         let (mut nodes, mut edges) = self.identities();
         let Some(node_index) = nodes.iter().position(|node| *node == id) else {
@@ -198,13 +213,13 @@ impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
 fn rebuild(
     nodes: &[OwnedGraphId],
     edges: &[(OwnedGraphId, OwnedGraphId, OwnedGraphId)],
-) -> Result<Graph> {
-    Graph::from_topology(
+) -> AnyResult<Graph> {
+    Ok(Graph::from_topology(
         nodes.iter().map(OwnedGraphId::as_ref),
         edges
             .iter()
             .map(|(id, src, dest)| (id.as_ref(), src.as_ref(), dest.as_ref())),
-    )
+    )?)
 }
 
 impl<P: GraphStore + Sync> Graph<Native<'_, P>>
@@ -213,11 +228,12 @@ where
     P::Edge: Sync,
 {
     /// Searches with a typed kernel. Returned paths borrow the payloads.
+    #[allow(clippy::type_complexity)]
     pub fn search<K>(
         &self,
         kernel: K,
         options: SearchOptions,
-    ) -> Result<SearchResult<'_, P::Node, P::Edge, K::State>>
+    ) -> Result<SearchResult<'_, P::Node, P::Edge, K::State>, crate::SearchError<K::Error>>
     where
         K: Kernel<Node = P::Node, Edge = P::Edge> + Sync,
         K::State: Send + Sync,
@@ -233,7 +249,8 @@ where
             },
             run,
             optimizations,
-        )?;
+        )
+        .map_err(crate::error::search_error)?;
         let mut stats = result.stats;
         self.data.payloads.update_stats(&mut stats);
         Ok(SearchResult {
@@ -243,11 +260,12 @@ where
     }
 
     /// Returns the shallowest matching path in stable start and edge order.
+    #[allow(clippy::type_complexity)]
     pub fn search_first<K>(
         &self,
         kernel: K,
         options: SearchOptions,
-    ) -> Result<FirstResult<'_, P::Node, P::Edge, K::State>>
+    ) -> Result<FirstResult<'_, P::Node, P::Edge, K::State>, crate::SearchError<K::Error>>
     where
         K: Kernel<Node = P::Node, Edge = P::Edge> + Sync,
         K::State: Send + Sync,
@@ -265,12 +283,12 @@ where
         kernel: K,
         options: SearchOptions,
         batch_size: usize,
-    ) -> Result<TypedSearchStream<'_, '_, P, K>>
+    ) -> Result<TypedSearchStream<'_, '_, P, K>, crate::GraphError>
     where
         K: Kernel<Node = P::Node, Edge = P::Edge> + Sync,
         K::State: Send + Sync,
     {
-        TypedSearchStream::new(self, kernel, self.options(options), batch_size)
+        TypedSearchStream::new(self, kernel, self.options(options), batch_size).map_err(Into::into)
     }
 }
 
@@ -286,19 +304,19 @@ impl<P: GraphStore> GraphStore for Graph<Native<'_, P>> {
         Some(&self.data.graph)
     }
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>> {
+    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>, crate::GraphError> {
         Ok(self.repo.internal_node(external))
     }
 
-    fn external_node(&self, internal: NodeId) -> Result<Option<GraphId<'_>>> {
+    fn external_node(&self, internal: NodeId) -> Result<Option<GraphId<'_>>, crate::GraphError> {
         Ok(self.repo.external_node(internal))
     }
 
-    fn external_edge(&self, internal: EdgeId) -> Result<Option<GraphId<'_>>> {
+    fn external_edge(&self, internal: EdgeId) -> Result<Option<GraphId<'_>>, crate::GraphError> {
         Ok(self.repo.external_edge(internal))
     }
 
-    fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge]> {
+    fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge], crate::GraphError> {
         let (edges, dests) = self
             .outgoing_columns(src)
             .context("source node is out of range")?;
@@ -320,12 +338,13 @@ impl<P: GraphStore> GraphStore for Graph<Native<'_, P>> {
         ((src as usize) < self.node_count()).then(|| self.repo.outgoing_slice(src))
     }
 
-    fn prefetch_outgoing(&self, sources: &[NodeId]) -> Result<()> {
+    fn prefetch_outgoing(&self, sources: &[NodeId]) -> Result<(), crate::GraphError> {
         if self.data.payloads.prefetches_outgoing() {
-            ensure!(
-                sources.iter().all(|&id| (id as usize) < self.node_count()),
-                "prefetch source node is out of range"
-            );
+            if !sources.iter().all(|&id| (id as usize) < self.node_count()) {
+                return Err(crate::GraphError::message(
+                    "prefetch source node is out of range",
+                ));
+            }
             self.data
                 .payloads
                 .prefetch_payloads(&self.data.graph, sources)?;
@@ -341,11 +360,11 @@ impl<P: GraphStore> GraphStore for Graph<Native<'_, P>> {
         self.data.payloads.update_stats(stats);
     }
 
-    fn node(&self, id: NodeId) -> Result<&Self::Node> {
+    fn node(&self, id: NodeId) -> Result<&Self::Node, crate::GraphError> {
         self.data.payloads.node(id)
     }
 
-    fn edge(&self, id: EdgeId) -> Result<&Self::Edge> {
+    fn edge(&self, id: EdgeId) -> Result<&Self::Edge, crate::GraphError> {
         self.data.payloads.edge(id)
     }
 }
@@ -360,11 +379,11 @@ impl<N, E> GraphStore for InMemoryPayloads<N, E> {
     type Node = N;
     type Edge = E;
 
-    fn node(&self, id: NodeId) -> Result<&N> {
+    fn node(&self, id: NodeId) -> Result<&N, crate::GraphError> {
         payload_row(&self.nodes, id, "node")
     }
 
-    fn edge(&self, id: EdgeId) -> Result<&E> {
+    fn edge(&self, id: EdgeId) -> Result<&E, crate::GraphError> {
         payload_row(&self.edges, id, "edge")
     }
 }
@@ -373,11 +392,11 @@ impl<N, E> GraphStore for Arc<InMemoryPayloads<N, E>> {
     type Node = N;
     type Edge = E;
 
-    fn node(&self, id: NodeId) -> Result<&N> {
+    fn node(&self, id: NodeId) -> Result<&N, crate::GraphError> {
         self.as_ref().node(id)
     }
 
-    fn edge(&self, id: EdgeId) -> Result<&E> {
+    fn edge(&self, id: EdgeId) -> Result<&E, crate::GraphError> {
         self.as_ref().edge(id)
     }
 }
@@ -386,32 +405,35 @@ impl<N, E> GraphStore for (&[N], &[E]) {
     type Node = N;
     type Edge = E;
 
-    fn validate(&self, graph: &Graph) -> Result<()> {
-        ensure!(
-            self.0.len() == graph.node_count(),
-            "native node payload length {} does not match graph node count {}",
-            self.0.len(),
-            graph.node_count()
-        );
-        ensure!(
-            self.1.len() == graph.edge_count(),
-            "native edge payload length {} does not match graph edge count {}",
-            self.1.len(),
-            graph.edge_count()
-        );
+    fn validate(&self, graph: &Graph) -> Result<(), crate::GraphError> {
+        if self.0.len() != graph.node_count() {
+            return Err(crate::GraphError::message(format!(
+                "native node payload length {} does not match graph node count {}",
+                self.0.len(),
+                graph.node_count()
+            )));
+        }
+        if self.1.len() != graph.edge_count() {
+            return Err(crate::GraphError::message(format!(
+                "native edge payload length {} does not match graph edge count {}",
+                self.1.len(),
+                graph.edge_count()
+            )));
+        }
         Ok(())
     }
 
-    fn node(&self, id: NodeId) -> Result<&N> {
+    fn node(&self, id: NodeId) -> Result<&N, crate::GraphError> {
         payload_row(self.0, id, "node")
     }
 
-    fn edge(&self, id: EdgeId) -> Result<&E> {
+    fn edge(&self, id: EdgeId) -> Result<&E, crate::GraphError> {
         payload_row(self.1, id, "edge")
     }
 }
 
-fn payload_row<'a, T>(rows: &'a [T], id: u32, table: &str) -> Result<&'a T> {
+fn payload_row<'a, T>(rows: &'a [T], id: u32, table: &str) -> Result<&'a T, crate::GraphError> {
     rows.get(id as usize)
         .with_context(|| format!("{table} row {id} is out of range"))
+        .map_err(Into::into)
 }

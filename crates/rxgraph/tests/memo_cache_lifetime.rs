@@ -1,10 +1,11 @@
 //! Cached state must be released when a composable stream finishes or closes.
+use std::result::Result;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
     Evaluation, Graph, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
@@ -45,12 +46,15 @@ struct TestKernel {
 }
 impl Kernel for TestKernel {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(State::new(0, &self.live))
     }
-    fn transition(&self, cx: &EdgeCtx<'_, State>) -> Result<Transition<State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, State>,
+    ) -> Result<Transition<State>, rxgraph::GraphError> {
         if self.fail && cx.edge() == 1 {
-            bail!("intentional failure");
+            return Err(rxgraph::GraphError::message("intentional failure"));
         }
         Ok(Transition::Complete(State::new(
             cx.state().value + 1,
@@ -72,19 +76,19 @@ enum End {
     Error,
 }
 
-fn graph() -> Result<Graph> {
-    Graph::from_arrow(
+fn graph() -> AnyResult<Graph> {
+    Ok(Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2]))?,
         record_batch!(
             ("id", UInt64, [0, 1]),
             ("src", UInt64, [0, 0]),
             ("dest", UInt64, [1, 2])
         )?,
-    )
+    )?)
 }
 
 #[test]
-fn cached_states_drop_before_stream_object_after_close_exhaustion_or_error() -> Result<()> {
+fn cached_states_drop_before_stream_object_after_close_exhaustion_or_error() -> AnyResult<()> {
     let graph = graph()?;
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
         for end in [End::Close, End::Exhaust, End::Error] {
@@ -144,7 +148,7 @@ fn cached_states_drop_before_stream_object_after_close_exhaustion_or_error() -> 
 }
 
 #[test]
-fn regular_stream_releases_composed_cache_on_close_exhaustion_and_error() -> Result<()> {
+fn regular_stream_releases_composed_cache_on_close_exhaustion_and_error() -> AnyResult<()> {
     let graph = graph()?;
     for end in [End::Close, End::Exhaust, End::Error] {
         let live = Arc::new(AtomicUsize::new(0));
@@ -190,7 +194,7 @@ fn regular_stream_releases_composed_cache_on_close_exhaustion_and_error() -> Res
 }
 
 #[test]
-fn returned_states_outlive_the_closed_stream() -> Result<()> {
+fn returned_states_outlive_the_closed_stream() -> AnyResult<()> {
     let graph = graph()?;
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
         let live = Arc::new(AtomicUsize::new(0));

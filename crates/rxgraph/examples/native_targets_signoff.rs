@@ -1,9 +1,10 @@
 //! Target-aware search using the existing native Budget benchmark kernel.
+use std::result::Result;
 #[allow(dead_code)]
 #[path = "../benches/native_fixture.rs"]
 mod native_fixture;
 
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use native_fixture::{Budget, State};
 use rxgraph::{
@@ -29,7 +30,7 @@ struct Fixture {
     depth: usize,
 }
 impl Fixture {
-    fn new(case: &str) -> Result<Self> {
+    fn new(case: &str) -> AnyResult<Self> {
         let (starts, depth, fanout, budget, large) = match case {
             "reject" => (64u64, 2u64, 128u64, 0u64, false),
             "large_state" => (32u64, 32u64, 1u64, 32u64, true),
@@ -87,10 +88,13 @@ struct WithTargets<'a, const COUNT: bool> {
 }
 impl<const COUNT: bool> Kernel for WithTargets<'_, COUNT> {
     type State = State;
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<State> {
+    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<State, rxgraph::GraphError> {
         self.inner.initial_state(graph, start)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, State>) -> Result<Transition<State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, State>,
+    ) -> Result<Transition<State>, rxgraph::GraphError> {
         if COUNT {
             self.calls.fetch_add(1, Ordering::Relaxed);
         }
@@ -99,7 +103,7 @@ impl<const COUNT: bool> Kernel for WithTargets<'_, COUNT> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok(if matches!(cx, TargetCtx::Start { .. }) {
             Some(Cow::Owned(vec![self.target as NodeId]))
         } else {
@@ -109,7 +113,7 @@ impl<const COUNT: bool> Kernel for WithTargets<'_, COUNT> {
 }
 
 type Row = (Vec<u64>, Vec<u64>, String);
-fn row(path: GraphPath<'_, State>) -> Result<Row> {
+fn row(path: GraphPath<'_, State>) -> AnyResult<Row> {
     fn ids(items: Vec<GraphId<'_>>) -> Vec<u64> {
         items
             .into_iter()
@@ -129,7 +133,7 @@ fn run<const COUNT: bool, const AUDIT: bool>(
     fixture: &Fixture,
     strategy: TraversalStrategy,
     arm: usize,
-) -> Result<(Vec<Row>, usize, usize, usize)> {
+) -> AnyResult<(Vec<Row>, usize, usize, usize)> {
     let calls = AtomicUsize::new(0);
     let run = SearchOptions {
         start_nodes: (0..fixture.starts)
@@ -185,7 +189,7 @@ fn run<const COUNT: bool, const AUDIT: bool>(
     Ok((rows, count, evaluated, calls.load(Ordering::Relaxed)))
 }
 
-fn main() -> Result<()> {
+fn main() -> AnyResult<()> {
     anyhow::ensure!(!cfg!(debug_assertions), "use --release");
     let case = std::env::var("RX_NATIVE_SIGNOFF_CASE").unwrap_or_else(|_| "reject".into());
     let strategy = if std::env::var("RX_NATIVE_SIGNOFF_STRATEGY").as_deref() == Ok("bfs") {

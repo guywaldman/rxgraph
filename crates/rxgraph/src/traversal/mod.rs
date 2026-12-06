@@ -1,5 +1,7 @@
 //! Kernel adapters, search options, and traversal results.
 
+use std::result::Result;
+
 mod algo;
 mod config;
 mod engine;
@@ -101,10 +103,10 @@ impl<'a, S> SearchResult<'a, S> {
     }
 
     /// Converts path state at the result boundary without affecting traversal.
-    pub(crate) fn try_map_state<T>(
+    pub(crate) fn try_map_state<T, E>(
         self,
-        mut map: impl FnMut(&S) -> anyhow::Result<T>,
-    ) -> anyhow::Result<SearchResult<'a, T>> {
+        mut map: impl FnMut(&S) -> Result<T, E>,
+    ) -> Result<SearchResult<'a, T>, E> {
         let paths = self
             .paths
             .into_iter()
@@ -121,7 +123,7 @@ impl<'a, S> SearchResult<'a, S> {
                     intermediate_states,
                 })
             })
-            .collect::<anyhow::Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>, E>>()?;
         Ok(SearchResult {
             paths,
             stats: self.stats,

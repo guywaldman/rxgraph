@@ -53,9 +53,10 @@ Pass node IDs and `(edge_id, source, destination)` tuples to build the graph
 directly from Rust data.
 
 ```rust
+use std::result::Result;
 use rxgraph::{Graph, GraphId};
 
-fn main() -> anyhow::Result<()> {
+fn main() -> Result<(), rxgraph::GraphError> {
     let graph = Graph::from_topology(
         ["home", "station", "airport"],
         [("train-1", "home", "station"), ("train-2", "station", "airport")],

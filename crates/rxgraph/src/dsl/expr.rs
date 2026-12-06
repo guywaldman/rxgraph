@@ -1,6 +1,7 @@
+use std::result::Result;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 
 use crate::dsl::{
     Value,
@@ -86,7 +87,7 @@ impl DslExpr {
     }
 
     /// Parses the supported Polars JSON expression subset.
-    pub fn from_polars_json(json: &str) -> Result<Self> {
+    pub fn from_polars_json(json: &str) -> Result<Self, crate::GraphError> {
         Ok(Self(parse_polars_json(json)?))
     }
 
@@ -236,7 +237,10 @@ pub(crate) enum Expr<C> {
 }
 
 impl<C> Expr<C> {
-    pub(crate) fn try_map_column<D>(self, f: &mut impl FnMut(C) -> Result<D>) -> Result<Expr<D>> {
+    pub(crate) fn try_map_column<D>(
+        self,
+        f: &mut impl FnMut(C) -> AnyResult<D>,
+    ) -> AnyResult<Expr<D>> {
         Ok(match self {
             Self::Column(column) => Expr::Column(f(column)?),
             Self::Element => Expr::Element,
@@ -259,7 +263,10 @@ impl<C> Expr<C> {
     }
 }
 
-fn map_args<C, D>(args: Vec<Expr<C>>, f: &mut impl FnMut(C) -> Result<D>) -> Result<Vec<Expr<D>>> {
+fn map_args<C, D>(
+    args: Vec<Expr<C>>,
+    f: &mut impl FnMut(C) -> AnyResult<D>,
+) -> AnyResult<Vec<Expr<D>>> {
     args.into_iter()
         .map(|expr| expr.try_map_column(f))
         .collect()

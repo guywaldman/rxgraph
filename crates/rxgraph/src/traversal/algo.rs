@@ -1,6 +1,7 @@
 use std::marker::PhantomData;
+use std::result::Result;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result as AnyResult};
 
 use crate::{
     DslKernel, StateRow,
@@ -24,7 +25,11 @@ pub trait SearchKernel: sealed::Sealed {
     type State;
 
     #[doc(hidden)]
-    fn run(self, graph: &Graph, options: SearchOptions) -> Result<SearchResult<'_, Self::State>>;
+    fn run(
+        self,
+        graph: &Graph,
+        options: SearchOptions,
+    ) -> Result<SearchResult<'_, Self::State>, crate::GraphError>;
 }
 
 impl Graph {
@@ -36,7 +41,7 @@ impl Graph {
         &self,
         kernel: K,
         options: SearchOptions,
-    ) -> Result<SearchResult<'_, K::State>> {
+    ) -> Result<SearchResult<'_, K::State>, crate::GraphError> {
         kernel.run(self, options)
     }
 
@@ -45,7 +50,7 @@ impl Graph {
         &self,
         kernel: K,
         options: SearchOptions,
-    ) -> Result<FirstResult<'_, K::State>> {
+    ) -> Result<FirstResult<'_, K::State>, crate::GraphError> {
         Ok(self.search(kernel, options.first())?.into_first())
     }
 }
@@ -55,12 +60,17 @@ impl sealed::Sealed for DslKernel {}
 impl SearchKernel for DslKernel {
     type State = StateRow;
 
-    fn run(self, graph: &Graph, options: SearchOptions) -> Result<SearchResult<'_>> {
+    fn run(
+        self,
+        graph: &Graph,
+        options: SearchOptions,
+    ) -> Result<SearchResult<'_>, crate::GraphError> {
         let (run, optimizations) = options.start();
-        ensure!(
-            optimizations.is_none(),
-            "target optimizations require a native kernel"
-        );
+        if optimizations.is_some() {
+            return Err(crate::GraphError::message(
+                "target optimizations require a native kernel",
+            ));
+        }
         run.deadline.check()?;
         let kernel = self.bind(graph)?;
         let adapter = GraphSearchAdapter {
@@ -85,7 +95,11 @@ where
 {
     type State = K::State;
 
-    fn run(self, graph: &Graph, options: SearchOptions) -> Result<SearchResult<'_, K::State>> {
+    fn run(
+        self,
+        graph: &Graph,
+        options: SearchOptions,
+    ) -> Result<SearchResult<'_, K::State>, crate::GraphError> {
         let (run, optimizations) = options.start();
         let adapter = GraphSearchAdapter {
             graph,
@@ -111,31 +125,39 @@ pub(crate) struct GraphSearchAdapter<'g, 'k, K, P, O> {
 impl<'g, 'k, K, P, O> SearchAdapter for GraphSearchAdapter<'g, 'k, K, P, O>
 where
     K: Kernel,
-    P: Fn(&K::State) -> Result<O>,
+    P: Fn(&K::State) -> AnyResult<O>,
 {
     type State = K::State;
     type Path = GraphPath<'g, O>;
     type Cache = PayloadCache;
 
-    fn resolve_node(&self, external: crate::GraphId<'_>) -> Result<Option<NodeId>> {
+    fn resolve_node(&self, external: crate::GraphId<'_>) -> AnyResult<Option<NodeId>> {
         Ok(self.graph.repo.internal_node(external))
     }
 
-    fn initial_state(&self, node: NodeId) -> Result<Self::State> {
-        self.kernel.initial_state(self.graph, node)
+    fn initial_state(&self, node: NodeId) -> AnyResult<Self::State> {
+        self.kernel
+            .initial_state(self.graph, node)
+            .map_err(Into::into)
     }
 
     fn dense_node_count(&self) -> Option<usize> {
         Some(self.graph.node_count())
     }
 
-    fn out_degree(&self, node: NodeId) -> Result<usize> {
+    fn out_degree(&self, node: NodeId) -> AnyResult<usize> {
         Ok(self.graph.repo.outgoing_slice(node).0.len())
     }
 
-    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, mut visit: F) -> Result<()>
+    fn for_each_range<F>(
+        &self,
+        node: NodeId,
+        start: usize,
+        end: usize,
+        mut visit: F,
+    ) -> AnyResult<()>
     where
-        F: FnMut(EdgeId, NodeId) -> Result<bool>,
+        F: FnMut(EdgeId, NodeId) -> AnyResult<bool>,
     {
         let (edges, dests) = self.graph.repo.outgoing_slice(node);
         for (&edge, &dest) in edges[start..end].iter().zip(&dests[start..end]) {
@@ -157,7 +179,7 @@ where
         dest: NodeId,
         state: &Self::State,
         cache: &Self::Cache,
-    ) -> Result<Option<(Self::State, bool)>> {
+    ) -> AnyResult<Option<(Self::State, bool)>> {
         let cx = EdgeCtx::new(self.graph, src, dest, edge, state, cache);
         Ok(match self.kernel.transition(&cx)? {
             Transition::Reject => None,
@@ -171,7 +193,7 @@ where
         arena: &[PathEntry<Self::State>],
         path: usize,
         intermediate_states: bool,
-    ) -> Result<Self::Path> {
+    ) -> AnyResult<Self::Path> {
         materialize_path(self.graph, arena, path, intermediate_states, &self.project)
     }
 }
@@ -181,8 +203,8 @@ pub(crate) fn materialize_path<'g, S, O>(
     arena: &[PathEntry<S>],
     path: usize,
     intermediate_states: bool,
-    project: impl Fn(&S) -> Result<O>,
-) -> Result<GraphPath<'g, O>> {
+    project: impl Fn(&S) -> AnyResult<O>,
+) -> AnyResult<GraphPath<'g, O>> {
     let state = project(arena[path].state())?;
     let mut states = intermediate_states.then(|| Vec::with_capacity(arena[path].depth + 1));
     let (nodes, edges) = graph_path_ids(graph, arena, path, |entry| {
@@ -206,8 +228,8 @@ pub(super) fn graph_path_ids<'g, S>(
     graph: &'g Graph,
     arena: &[PathEntry<S>],
     path: usize,
-    mut capture: impl FnMut(&PathEntry<S>) -> Result<()>,
-) -> Result<(Vec<crate::GraphId<'g>>, Vec<crate::GraphId<'g>>)> {
+    mut capture: impl FnMut(&PathEntry<S>) -> AnyResult<()>,
+) -> AnyResult<(Vec<crate::GraphId<'g>>, Vec<crate::GraphId<'g>>)> {
     engine::collect_path(arena, path, |entry| {
         let node = graph
             .repo

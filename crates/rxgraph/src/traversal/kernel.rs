@@ -16,11 +16,12 @@
 
 use std::{borrow::Cow, cell::RefCell, collections::HashMap};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result as AnyResult};
 use arrow::{
     array::{Array, BooleanArray, Float64Array, Int64Array, UInt64Array},
     record_batch::RecordBatch,
 };
+use std::result::Result;
 
 use crate::{
     dsl::{Value, arrow_value::ColumnReader},
@@ -80,7 +81,7 @@ struct BoundField<T: FieldValue> {
 }
 
 impl<T: FieldValue> BoundField<T> {
-    fn bind(batch: &RecordBatch, name: &str) -> Result<Self> {
+    fn bind(batch: &RecordBatch, name: &str) -> AnyResult<Self> {
         let column = batch
             .column_by_name(name)
             .with_context(|| format!("column {name:?} is missing"))?;
@@ -124,12 +125,12 @@ pub struct EdgeField<T: FieldValue>(BoundField<T>);
 
 impl Graph {
     /// Binds an exact primitive node payload column for native kernel use.
-    pub fn node_field<T: FieldValue>(&self, name: &str) -> Result<NodeField<T>> {
+    pub fn node_field<T: FieldValue>(&self, name: &str) -> Result<NodeField<T>, crate::GraphError> {
         Ok(NodeField(BoundField::bind(self.repo.node_batch(), name)?))
     }
 
     /// Binds an exact primitive edge payload column for native kernel use.
-    pub fn edge_field<T: FieldValue>(&self, name: &str) -> Result<EdgeField<T>> {
+    pub fn edge_field<T: FieldValue>(&self, name: &str) -> Result<EdgeField<T>, crate::GraphError> {
         Ok(EdgeField(BoundField::bind(self.repo.edge_batch(), name)?))
     }
 }
@@ -160,11 +161,11 @@ impl PayloadCache {
         }
     }
 
-    fn node_value(&self, batch: &RecordBatch, col: &str, row: usize) -> Result<Value> {
+    fn node_value(&self, batch: &RecordBatch, col: &str, row: usize) -> AnyResult<Value> {
         Self::value(&self.node, batch, col, row)
     }
 
-    fn edge_value(&self, batch: &RecordBatch, col: &str, row: usize) -> Result<Value> {
+    fn edge_value(&self, batch: &RecordBatch, col: &str, row: usize) -> AnyResult<Value> {
         Self::value(&self.edge, batch, col, row)
     }
 
@@ -174,7 +175,7 @@ impl PayloadCache {
         batch: &RecordBatch,
         col: &str,
         row: usize,
-    ) -> Result<Value> {
+    ) -> AnyResult<Value> {
         if let Some(reader) = map.borrow().get(col) {
             return reader.value(row);
         }
@@ -195,10 +196,14 @@ pub trait Kernel {
     type State: Clone;
 
     /// Initial state for a path that begins at `start`.
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<Self::State>;
+    fn initial_state(&self, graph: &Graph, start: NodeId)
+    -> Result<Self::State, crate::GraphError>;
 
     /// Evaluates edge acceptance, child state, and completion in one call.
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>>;
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, crate::GraphError>;
 
     /// Conservatively narrows possible ending nodes for a path prefix.
     /// `None` supplies no additional bound; an empty slice rules out the prefix.
@@ -211,7 +216,7 @@ pub trait Kernel {
     fn possible_targets<'a>(
         &'a self,
         _cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, crate::GraphError> {
         Ok(None)
     }
 
@@ -270,7 +275,7 @@ impl<'a, S> EdgeCtx<'a, S> {
         index: &crate::graph::ReachIndex,
         group: u32,
         node: NodeId,
-    ) -> Result<bool> {
+    ) -> Result<bool, crate::GraphError> {
         index.reaches(self.graph, group, node)
     }
 
@@ -334,29 +339,32 @@ impl<'a, S> EdgeCtx<'a, S> {
     }
 
     /// Reads node payload column `col` for the source node.
-    pub fn src_value(&self, col: &str) -> Result<Value> {
+    pub fn src_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
             .node_value(self.graph.repo.node_batch(), col, self.src as usize)
+            .map_err(Into::into)
     }
 
     /// Reads node payload column `col` for the destination node.
-    pub fn dest_value(&self, col: &str) -> Result<Value> {
+    pub fn dest_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
             .node_value(self.graph.repo.node_batch(), col, self.dest as usize)
+            .map_err(Into::into)
     }
 
     /// Reads edge payload column `col` for the current edge.
-    pub fn edge_value(&self, col: &str) -> Result<Value> {
+    pub fn edge_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
             .edge_value(self.graph.repo.edge_batch(), col, self.edge as usize)
+            .map_err(Into::into)
     }
 
     /// Edge payload `col` as `u64`.
     ///
     /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
     /// negative or non-integral values.
-    pub fn edge_u64(&self, col: &str) -> Result<Option<u64>> {
-        as_u64(self.edge_value(col)?)
+    pub fn edge_u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
+        as_u64(self.edge_value(col)?).map_err(Into::into)
     }
 }
 
@@ -366,7 +374,7 @@ impl<'a, S> EdgeCtx<'a, S> {
 /// within `u64` range. `Null` yields `Ok(None)`. The `fract() == 0.0` integral
 /// check is an intentional exact float comparison (guarded by `is_finite`).
 #[allow(clippy::float_cmp)]
-fn as_u64(value: Value) -> Result<Option<u64>> {
+fn as_u64(value: Value) -> AnyResult<Option<u64>> {
     match value {
         Value::Null => Ok(None),
         Value::U64(v) => Ok(Some(v)),

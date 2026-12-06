@@ -42,7 +42,6 @@ smallvec.workspace = true
 python = ["dep:pyo3", "dep:pyo3-arrow"]
 
 [dev-dependencies]
-bumpalo = "3"
 criterion.workspace = true
 pretty_assertions.workspace = true
 stats_alloc.workspace = true

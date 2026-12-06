@@ -1,4 +1,5 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result as AnyResult};
+use std::result::Result;
 
 use crate::{
     dsl::{
@@ -22,7 +23,7 @@ pub(crate) struct BoundKernel {
 }
 
 impl BoundKernel {
-    pub(crate) fn bind(graph: &Graph, kernel: DslKernel) -> Result<Self> {
+    pub(crate) fn bind(graph: &Graph, kernel: DslKernel) -> AnyResult<Self> {
         let names = state_names(&kernel.initial_state, &kernel.next_state);
         let mut bind = |column| BoundColumn::bind(graph, column, &names);
 
@@ -37,7 +38,7 @@ impl BoundKernel {
                         expr.try_map_column(&mut bind)?,
                     ))
                 })
-                .collect::<Result<_>>()?,
+                .collect::<AnyResult<_>>()?,
             stop: kernel.stop.try_map_column(&mut bind)?,
             names: names.clone(),
             initial_state: normalize_state(kernel.initial_state, &names),
@@ -48,7 +49,7 @@ impl BoundKernel {
         &self.initial_state
     }
 
-    pub(crate) fn visit(&self, ctx: &EvalCtx<'_>) -> Result<bool> {
+    pub(crate) fn visit(&self, ctx: &EvalCtx<'_>) -> AnyResult<bool> {
         self.visit.eval(ctx)?.truthy()
     }
 
@@ -56,7 +57,7 @@ impl BoundKernel {
         &self,
         current: &[StateValue],
         ctx: &EvalCtx<'_>,
-    ) -> Result<StateValues> {
+    ) -> AnyResult<StateValues> {
         let mut next = current.iter().cloned().collect::<StateValues>();
         for (index, expr) in &self.next_state {
             next[*index] = StateValue::new(expr.eval(ctx)?);
@@ -64,7 +65,7 @@ impl BoundKernel {
         Ok(next)
     }
 
-    pub(crate) fn stop(&self, ctx: &EvalCtx<'_>) -> Result<bool> {
+    pub(crate) fn stop(&self, ctx: &EvalCtx<'_>) -> AnyResult<bool> {
         self.stop.eval(ctx)?.truthy()
     }
 
@@ -82,12 +83,19 @@ impl BoundKernel {
 impl Kernel for BoundKernel {
     type State = StateValues;
 
-    fn initial_state(&self, _graph: &Graph, _start: NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        _graph: &Graph,
+        _start: NodeId,
+    ) -> Result<Self::State, crate::GraphError> {
         // The DSL's initial state is independent of the start node.
         Ok(self.initial_state().clone())
     }
 
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, crate::GraphError> {
         let ctx = EvalCtx::new(cx.graph(), cx.src(), cx.dest(), cx.edge(), cx.state());
         if !BoundKernel::visit(self, &ctx)? {
             return Ok(Transition::Reject);
@@ -115,7 +123,7 @@ pub(crate) enum BoundColumn {
 }
 
 impl BoundColumn {
-    fn bind(graph: &Graph, column: ColumnRef, names: &[String]) -> Result<Self> {
+    fn bind(graph: &Graph, column: ColumnRef, names: &[String]) -> AnyResult<Self> {
         Ok(match column {
             ColumnRef::SrcId => Self::SrcId,
             ColumnRef::DestId => Self::DestId,
@@ -140,7 +148,7 @@ impl BoundColumn {
         })
     }
 
-    pub(crate) fn value(&self, ctx: &EvalCtx<'_>) -> Result<Value> {
+    pub(crate) fn value(&self, ctx: &EvalCtx<'_>) -> AnyResult<Value> {
         match self {
             Self::SrcId => graph_id_value(
                 ctx.graph
@@ -174,7 +182,7 @@ impl BoundColumn {
         op: ScalarOp,
         literal: &Value,
         reverse: bool,
-    ) -> Result<Option<Value>> {
+    ) -> AnyResult<Option<Value>> {
         match self {
             Self::Src(reader) => reader.eval_scalar_literal(ctx.src as usize, op, literal, reverse),
             Self::Dest(reader) => {
@@ -190,7 +198,7 @@ impl BoundColumn {
     }
 }
 
-fn graph_id_value(id: GraphId<'_>) -> Result<Value> {
+fn graph_id_value(id: GraphId<'_>) -> AnyResult<Value> {
     Ok(match id {
         GraphId::U64(value) => Value::U64(value),
         GraphId::Str(value) => Value::Str(std::sync::Arc::from(value)),

@@ -1,12 +1,13 @@
 //! Standalone semantic check for a deferred candidate walker. This is not the
 //! benchmark's terminal-only lazy implementation or a production traversal.
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
     Graph, GraphId, NodeId, SearchOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
 };
 use std::collections::VecDeque;
+use std::result::Result;
 
 // Ordered outgoing edges: includes target 1 as an intermediate node, target 3,
 // a cycle between 1 and 2, and a dead branch to 4.
@@ -40,10 +41,10 @@ fn apply(edge: usize, state: u64) -> Transition<u64> {
 struct Exact;
 impl Kernel for Exact {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
-    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>> {
+    fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         Ok(apply(cx.edge() as usize, *cx.state()))
     }
 }
@@ -175,7 +176,7 @@ fn lazy(strategy: TraversalStrategy, max_visits: usize, limit: Option<usize>) ->
     out
 }
 #[test]
-fn candidate_target_can_continue_and_cycles_preserve_order_and_limits() -> Result<()> {
+fn candidate_target_can_continue_and_cycles_preserve_order_and_limits() -> AnyResult<()> {
     let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4]))?,
         record_batch!(

@@ -10,12 +10,12 @@
 //! `hop_costs`). The kernel emits a path once it reaches a target node, or once
 //! the hop budget is used.
 
-use anyhow::{Context, Result};
 use pyo3::{exceptions::PyRuntimeError, prelude::*};
 use rxgraph::{
     ArrowRow, ArrowStruct, Transition, native,
     plugin::{PayloadField, TypedKernel},
 };
+use std::result::Result;
 
 #[path = "../../../crates/rxgraph/examples/infinite_graph/grid.rs"]
 mod grid;
@@ -65,9 +65,9 @@ pub struct NodeProfile {
 }
 
 impl TryFrom<ArrowStruct<'_>> for NodeProfile {
-    type Error = anyhow::Error;
+    type Error = rxgraph::GraphError;
 
-    fn try_from(row: ArrowStruct<'_>) -> Result<Self> {
+    fn try_from(row: ArrowStruct<'_>) -> Result<Self, Self::Error> {
         Ok(Self {
             target: row.bool("target")?.unwrap_or(false),
         })
@@ -75,9 +75,9 @@ impl TryFrom<ArrowStruct<'_>> for NodeProfile {
 }
 
 impl TryFrom<ArrowRow<'_>> for HopNode {
-    type Error = anyhow::Error;
+    type Error = rxgraph::GraphError;
 
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, Self::Error> {
         let profile = row.struct_as::<NodeProfile>("profile")?.unwrap_or_default();
         Ok(Self {
             target: profile.target,
@@ -98,12 +98,12 @@ impl HopEdge {
 }
 
 impl TryFrom<ArrowRow<'_>> for HopEdge {
-    type Error = anyhow::Error;
+    type Error = rxgraph::GraphError;
 
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, Self::Error> {
         let policy = row
             .struct_("policy")?
-            .context("edge policy struct is required")?;
+            .ok_or_else(|| rxgraph::GraphError::message("edge policy struct is required"))?;
         Ok(Self {
             enabled: policy.bool("enabled")?.unwrap_or(false),
             hop_costs: read_u64_list(policy.list_items("hop_costs")?)?,
@@ -116,20 +116,22 @@ impl HopBudget {
     ///
     /// Expected shape:
     /// `{ "max_hops": <u64>, "profile_col": "<column>", "policy_col": "<column>" }`.
-    pub fn from_params(params: &serde_json::Value) -> Result<Self> {
+    pub fn from_params(params: &serde_json::Value) -> Result<Self, rxgraph::GraphError> {
         let max_hops = params
             .get("max_hops")
             .and_then(serde_json::Value::as_u64)
-            .context("param `max_hops` (u64) is required")?;
+            .ok_or_else(|| rxgraph::GraphError::message("param `max_hops` (u64) is required"))?;
         let profile_col = params
             .get("profile_col")
             .and_then(serde_json::Value::as_str)
-            .context("param `profile_col` (string) is required")?
+            .ok_or_else(|| {
+                rxgraph::GraphError::message("param `profile_col` (string) is required")
+            })?
             .to_string();
         let policy_col = params
             .get("policy_col")
             .and_then(serde_json::Value::as_str)
-            .context("param `policy_col` (string) is required")?
+            .ok_or_else(|| rxgraph::GraphError::message("param `policy_col` (string) is required"))?
             .to_string();
         Ok(Self {
             max_hops,
@@ -153,17 +155,18 @@ impl native::Kernel for HopBudget {
     type Node = HopNode;
     type Edge = HopEdge;
     type State = HopState;
+    type Error = rxgraph::GraphError;
     fn initial_state(
         &self,
         _cx: &native::StartCtx<'_, Self::Node, Self::Edge>,
-    ) -> Result<Self::State> {
+    ) -> Result<Self::State, Self::Error> {
         Ok(HopState::default())
     }
 
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Transition<Self::State>> {
+    ) -> Result<Transition<Self::State>, Self::Error> {
         // `cx.state()` is the parent path's state. Edge policy is a native
         // struct decoded from Arrow before traversal calls into this kernel.
         let edge = cx.edge()?;
@@ -185,15 +188,15 @@ impl native::Kernel for HopBudget {
     }
 }
 
-fn read_u64_list(items: Option<rxgraph::ArrowList>) -> Result<Vec<u64>> {
+fn read_u64_list(items: Option<rxgraph::ArrowList>) -> Result<Vec<u64>, rxgraph::GraphError> {
     let Some(items) = items else {
         return Ok(Vec::new());
     };
     (0..items.len())
         .map(|index| {
-            items
-                .u64(index)?
-                .with_context(|| format!("hop_costs[{index}] cannot be null"))
+            items.u64(index)?.ok_or_else(|| {
+                rxgraph::GraphError::message(format!("hop_costs[{index}] cannot be null"))
+            })
         })
         .collect()
 }
@@ -215,12 +218,16 @@ fn find_implicit_path(
     max_depth: usize,
 ) -> PyResult<Option<Vec<grid::Point>>> {
     grid::find_path(start, goal, max_depth, |point| {
-        Ok(neighbors.call1((point,))?.extract()?)
+        neighbors
+            .call1((point,))
+            .and_then(|result| result.extract())
+            .map_err(rxgraph::GraphError::new)
     })
     .map_err(|error| {
         error
-            .downcast::<PyErr>()
-            .unwrap_or_else(|error| PyRuntimeError::new_err(error.to_string()))
+            .downcast_ref::<PyErr>()
+            .map(|error| error.clone_ref(neighbors.py()))
+            .unwrap_or_else(|| PyRuntimeError::new_err(error.to_string()))
     })
 }
 

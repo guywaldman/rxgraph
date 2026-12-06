@@ -4,13 +4,14 @@
 //! the Python benchmark runner owns profile selection, cached data preparation,
 //! result reporting, and raw-sample persistence for every benchmark family.
 
+use std::result::Result;
 use std::{
     env, fs,
     path::{Path, PathBuf},
     time::Instant,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result as AnyResult, bail};
 use rxgraph::{
     DslExpr as e, DslKernel, Graph, GraphId, NodeId, SearchOptions, Transition, TraversalStrategy,
     Value, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::EdgeField,
@@ -34,11 +35,18 @@ struct BoundKernel {
 impl Kernel for BoundKernel {
     type State = SearchState;
 
-    fn initial_state(&self, _graph: &Graph, _start: NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        _graph: &Graph,
+        _start: NodeId,
+    ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(SearchState { spent: 0 })
     }
 
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
         if !cx.edge_field(&self.allowed).unwrap_or(false) {
             return Ok(Transition::Reject);
         }
@@ -48,6 +56,7 @@ impl Kernel for BoundKernel {
             self.target,
             self.budget,
         )
+        .map_err(Into::into)
     }
 }
 
@@ -56,7 +65,7 @@ fn transition(
     cost: u64,
     target: u64,
     budget: u64,
-) -> Result<Transition<SearchState>> {
+) -> AnyResult<Transition<SearchState>> {
     let state = SearchState {
         spent: cx.state().spent + cost,
     };
@@ -77,7 +86,7 @@ struct Workload {
 }
 
 impl Workload {
-    fn load(manifest: &Path) -> Result<Self> {
+    fn load(manifest: &Path) -> AnyResult<Self> {
         let metadata: JsonValue = serde_json::from_slice(
             &fs::read(manifest).with_context(|| format!("read {}", manifest.display()))?,
         )?;
@@ -132,7 +141,7 @@ impl Workload {
     }
 }
 
-fn spec_usize(spec: &JsonValue, field: &str) -> Result<usize> {
+fn spec_usize(spec: &JsonValue, field: &str) -> AnyResult<usize> {
     spec.get(field)
         .and_then(JsonValue::as_u64)
         .map(|value| value as usize)
@@ -150,7 +159,7 @@ struct Outcome {
     stopped_paths: usize,
 }
 
-fn ids(nodes: &[GraphId<'_>]) -> Result<Vec<u64>> {
+fn ids(nodes: &[GraphId<'_>]) -> AnyResult<Vec<u64>> {
     nodes
         .iter()
         .map(|id| match id {
@@ -160,7 +169,7 @@ fn ids(nodes: &[GraphId<'_>]) -> Result<Vec<u64>> {
         .collect()
 }
 
-fn native_outcome(result: rxgraph::SearchResult<'_, SearchState>) -> Result<Outcome> {
+fn native_outcome(result: rxgraph::SearchResult<'_, SearchState>) -> AnyResult<Outcome> {
     let mut paths = Vec::with_capacity(result.paths.len());
     let mut spent = Vec::with_capacity(result.paths.len());
     for path in result.paths {
@@ -180,7 +189,7 @@ fn native_outcome(result: rxgraph::SearchResult<'_, SearchState>) -> Result<Outc
     })
 }
 
-fn dsl_outcome(result: rxgraph::SearchResult<'_>) -> Result<Outcome> {
+fn dsl_outcome(result: rxgraph::SearchResult<'_>) -> AnyResult<Outcome> {
     let mut paths = Vec::with_capacity(result.paths.len());
     let mut spent = Vec::with_capacity(result.paths.len());
     for path in result.paths {
@@ -208,7 +217,7 @@ fn dsl_outcome(result: rxgraph::SearchResult<'_>) -> Result<Outcome> {
     })
 }
 
-fn native_first(result: rxgraph::FirstResult<'_, SearchState>) -> Result<Outcome> {
+fn native_first(result: rxgraph::FirstResult<'_, SearchState>) -> AnyResult<Outcome> {
     let mut paths = Vec::new();
     let mut spent = Vec::new();
     if let Some(path) = result.path {
@@ -226,7 +235,7 @@ fn native_first(result: rxgraph::FirstResult<'_, SearchState>) -> Result<Outcome
     })
 }
 
-fn dsl_first(result: rxgraph::FirstResult<'_>) -> Result<Outcome> {
+fn dsl_first(result: rxgraph::FirstResult<'_>) -> AnyResult<Outcome> {
     let mut paths = Vec::new();
     let mut spent = Vec::new();
     if let Some(path) = result.path {
@@ -283,7 +292,7 @@ struct Case<'a> {
     engine: &'a str,
     operation: &'a str,
     parallel: bool,
-    run: Box<dyn Fn() -> Result<Outcome> + 'a>,
+    run: Box<dyn Fn() -> AnyResult<Outcome> + 'a>,
 }
 
 fn checked_case(
@@ -291,7 +300,7 @@ fn checked_case(
     expected: &Outcome,
     warmups: usize,
     runs: usize,
-) -> Result<CaseReport> {
+) -> AnyResult<CaseReport> {
     let preflight = (case.run)()?;
     validate_outcome(case.name, &preflight)?;
     if preflight.paths != expected.paths || preflight.spent != expected.spent {
@@ -334,7 +343,7 @@ fn checked_case(
     })
 }
 
-fn validate_outcome(name: &str, outcome: &Outcome) -> Result<()> {
+fn validate_outcome(name: &str, outcome: &Outcome) -> AnyResult<()> {
     if outcome.accepted_edges + outcome.rejected_edges != outcome.evaluated_edges {
         bail!("{name} reported inconsistent evaluated-edge counters");
     }
@@ -347,7 +356,7 @@ fn validate_outcome(name: &str, outcome: &Outcome) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+fn main() -> AnyResult<()> {
     let args = Args::parse()?;
     if rayon::current_num_threads() < 2 {
         bail!("core benchmark requires at least two Rayon workers");
@@ -495,7 +504,7 @@ struct Args {
 }
 
 impl Args {
-    fn parse() -> Result<Self> {
+    fn parse() -> AnyResult<Self> {
         let mut values = env::args().skip(1);
         let mut manifest = None;
         let mut output = None;

@@ -1045,16 +1045,29 @@ fn py_dict_to_json(obj: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     )))
 }
 
-fn to_py_value_err(err: anyhow::Error) -> PyErr {
-    PyValueError::new_err(format!("{err:#}"))
+fn to_py_value_err(err: impl Into<anyhow::Error>) -> PyErr {
+    let err = err.into();
+    PyValueError::new_err(error_message(&err))
 }
 
-fn to_py_runtime_err(err: anyhow::Error) -> PyErr {
-    if err.is::<crate::SearchTimeout>() {
+fn to_py_runtime_err(err: impl Into<anyhow::Error>) -> PyErr {
+    let err = err.into();
+    if err.chain().any(|cause| cause.is::<crate::SearchTimeout>()) {
         PyTimeoutError::new_err(err.to_string())
     } else {
-        PyRuntimeError::new_err(format!("{err:#}"))
+        PyRuntimeError::new_err(error_message(&err))
     }
+}
+
+fn error_message(err: &anyhow::Error) -> String {
+    let mut messages = Vec::new();
+    for cause in err.chain() {
+        let message = cause.to_string();
+        if messages.last() != Some(&message) {
+            messages.push(message);
+        }
+    }
+    messages.join(": ")
 }
 
 fn typed_optimizations(

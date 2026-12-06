@@ -163,6 +163,7 @@ fn list_arg(args: &[Value], index: usize) -> Result<Option<&[Value]>> {
     args.get(index)
         .with_context(|| format!("missing list op argument {index}"))?
         .as_list()
+        .map_err(Into::into)
 }
 
 fn contains(args: &[Value], nulls_equal: bool) -> Result<Value> {

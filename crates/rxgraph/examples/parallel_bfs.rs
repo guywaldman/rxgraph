@@ -1,7 +1,7 @@
-use anyhow::Result;
 use rxgraph::{
     EdgeCtx, Graph, GraphId, Kernel, SearchOptions, StartCtx, Transition, TraversalStrategy,
 };
+use std::result::Result;
 
 struct Station {
     metadata: StationMetadata,
@@ -37,15 +37,19 @@ impl Kernel for TripKernel {
     type Node = Station;
     type Edge = Route;
     type State = Cost;
+    type Error = rxgraph::GraphError;
 
-    fn initial_state(&self, _: &StartCtx<'_, Station, Route>) -> Result<Cost> {
+    fn initial_state(&self, _: &StartCtx<'_, Station, Route>) -> Result<Cost, Self::Error> {
         Ok(Cost {
             minutes: 0,
             fare_cents: 0,
         })
     }
 
-    fn transition(&self, cx: &EdgeCtx<'_, '_, Station, Route, Cost>) -> Result<Transition<Cost>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, '_, Station, Route, Cost>,
+    ) -> Result<Transition<Cost>, Self::Error> {
         let station = &cx.dest()?.metadata;
         let route = cx.edge()?;
         let spent = Cost {
@@ -73,7 +77,7 @@ impl Kernel for TripKernel {
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = 10_000;
     let destination = 40_000;
     let hub_count = 10_000;

@@ -1,3 +1,4 @@
+use std::result::Result;
 use std::{
     borrow::Cow,
     sync::{
@@ -6,7 +7,7 @@ use std::{
     },
 };
 
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use rxgraph::{
     EdgeId, Evaluation, GraphId, NodeId, SearchOptions, TargetOptions, Transition,
     TraversalStrategy,
@@ -37,28 +38,28 @@ impl Store {
 impl GraphStore for Store {
     type Node = ();
     type Edge = ();
-    fn resolve_node(&self, id: GraphId<'_>) -> Result<Option<NodeId>> {
+    fn resolve_node(&self, id: GraphId<'_>) -> Result<Option<NodeId>, rxgraph::GraphError> {
         Ok(match id {
             GraphId::U64(id) if id < self.edges.len() as u64 => Some(id as NodeId),
             _ => None,
         })
     }
-    fn external_node(&self, id: NodeId) -> Result<Option<GraphId<'_>>> {
+    fn external_node(&self, id: NodeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
         Ok(Some(GraphId::U64(id as u64)))
     }
-    fn external_edge(&self, id: EdgeId) -> Result<Option<GraphId<'_>>> {
+    fn external_edge(&self, id: EdgeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
         Ok(Some(GraphId::U64(id as u64)))
     }
     fn dense_node_count(&self) -> Option<usize> {
         self.dense.then_some(self.edges.len())
     }
-    fn outgoing(&self, id: NodeId) -> Result<&[OutgoingEdge]> {
+    fn outgoing(&self, id: NodeId) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
         Ok(&self.edges[id as usize])
     }
-    fn node(&self, _: NodeId) -> Result<&()> {
+    fn node(&self, _: NodeId) -> Result<&(), rxgraph::GraphError> {
         Ok(&())
     }
-    fn edge(&self, _: EdgeId) -> Result<&()> {
+    fn edge(&self, _: EdgeId) -> Result<&(), rxgraph::GraphError> {
         Ok(&())
     }
 }
@@ -73,10 +74,14 @@ impl native::Kernel for Machine {
     type Node = ();
     type Edge = ();
     type State = u32;
-    fn initial_state(&self, _: &native::StartCtx<'_, (), ()>) -> Result<u32> {
+    type Error = rxgraph::GraphError;
+    fn initial_state(&self, _: &native::StartCtx<'_, (), ()>) -> Result<u32, Self::Error> {
         Ok(0)
     }
-    fn transition(&self, cx: &native::EdgeCtx<'_, '_, (), (), u32>) -> Result<Transition<u32>> {
+    fn transition(
+        &self,
+        cx: &native::EdgeCtx<'_, '_, (), (), u32>,
+    ) -> Result<Transition<u32>, Self::Error> {
         Ok(if cx.dest_id() == 3 {
             Transition::Complete(cx.state() + 1)
         } else {
@@ -86,7 +91,7 @@ impl native::Kernel for Machine {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), (), u32>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
         if let native::TargetCtx::Edge { child: Some(_), .. } = cx {
             self.post.fetch_add(1, Ordering::Relaxed);
         }
@@ -102,10 +107,14 @@ impl native::Kernel for Unbounded {
     type Node = ();
     type Edge = ();
     type State = u32;
-    fn initial_state(&self, cx: &native::StartCtx<'_, (), ()>) -> Result<u32> {
+    type Error = rxgraph::GraphError;
+    fn initial_state(&self, cx: &native::StartCtx<'_, (), ()>) -> Result<u32, Self::Error> {
         self.0.initial_state(cx)
     }
-    fn transition(&self, cx: &native::EdgeCtx<'_, '_, (), (), u32>) -> Result<Transition<u32>> {
+    fn transition(
+        &self,
+        cx: &native::EdgeCtx<'_, '_, (), (), u32>,
+    ) -> Result<Transition<u32>, Self::Error> {
         self.0.transition(cx)
     }
 }
@@ -115,10 +124,14 @@ impl native::Kernel for StateRefines {
     type Node = ();
     type Edge = ();
     type State = u32;
-    fn initial_state(&self, _: &native::StartCtx<'_, (), ()>) -> Result<u32> {
+    type Error = rxgraph::GraphError;
+    fn initial_state(&self, _: &native::StartCtx<'_, (), ()>) -> Result<u32, Self::Error> {
         Ok(0)
     }
-    fn transition(&self, cx: &native::EdgeCtx<'_, '_, (), (), u32>) -> Result<Transition<u32>> {
+    fn transition(
+        &self,
+        cx: &native::EdgeCtx<'_, '_, (), (), u32>,
+    ) -> Result<Transition<u32>, Self::Error> {
         Ok(if cx.dest_id() == 3 {
             Transition::Complete(cx.state() + 1)
         } else {
@@ -128,7 +141,7 @@ impl native::Kernel for StateRefines {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), (), u32>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
         match cx {
             native::TargetCtx::Edge {
                 edge,
@@ -158,7 +171,7 @@ fn opts(evaluation: Evaluation, reverse: bool) -> TargetOptions {
 }
 
 #[test]
-fn native_target_modes_match_search_and_stream() -> Result<()> {
+fn native_target_modes_match_search_and_stream() -> AnyResult<()> {
     let store = Store::new(true);
     let post = Arc::new(AtomicUsize::new(0));
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
@@ -182,7 +195,7 @@ fn native_target_modes_match_search_and_stream() -> Result<()> {
                 1,
             )?;
             let paths = stream
-                .collect::<Result<Vec<_>>>()?
+                .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
@@ -194,7 +207,7 @@ fn native_target_modes_match_search_and_stream() -> Result<()> {
 }
 
 #[test]
-fn native_timeout_covers_reverse_preparation_and_fuses_the_stream() -> Result<()> {
+fn native_timeout_covers_reverse_preparation_and_fuses_the_stream() -> AnyResult<()> {
     // Reverse preparation would reject this non-enumerable store if it ran.
     let store = Store::new(false);
     let kernel = StateRefines;
@@ -204,21 +217,19 @@ fn native_timeout_covers_reverse_preparation_and_fuses_the_stream() -> Result<()
     }
     .with_optimizations(opts(Evaluation::Lazy, true));
     let err = native::search(&store, kernel, run.clone()).unwrap_err();
-    assert!(err.is::<rxgraph::SearchTimeout>());
+    assert!(
+        matches!(err, rxgraph::SearchError::Graph(ref e) if e.is_timeout() && e.kind() == rxgraph::GraphErrorKind::Timeout)
+    );
     let mut stream = native::search_batches(&store, StateRefines, run, 1)?;
     assert!(
-        stream
-            .next()
-            .unwrap()
-            .unwrap_err()
-            .is::<rxgraph::SearchTimeout>()
+        matches!(stream.next().unwrap().unwrap_err(), rxgraph::SearchError::Graph(e) if e.is_timeout())
     );
     assert!(stream.next().is_none());
     Ok(())
 }
 
 #[test]
-fn native_post_transition_hook_is_optional() -> Result<()> {
+fn native_post_transition_hook_is_optional() -> AnyResult<()> {
     let store = Store::new(true);
     for stateful in [false, true] {
         let post = Arc::new(AtomicUsize::new(0));
@@ -239,7 +250,7 @@ fn native_post_transition_hook_is_optional() -> Result<()> {
 }
 
 #[test]
-fn native_validates_target_ids_and_dense_reverse_requirements() -> Result<()> {
+fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()> {
     let post = Arc::new(AtomicUsize::new(0));
     let unknown = Machine {
         targets: vec![99],
@@ -277,7 +288,7 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> Result<()> {
 }
 
 #[test]
-fn native_unknown_bounds_preserve_paths() -> Result<()> {
+fn native_unknown_bounds_preserve_paths() -> AnyResult<()> {
     let store = Store::new(true);
     let kernel = Machine {
         targets: vec![3],
@@ -297,7 +308,7 @@ fn native_unknown_bounds_preserve_paths() -> Result<()> {
 }
 
 #[test]
-fn child_state_refinement_preserves_native_results() -> Result<()> {
+fn child_state_refinement_preserves_native_results() -> AnyResult<()> {
     let store = Store::new(true);
     let expected = native::search(&store, StateRefines, run())?;
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {

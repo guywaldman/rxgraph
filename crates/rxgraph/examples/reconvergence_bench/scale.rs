@@ -1,5 +1,6 @@
 //! Larger graphs and search spaces, with bounded result retention.
 use super::*;
+use anyhow::Result;
 use rxgraph::OwnedGraphId;
 
 const BATCH_SIZE: usize = 4096;

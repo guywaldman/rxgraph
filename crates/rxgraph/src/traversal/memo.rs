@@ -1,5 +1,6 @@
 //! Opt-in, per-search transition caching for deterministic Rust kernels.
 
+use std::result::Result;
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -12,7 +13,7 @@ use std::{
 };
 
 use ahash::RandomState;
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result as AnyResult, anyhow};
 
 use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchResult, SearchStats};
 
@@ -83,11 +84,18 @@ impl<K: MemoizableKernel> MemoizedKernel<K> {
 impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     type State = K::State;
 
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        graph: &Graph,
+        start: NodeId,
+    ) -> Result<Self::State, crate::GraphError> {
         self.kernel.initial_state(graph, start)
     }
 
-    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<crate::Transition<Self::State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, Self::State>,
+    ) -> Result<crate::Transition<Self::State>, crate::GraphError> {
         if self.capacity == 0 {
             return self.kernel.transition(cx);
         }
@@ -136,7 +144,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     fn possible_targets<'a>(
         &'a self,
         cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>, crate::GraphError> {
         self.kernel.possible_targets(cx)
     }
 
@@ -270,16 +278,16 @@ struct MemoAdapter<'k, A, K> {
 impl<'g, 'k, K, P> SearchAdapter for MemoAdapter<'k, GraphSearchAdapter<'g, 'k, K, P, K::State>, K>
 where
     K: MemoizableKernel,
-    P: Fn(&K::State) -> Result<K::State>,
+    P: Fn(&K::State) -> AnyResult<K::State>,
 {
     type State = Option<K::State>;
     type Path = GraphPath<'g, K::State>;
     type Cache = MemoCache<PayloadCache, K::Key, K::State>;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>> {
+    fn resolve_node(&self, external: GraphId<'_>) -> AnyResult<Option<NodeId>> {
         self.inner.resolve_node(external)
     }
-    fn initial_state(&self, node: NodeId) -> Result<Self::State> {
+    fn initial_state(&self, node: NodeId) -> AnyResult<Self::State> {
         self.inner.initial_state(node).map(Some)
     }
     fn dense_node_count(&self) -> Option<usize> {
@@ -288,15 +296,15 @@ where
     fn prefetches_outgoing(&self) -> bool {
         self.inner.prefetches_outgoing()
     }
-    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> Result<()> {
+    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> AnyResult<()> {
         self.inner.prefetch_outgoing(nodes)
     }
-    fn out_degree(&self, node: NodeId) -> Result<usize> {
+    fn out_degree(&self, node: NodeId) -> AnyResult<usize> {
         self.inner.out_degree(node)
     }
-    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, visit: F) -> Result<()>
+    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, visit: F) -> AnyResult<()>
     where
-        F: FnMut(EdgeId, NodeId) -> Result<bool>,
+        F: FnMut(EdgeId, NodeId) -> AnyResult<bool>,
     {
         self.inner.for_each_range(node, start, end, visit)
     }
@@ -318,7 +326,7 @@ where
         dest: NodeId,
         state: &Self::State,
         cache: &Self::Cache,
-    ) -> Result<Option<(Self::State, bool)>> {
+    ) -> AnyResult<Option<(Self::State, bool)>> {
         let state = state.as_ref().expect("only unexpanded paths are evaluated");
         if cache.budget.capacity == 0 {
             return self
@@ -349,7 +357,7 @@ where
         arena: &[PathEntry<Self::State>],
         path: usize,
         history: bool,
-    ) -> Result<Self::Path> {
+    ) -> AnyResult<Self::Path> {
         materialize_path(self.inner.graph, arena, path, history, |state| {
             (self.inner.project)(state.as_ref().expect("requested path state is retained"))
         })
@@ -369,14 +377,15 @@ impl Graph {
         kernel: K,
         run: SearchOptions,
         options: impl Into<MemoOptions>,
-    ) -> Result<SearchResult<'_, K::State>>
+    ) -> Result<SearchResult<'_, K::State>, crate::GraphError>
     where
         K::State: Send + Sync,
     {
-        anyhow::ensure!(
-            run.optimizations.is_none(),
-            "use a memoized kernel with target-aware search"
-        );
+        if run.optimizations.is_some() {
+            return Err(crate::GraphError::message(
+                "use a memoized kernel with target-aware search",
+            ));
+        }
         let options = options.into();
         let adapter = MemoAdapter {
             inner: GraphSearchAdapter {
@@ -404,17 +413,18 @@ impl Graph {
         run: SearchOptions,
         batch_size: usize,
         options: impl Into<MemoOptions>,
-    ) -> Result<MemoizedGraphSearchStream<'_, K>>
+    ) -> Result<MemoizedGraphSearchStream<'_, K>, crate::GraphError>
     where
         K::State: Send + Sync,
     {
         if batch_size == 0 {
-            bail!("batch_size must be at least 1");
+            return Err(crate::GraphError::message("batch_size must be at least 1"));
         }
-        anyhow::ensure!(
-            run.optimizations.is_none(),
-            "use a memoized kernel with target-aware search"
-        );
+        if run.optimizations.is_some() {
+            return Err(crate::GraphError::message(
+                "use a memoized kernel with target-aware search",
+            ));
+        }
         let options = options.into();
         Ok(MemoizedGraphSearchStream {
             graph: self,
@@ -455,7 +465,7 @@ impl<'g, K: MemoizableKernel + Sync> Iterator for MemoizedGraphSearchStream<'g, 
 where
     K::State: Send + Sync,
 {
-    type Item = Result<Vec<GraphPath<'g, K::State>>>;
+    type Item = Result<Vec<GraphPath<'g, K::State>>, crate::GraphError>;
     fn next(&mut self) -> Option<Self::Item> {
         let adapter = MemoAdapter {
             inner: GraphSearchAdapter {
@@ -470,6 +480,7 @@ where
         };
         self.cursor
             .next_batch(&adapter, self.batch_size)
+            .map_err(Into::into)
             .transpose()
     }
 }

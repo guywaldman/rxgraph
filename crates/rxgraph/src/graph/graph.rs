@@ -10,9 +10,10 @@
 //! enumeration lives in [`Graph::search`](Self::search), implemented by the
 //! traversal module.
 
+use std::result::Result;
 use std::{path::PathBuf, sync::Arc};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, anyhow};
 use arrow::record_batch::RecordBatch;
 
 use crate::{
@@ -41,9 +42,12 @@ impl<T> Graph<T> {
     pub fn cached<V: Send + Sync + 'static>(
         &self,
         key: &str,
-        init: impl FnOnce() -> Result<V>,
-    ) -> Result<Arc<V>> {
-        self.repo.derived_cache.get(key, init)
+        init: impl FnOnce() -> Result<V, crate::GraphError>,
+    ) -> Result<Arc<V>, crate::GraphError> {
+        self.repo
+            .derived_cache
+            .get(key, || init().map_err(Into::into))
+            .map_err(Into::into)
     }
 }
 
@@ -60,14 +64,16 @@ impl Graph {
     ///
     /// let graph = Graph::from_topology(["a", "b", "c"], [("ab", "a", "b")])?;
     /// assert_eq!(graph.shortest_path("a", "b")?, Some(vec![GraphId::Str("a"), GraphId::Str("b")]));
-    /// # Ok::<(), anyhow::Error>(())
+    /// # Ok::<(), rxgraph::GraphError>(())
     /// ```
     pub fn from_topology<'id, I: Into<GraphId<'id>>>(
         nodes: impl IntoIterator<Item = I>,
         edges: impl IntoIterator<Item = (I, I, I)>,
-    ) -> Result<Self> {
+    ) -> Result<Self, crate::GraphError> {
         Ok(Self {
-            repo: Arc::new(Repo::from_edges(nodes, edges)?),
+            repo: Arc::new(
+                Repo::from_edges(nodes, edges).map_err(crate::GraphError::invalid_input)?,
+            ),
             data: (),
         })
     }
@@ -81,9 +87,11 @@ impl Graph {
     ///
     /// All identity columns must be uniformly `UInt64` or uniformly string.
     /// Additional columns remain available to traversal DSL expressions.
-    pub fn from_arrow(nodes: RecordBatch, edges: RecordBatch) -> Result<Self> {
+    pub fn from_arrow(nodes: RecordBatch, edges: RecordBatch) -> Result<Self, crate::GraphError> {
         Ok(Self {
-            repo: Arc::new(Repo::from_tables(nodes, edges)?),
+            repo: Arc::new(
+                Repo::from_tables(nodes, edges).map_err(crate::GraphError::invalid_input)?,
+            ),
             data: (),
         })
     }
@@ -92,23 +100,31 @@ impl Graph {
     ///
     /// Only node `id` and edge `id`/`src_id`/`dest_id` (or legacy
     /// `src`/`dest`) are read. Payload loading is controlled by the caller.
-    pub fn from_parquet_topology(nodes: PathBuf, edges: PathBuf) -> Result<Self> {
+    pub fn from_parquet_topology(
+        nodes: PathBuf,
+        edges: PathBuf,
+    ) -> Result<Self, crate::GraphError> {
         let (nodes, edges) = read_parquet_topology(&ParquetPaths { nodes, edges })?;
         Self::from_arrow(nodes, edges)
     }
 
     /// Builds a graph from Parquet files, eagerly reading topology and payloads.
-    pub fn from_parquet(nodes: PathBuf, edges: PathBuf) -> Result<Self> {
+    pub fn from_parquet(nodes: PathBuf, edges: PathBuf) -> Result<Self, crate::GraphError> {
         let (nodes, edges) = read_parquet_tables(&ParquetPaths { nodes, edges })?;
         Self::from_arrow(nodes, edges)
     }
 
     /// Replaces the payload (attribute) tables, reusing the existing topology.
     #[cfg(any(feature = "python", test))]
-    pub(crate) fn set_payloads(&mut self, nodes: RecordBatch, edges: RecordBatch) -> Result<()> {
+    pub(crate) fn set_payloads(
+        &mut self,
+        nodes: RecordBatch,
+        edges: RecordBatch,
+    ) -> Result<(), crate::GraphError> {
         Arc::get_mut(&mut self.repo)
             .context("cannot replace payloads while graph topology is shared")?
             .set_payloads(nodes, edges)
+            .map_err(Into::into)
     }
 }
 
@@ -142,7 +158,7 @@ impl<T> Graph<T> {
         &self,
         start: impl Into<OwnedGraphId>,
         max_depth: Option<usize>,
-    ) -> Result<Vec<GraphId<'_>>> {
+    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
         let start = start.into();
         let start = self.required_internal_node(start.as_ref())?;
         Ok(self
@@ -155,7 +171,11 @@ impl<T> Graph<T> {
     /// Fast breadth-first traversal for integer-ID graphs.
     ///
     /// Returns `Ok(None)` when the graph uses string IDs or `start` is missing.
-    pub fn bfs_u64(&self, start: u64, max_depth: Option<usize>) -> Result<Option<Vec<u64>>> {
+    pub fn bfs_u64(
+        &self,
+        start: u64,
+        max_depth: Option<usize>,
+    ) -> Result<Option<Vec<u64>>, crate::GraphError> {
         let Some(start) = self.repo.internal_node_u64(start) else {
             return Ok(None);
         };
@@ -167,7 +187,7 @@ impl<T> Graph<T> {
         &self,
         start: impl Into<OwnedGraphId>,
         max_depth: Option<usize>,
-    ) -> Result<Vec<GraphId<'_>>> {
+    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
         let start = start.into();
         let start = self.required_internal_node(start.as_ref())?;
         Ok(self
@@ -180,7 +200,11 @@ impl<T> Graph<T> {
     /// Fast depth-first traversal for integer-ID graphs.
     ///
     /// Returns `Ok(None)` when the graph uses string IDs or `start` is missing.
-    pub fn dfs_u64(&self, start: u64, max_depth: Option<usize>) -> Result<Option<Vec<u64>>> {
+    pub fn dfs_u64(
+        &self,
+        start: u64,
+        max_depth: Option<usize>,
+    ) -> Result<Option<Vec<u64>>, crate::GraphError> {
         let Some(start) = self.repo.internal_node_u64(start) else {
             return Ok(None);
         };
@@ -192,11 +216,14 @@ impl<T> Graph<T> {
     /// Targets are excluded, even when reachable through a cycle. Duplicate
     /// targets are ignored; missing targets return an error. Uses the cached
     /// incoming CSR without constructing a reversed graph.
-    pub fn ancestors_many(&self, targets: &[GraphId<'_>]) -> Result<Vec<GraphId<'_>>> {
+    pub fn ancestors_many(
+        &self,
+        targets: &[GraphId<'_>],
+    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
         let targets = targets
             .iter()
             .map(|&target| self.required_internal_node(target))
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>, crate::GraphError>>()?;
         Ok(self
             .walk_many(targets, true)
             .into_iter()
@@ -207,7 +234,10 @@ impl<T> Graph<T> {
     /// Integer-ID variant of [`Self::ancestors_many`].
     ///
     /// Returns `Ok(None)` for string-ID graphs or if any target is missing.
-    pub fn ancestors_many_u64(&self, targets: &[u64]) -> Result<Option<Vec<u64>>> {
+    pub fn ancestors_many_u64(
+        &self,
+        targets: &[u64],
+    ) -> Result<Option<Vec<u64>>, crate::GraphError> {
         if !self.repo.has_u64_ids() {
             return Ok(None);
         }
@@ -225,11 +255,14 @@ impl<T> Graph<T> {
     ///
     /// Sources are excluded, even when reachable through a cycle. Duplicate
     /// sources are ignored; missing sources return an error. Uses outgoing CSR.
-    pub fn descendants_many(&self, sources: &[GraphId<'_>]) -> Result<Vec<GraphId<'_>>> {
+    pub fn descendants_many(
+        &self,
+        sources: &[GraphId<'_>],
+    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
         let sources = sources
             .iter()
             .map(|&source| self.required_internal_node(source))
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>, crate::GraphError>>()?;
         Ok(self
             .walk_many(sources, false)
             .into_iter()
@@ -240,7 +273,10 @@ impl<T> Graph<T> {
     /// Integer-ID variant of [`Self::descendants_many`].
     ///
     /// Returns `Ok(None)` for string-ID graphs or if any source is missing.
-    pub fn descendants_many_u64(&self, sources: &[u64]) -> Result<Option<Vec<u64>>> {
+    pub fn descendants_many_u64(
+        &self,
+        sources: &[u64],
+    ) -> Result<Option<Vec<u64>>, crate::GraphError> {
         if !self.repo.has_u64_ids() {
             return Ok(None);
         }
@@ -259,7 +295,7 @@ impl<T> Graph<T> {
         &self,
         source: impl Into<OwnedGraphId>,
         target: impl Into<OwnedGraphId>,
-    ) -> Result<Option<Vec<GraphId<'_>>>> {
+    ) -> Result<Option<Vec<GraphId<'_>>>, crate::GraphError> {
         let source = source.into();
         let target = target.into();
         let source = self.required_internal_node(source.as_ref())?;
@@ -301,7 +337,11 @@ impl<T> Graph<T> {
     /// Returns `Ok(None)` when either endpoint is missing or the graph uses
     /// string IDs. Returns `Ok(Some(None))` when both endpoints exist but no
     /// directed path connects them.
-    pub fn shortest_path_u64(&self, source: u64, target: u64) -> Result<Option<Option<Vec<u64>>>> {
+    pub fn shortest_path_u64(
+        &self,
+        source: u64,
+        target: u64,
+    ) -> Result<Option<Option<Vec<u64>>>, crate::GraphError> {
         let source_external = source;
         let Some(source) = self.repo.internal_node_u64(source) else {
             return Ok(None);
@@ -449,10 +489,10 @@ impl<T> Graph<T> {
         Some(components)
     }
 
-    fn required_internal_node(&self, external: GraphId<'_>) -> Result<NodeId> {
+    fn required_internal_node(&self, external: GraphId<'_>) -> Result<NodeId, crate::GraphError> {
         self.repo
             .internal_node(external)
-            .ok_or_else(|| anyhow!("node id {external} is not present in the graph"))
+            .ok_or_else(|| anyhow!("node id {external} is not present in the graph").into())
     }
 
     fn external_node(&self, node: NodeId) -> GraphId<'_> {
@@ -461,24 +501,28 @@ impl<T> Graph<T> {
             .expect("internal node must map to external id")
     }
 
-    fn materialize_nodes_u64(&self, nodes: Vec<NodeId>) -> Result<Option<Vec<u64>>> {
+    fn materialize_nodes_u64(
+        &self,
+        nodes: Vec<NodeId>,
+    ) -> Result<Option<Vec<u64>>, crate::GraphError> {
         self.materialize_nodes_u64_slice(&nodes).map(Some)
     }
 
-    fn materialize_nodes_u64_slice(&self, nodes: &[NodeId]) -> Result<Vec<u64>> {
+    fn materialize_nodes_u64_slice(&self, nodes: &[NodeId]) -> Result<Vec<u64>, crate::GraphError> {
         nodes
             .iter()
             .map(|&node| self.node_to_u64(node))
-            .collect::<Result<Vec<_>>>()
+            .collect::<Result<Vec<_>, crate::GraphError>>()
     }
 
-    fn node_to_u64(&self, node: NodeId) -> Result<u64> {
+    fn node_to_u64(&self, node: NodeId) -> Result<u64, crate::GraphError> {
         if self.repo.is_contiguous_u64() {
             return Ok(node as u64);
         }
         self.repo
             .external_node_u64(node)
             .context("internal node must map to u64 id")
+            .map_err(Into::into)
     }
 
     fn walk_breadth_first(&self, start: NodeId, max_depth: Option<usize>) -> Vec<NodeId> {
@@ -616,7 +660,7 @@ impl<T> Graph<T> {
         source: NodeId,
         target: NodeId,
         parent: &[NodeId],
-    ) -> Result<Option<Vec<u64>>> {
+    ) -> Result<Option<Vec<u64>>, crate::GraphError> {
         let mut path = Vec::new();
         let mut node = target;
 

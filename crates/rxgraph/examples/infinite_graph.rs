@@ -1,11 +1,11 @@
 use std::cell::Cell;
 
-use anyhow::Result;
+use std::result::Result;
 
 #[path = "infinite_graph/grid.rs"]
 mod grid;
 
-fn main() -> Result<()> {
+fn main() -> Result<(), rxgraph::GraphError> {
     let start = (1_000_000, 1_000_000);
     let goal = (start.0 + 2, start.1 + 1);
     let wall = (start.0 + 1, start.1);

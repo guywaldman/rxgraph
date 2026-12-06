@@ -1,8 +1,9 @@
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions, Transition, native};
+use std::result::Result;
 
 #[test]
-fn build_and_search_without_arrow() -> Result<()> {
+fn build_and_search_without_arrow() -> AnyResult<()> {
     let graph = Graph::from_topology(
         ["isolated", "dest", "src"],
         [("first", "src", "dest"), ("parallel", "src", "dest")],
@@ -30,7 +31,7 @@ fn build_and_search_without_arrow() -> Result<()> {
 }
 
 #[test]
-fn from_edges_validates_ids_and_references() -> Result<()> {
+fn from_edges_validates_ids_and_references() -> AnyResult<()> {
     assert_eq!(Graph::from_topology::<u64>([], [])?.node_count(), 0);
     assert!(Graph::from_topology([1_u64, 1], []).is_err());
     assert!(Graph::from_topology([1_u64], [(5, 1, 1), (5, 1, 1)]).is_err());
@@ -46,18 +47,22 @@ impl rxgraph::Kernel for Cost {
     type Node = ();
     type Edge = Weight;
     type State = u64;
+    type Error = rxgraph::GraphError;
 
-    fn initial_state(&self, _: &native::StartCtx<'_, (), Weight>) -> Result<u64> {
+    fn initial_state(&self, _: &native::StartCtx<'_, (), Weight>) -> Result<u64, Self::Error> {
         Ok(0)
     }
 
-    fn transition(&self, cx: &native::EdgeCtx<'_, '_, (), Weight, u64>) -> Result<Transition<u64>> {
+    fn transition(
+        &self,
+        cx: &native::EdgeCtx<'_, '_, (), Weight, u64>,
+    ) -> Result<Transition<u64>, Self::Error> {
         Ok(Transition::Complete(cx.state() + cx.edge()?.0))
     }
 }
 
 #[test]
-fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> Result<()> {
+fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> AnyResult<()> {
     let graph = Graph::from_topology([10_u64, 20, 30], [(7, 20, 30), (8, 10, 20)])?;
     let weights = [Weight(5), Weight(9)];
     assert!(
@@ -83,7 +88,7 @@ fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> Result<()> {
 }
 
 #[test]
-fn custom_graph_store_can_supply_and_prefetch_payloads() -> Result<()> {
+fn custom_graph_store_can_supply_and_prefetch_payloads() -> AnyResult<()> {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -97,11 +102,11 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> Result<()> {
         type Node = ();
         type Edge = Weight;
 
-        fn node(&self, _: rxgraph::NodeId) -> Result<&()> {
+        fn node(&self, _: rxgraph::NodeId) -> Result<&(), rxgraph::GraphError> {
             Ok(&())
         }
 
-        fn edge(&self, _: rxgraph::EdgeId) -> Result<&Weight> {
+        fn edge(&self, _: rxgraph::EdgeId) -> Result<&Weight, rxgraph::GraphError> {
             Ok(&self.weight)
         }
 
@@ -109,7 +114,11 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> Result<()> {
             true
         }
 
-        fn prefetch_payloads(&self, _: &Graph, sources: &[rxgraph::NodeId]) -> Result<()> {
+        fn prefetch_payloads(
+            &self,
+            _: &Graph,
+            sources: &[rxgraph::NodeId],
+        ) -> Result<(), rxgraph::GraphError> {
             self.prefetches.fetch_add(sources.len(), Ordering::Relaxed);
             Ok(())
         }
@@ -128,7 +137,7 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> Result<()> {
 }
 
 #[test]
-fn row_graph_owns_ids_and_payloads_in_input_order() -> Result<()> {
+fn row_graph_owns_ids_and_payloads_in_input_order() -> AnyResult<()> {
     let graph = {
         let source = String::from("source");
         let target = String::from("target");
@@ -152,7 +161,7 @@ fn row_graph_owns_ids_and_payloads_in_input_order() -> Result<()> {
 }
 
 #[test]
-fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> Result<()> {
+fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> AnyResult<()> {
     let mut graph = Graph::from_parts(
         [(10_u64, ()), (20, ()), (30, ())],
         [(7, 20, 30, Weight(5)), (8, 10, 20, Weight(9))],
@@ -176,7 +185,7 @@ fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> Result<()> {
 }
 
 #[test]
-fn empty_typed_graph_accepts_string_ids() -> Result<()> {
+fn empty_typed_graph_accepts_string_ids() -> AnyResult<()> {
     let mut graph = Graph::new::<(), Weight>()?;
     graph.add_node("start", ())?;
     graph.add_node("end", ())?;
@@ -197,9 +206,9 @@ fn empty_typed_graph_accepts_string_ids() -> Result<()> {
 }
 
 impl TryFrom<rxgraph::ArrowRow<'_>> for Weight {
-    type Error = anyhow::Error;
+    type Error = rxgraph::GraphError;
 
-    fn try_from(row: rxgraph::ArrowRow<'_>) -> Result<Self> {
+    fn try_from(row: rxgraph::ArrowRow<'_>) -> Result<Self, Self::Error> {
         assert!(!row.has("id"));
         assert!(!row.has("src_id"));
         Ok(Self(
@@ -210,7 +219,7 @@ impl TryFrom<rxgraph::ArrowRow<'_>> for Weight {
 }
 
 #[test]
-fn one_kernel_searches_eager_and_lazy_payloads() -> Result<()> {
+fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
     use arrow::array::record_batch;
     use parquet::arrow::ArrowWriter;
     use std::{
@@ -260,10 +269,10 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> Result<()> {
     }
     let shared = Graph::from_parquet_lazy::<(), Weight>(&nodes_path, &edges_path)?;
     let barrier = std::sync::Barrier::new(8);
-    std::thread::scope(|scope| -> Result<()> {
+    std::thread::scope(|scope| -> AnyResult<()> {
         let workers: Vec<_> = (0..8)
             .map(|_| {
-                scope.spawn(|| -> Result<()> {
+                scope.spawn(|| -> AnyResult<()> {
                     barrier.wait();
                     let result = shared.search(Cost, SearchOptions::new(["start"]))?;
                     assert_eq!(result.paths[0].state, 9);

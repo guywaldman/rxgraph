@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 
 type CachedValue = Arc<dyn Any + Send + Sync>;
 type Entry = Arc<CacheEntry>;
@@ -56,8 +56,8 @@ impl DerivedCache {
     pub(crate) fn get<T: Send + Sync + 'static>(
         &self,
         key: &str,
-        init: impl FnOnce() -> Result<T>,
-    ) -> Result<Arc<T>> {
+        init: impl FnOnce() -> AnyResult<T>,
+    ) -> AnyResult<Arc<T>> {
         let (entry, initialize) = {
             let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             let by_key = entries.entry(TypeId::of::<T>()).or_default();
@@ -138,6 +138,7 @@ impl DerivedCache {
 
 #[cfg(test)]
 mod tests {
+    use std::result::Result;
     use std::{
         any::TypeId,
         sync::{
@@ -148,24 +149,24 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use anyhow::{Result, anyhow};
+    use anyhow::{Result as AnyResult, anyhow};
     use arrow::array::record_batch;
 
     use crate::Graph;
 
-    fn graph() -> Result<Graph> {
-        Graph::from_arrow(
+    fn graph() -> AnyResult<Graph> {
+        Ok(Graph::from_arrow(
             record_batch!(("id", UInt64, [0, 1]), ("value", UInt64, [10, 20]))?,
             record_batch!(
                 ("id", UInt64, [0]),
                 ("src", UInt64, [0]),
                 ("dest", UInt64, [1])
             )?,
-        )
+        )?)
     }
 
     #[test]
-    fn cache_is_keyed_by_type_and_key_and_scoped_to_the_graph() -> Result<()> {
+    fn cache_is_keyed_by_type_and_key_and_scoped_to_the_graph() -> AnyResult<()> {
         let a = graph()?;
         let b = graph()?;
         let first = a.cached("same", || Ok(41_u64))?;
@@ -186,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_same_key_initializes_once() -> Result<()> {
+    fn concurrent_same_key_initializes_once() -> AnyResult<()> {
         let graph = Arc::new(graph()?);
         let starts = Arc::new(Barrier::new(12));
         let calls = AtomicUsize::new(0);
@@ -208,7 +209,8 @@ mod tests {
             handles
                 .into_iter()
                 .map(|h| h.join().unwrap())
-                .collect::<Result<Vec<_>>>()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(anyhow::Error::from)
         })?;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(values.iter().all(|value| Arc::ptr_eq(value, &values[0])));
@@ -216,13 +218,13 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_failure_is_shared_and_next_call_retries() -> Result<()> {
+    fn concurrent_failure_is_shared_and_next_call_retries() -> AnyResult<()> {
         const WORKERS: usize = 8;
         let graph = Arc::new(graph()?);
         let ready = Arc::new(Barrier::new(WORKERS + 1));
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let calls = AtomicUsize::new(0);
-        std::thread::scope(|scope| -> Result<()> {
+        std::thread::scope(|scope| -> AnyResult<()> {
             let mut handles = Vec::new();
             for _ in 0..WORKERS {
                 let graph = Arc::clone(&graph);
@@ -238,7 +240,7 @@ mod tests {
                         while !*released {
                             released = cv.wait(released).unwrap();
                         }
-                        Err(anyhow!("temporary failure").context("cache build"))
+                        Err(anyhow!("temporary failure").context("cache build").into())
                     })
                 }));
             }
@@ -282,21 +284,21 @@ mod tests {
     }
 
     #[test]
-    fn errors_and_panics_do_not_poison_entries() -> Result<()> {
+    fn errors_and_panics_do_not_poison_entries() -> AnyResult<()> {
         let graph = graph()?;
         assert!(
             graph
-                .cached::<u32>("error", || Err(anyhow!("not ready")))
+                .cached::<u32>("error", || Err(anyhow!("not ready").into()))
                 .is_err()
         );
         assert_eq!(*graph.cached("error", || Ok(17_u32))?, 17);
 
         let original = graph
             .cached::<u32>("typed-error", || {
-                Err(std::io::Error::other("failure").into())
+                Err(crate::GraphError::new(std::io::Error::other("failure")))
             })
             .unwrap_err();
-        assert!(original.chain().any(|cause| cause.is::<std::io::Error>()));
+        assert!(original.downcast_ref::<std::io::Error>().is_some());
 
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = graph.cached::<u32>("panic", || panic!("initializer panicked"));
@@ -306,11 +308,11 @@ mod tests {
     }
 
     #[test]
-    fn initializer_panic_wakes_waiters_and_allows_retry() -> Result<()> {
+    fn initializer_panic_wakes_waiters_and_allows_retry() -> AnyResult<()> {
         let graph = Arc::new(graph()?);
         let (entered, started) = mpsc::channel();
         let (unblock, proceed) = mpsc::channel();
-        std::thread::scope(|scope| -> Result<()> {
+        std::thread::scope(|scope| -> AnyResult<()> {
             let first_graph = Arc::clone(&graph);
             let first = scope.spawn(move || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -352,24 +354,26 @@ mod tests {
     }
 
     #[test]
-    fn different_keys_can_initialize_concurrently_and_reenter() -> Result<()> {
+    fn different_keys_can_initialize_concurrently_and_reenter() -> AnyResult<()> {
         let graph = Arc::new(graph()?);
         let (entered, started) = mpsc::channel();
         let (unblock, proceed) = mpsc::channel();
-        std::thread::scope(|scope| -> Result<()> {
+        std::thread::scope(|scope| -> AnyResult<()> {
             let first_graph = Arc::clone(&graph);
             let first = scope.spawn(move || {
-                first_graph.cached("first", || -> Result<u32> {
-                    entered.send(())?;
-                    proceed.recv_timeout(Duration::from_secs(2))?;
+                first_graph.cached("first", || -> Result<u32, crate::GraphError> {
+                    entered.send(()).map_err(crate::GraphError::new)?;
+                    proceed
+                        .recv_timeout(Duration::from_secs(2))
+                        .map_err(crate::GraphError::new)?;
                     Ok(1)
                 })
             });
             started.recv_timeout(Duration::from_secs(2))?;
             let second_graph = Arc::clone(&graph);
             let second = scope.spawn(move || {
-                second_graph.cached("second", || -> Result<u32> {
-                    unblock.send(())?;
+                second_graph.cached("second", || -> Result<u32, crate::GraphError> {
+                    unblock.send(()).map_err(crate::GraphError::new)?;
                     Ok(2)
                 })
             });
@@ -385,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn replacing_payloads_preserves_topology_cache() -> Result<()> {
+    fn replacing_payloads_preserves_topology_cache() -> AnyResult<()> {
         let mut graph = graph()?;
         let cached = graph.cached("data-v1", || Ok(5_u32))?;
         let invalid_nodes = record_batch!(("value", UInt64, [30]))?;

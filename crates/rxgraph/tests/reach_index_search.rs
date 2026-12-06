@@ -1,9 +1,10 @@
+use std::result::Result;
 use std::{
     borrow::Cow,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
     Graph, NodeId, ReachIndex, ReachSpec, SearchOptions, TargetOptions, Transition,
@@ -11,15 +12,15 @@ use rxgraph::{
     plugin::ColumnarTargetCtx as TargetCtx,
 };
 
-fn graph() -> Result<Graph> {
-    Graph::from_arrow(
+fn graph() -> AnyResult<Graph> {
+    Ok(Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4, 5, 6, 7]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2, 3, 4, 5, 6, 7, 8]),
             ("src", UInt64, [0, 1, 2, 1, 3, 0, 5, 6, 7]),
             ("dest", UInt64, [1, 2, 4, 3, 4, 5, 6, 7, 6])
         )?,
-    )
+    )?)
 }
 
 struct KernelForGroup<'a> {
@@ -33,11 +34,14 @@ struct KernelForGroup<'a> {
 impl Kernel for KernelForGroup<'_> {
     type State = usize;
 
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<usize> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<usize, rxgraph::GraphError> {
         Ok(0)
     }
 
-    fn transition(&self, cx: &EdgeCtx<'_, usize>) -> Result<Transition<usize>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, usize>,
+    ) -> Result<Transition<usize>, rxgraph::GraphError> {
         self.transitions.fetch_add(1, Ordering::Relaxed);
         if cx.edge() == 2 {
             return Ok(Transition::Reject);
@@ -53,7 +57,7 @@ impl Kernel for KernelForGroup<'_> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, usize>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         if !self.prune {
             return Ok(None);
         }
@@ -77,7 +81,7 @@ impl Kernel for KernelForGroup<'_> {
 }
 
 #[test]
-fn filtered_index_reused_across_searches_and_rejects_another_graph() -> Result<()> {
+fn filtered_index_reused_across_searches_and_rejects_another_graph() -> AnyResult<()> {
     let graph = graph()?;
     let skip = |edge| edge == 2;
     let groups = (0..12)
@@ -119,7 +123,7 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> Result<(
 
             let mut stream =
                 graph.search_batches(make_kernel(true), run.with_optimizations(options), 1)?;
-            let streamed = stream.by_ref().collect::<Result<Vec<_>>>()?.concat();
+            let streamed = stream.by_ref().collect::<Result<Vec<_>, _>>()?.concat();
             assert_eq!(streamed, baseline.paths);
         }
     }

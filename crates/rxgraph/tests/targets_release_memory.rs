@@ -1,8 +1,9 @@
 //! Checks that expanded BFS prefixes share target bounds.
 use std::borrow::Cow;
+use std::result::Result;
 use std::{alloc::System, sync::Arc};
 
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
     Evaluation, Graph, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
@@ -20,17 +21,20 @@ const TARGETS: u64 = 16;
 struct ManyTargets;
 impl Kernel for ManyTargets {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<()> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), rxgraph::GraphError> {
         Ok(())
     }
-    fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>> {
+    fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
         Ok(if u64::from(cx.dest()) > CHAIN {
             Transition::Complete(())
         } else {
             Transition::Continue(())
         })
     }
-    fn possible_targets<'a>(&'a self, cx: &TargetCtx<'_, ()>) -> Result<Option<Cow<'a, [NodeId]>>> {
+    fn possible_targets<'a>(
+        &'a self,
+        cx: &TargetCtx<'_, ()>,
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok((match cx {
             TargetCtx::Start { .. } => Some((1..=TARGETS).map(|n| (CHAIN + n) as NodeId).collect()),
             TargetCtx::Edge { .. } => None,
@@ -39,7 +43,7 @@ impl Kernel for ManyTargets {
     }
 }
 
-fn graph() -> Result<Graph> {
+fn graph() -> AnyResult<Graph> {
     let mut src = Vec::new();
     let mut dest = Vec::new();
     for node in 0..CHAIN {
@@ -58,10 +62,10 @@ fn graph() -> Result<Graph> {
         ("src", column(src)),
         ("dest", column(dest)),
     ])?;
-    Graph::from_arrow(nodes, edges)
+    Ok(Graph::from_arrow(nodes, edges)?)
 }
 
-fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> Result<i64> {
+fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> AnyResult<i64> {
     let region = Region::new(GLOBAL);
     let run = SearchOptions {
         start_nodes: vec![0u64.into()],
@@ -86,7 +90,7 @@ fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> Result<i64> {
 }
 
 #[test]
-fn expanded_prefixes_share_large_target_bounds() -> Result<()> {
+fn expanded_prefixes_share_large_target_bounds() -> AnyResult<()> {
     let graph = graph()?;
     let keep = retained_search_bytes(&graph, false)?;
     let release = retained_search_bytes(&graph, true)?;

@@ -1,5 +1,5 @@
 //! Shared frozen workloads for eager and streaming measurements.
-use anyhow::Result;
+use anyhow::Result as AnyResult;
 use arrow::{
     array::UInt64Array,
     datatypes::{DataType, Field, Schema},
@@ -14,6 +14,7 @@ use rxgraph::{
     },
     *,
 };
+use std::result::Result;
 use std::sync::Arc;
 #[derive(Clone, serde::Serialize)]
 pub(crate) struct State {
@@ -29,10 +30,13 @@ pub(crate) struct Budget {
 }
 impl Kernel for Budget {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State> {
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(self.initial())
     }
-    fn transition(&self, cx: &EdgeCtx<'_, State>) -> Result<Transition<State>> {
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, State>,
+    ) -> Result<Transition<State>, rxgraph::GraphError> {
         Ok(self.step(
             cx.state(),
             cx.edge_field(&self.cost).unwrap_or(0),
@@ -64,8 +68,8 @@ impl Budget {
 #[derive(Clone)]
 pub(crate) struct Cost(u64);
 impl TryFrom<ArrowRow<'_>> for Cost {
-    type Error = anyhow::Error;
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
+    type Error = rxgraph::GraphError;
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, Self::Error> {
         Ok(Self(row.u64("cost")?.unwrap()))
     }
 }
@@ -79,13 +83,14 @@ impl native::Kernel for Budget {
     type Node = ();
     type Edge = Cost;
     type State = State;
-    fn initial_state(&self, _: &native::StartCtx<'_, (), Cost>) -> Result<State> {
+    type Error = rxgraph::GraphError;
+    fn initial_state(&self, _: &native::StartCtx<'_, (), Cost>) -> Result<State, Self::Error> {
         Ok(self.initial())
     }
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, (), Cost, State>,
-    ) -> Result<Transition<State>> {
+    ) -> Result<Transition<State>, Self::Error> {
         Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_external_id()?))
     }
 }
@@ -115,7 +120,7 @@ pub(crate) struct Case<'a> {
     pub paths: &'a ParquetPaths,
     pub run: SearchOptions,
 }
-pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> Result<()>) -> Result<()> {
+pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> AnyResult<()>) -> AnyResult<()> {
     let cases = [
         ("first", 1, 2, 1),
         ("reject", 64, 2, 128),

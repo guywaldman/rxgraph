@@ -1,6 +1,7 @@
 //! Integration tests for the example native kernel, exercised through the
 //! public `rxgraph` API exactly as an external Rust consumer would.
 
+use std::result::Result;
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -8,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result as AnyResult};
 use arrow::{
     array::{
         Array, ArrayRef, BooleanArray, Int64Array, ListArray, RecordBatch, StringArray,
@@ -39,14 +40,18 @@ struct WeightedBudget {
 impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
     type State = BudgetState;
 
-    fn initial_state(&self, _graph: &Graph, _start: rxgraph::NodeId) -> Result<Self::State> {
+    fn initial_state(
+        &self,
+        _graph: &Graph,
+        _start: rxgraph::NodeId,
+    ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(BudgetState { spent: 0 })
     }
 
     fn transition(
         &self,
         cx: &rxgraph::plugin::ColumnarEdgeCtx<'_, Self::State>,
-    ) -> Result<rxgraph::Transition<Self::State>> {
+    ) -> Result<rxgraph::Transition<Self::State>, rxgraph::GraphError> {
         use rxgraph::Transition;
         let Some(weight) = cx.edge_u64(&self.weight_col)? else {
             return Ok(Transition::Reject);
@@ -74,7 +79,7 @@ impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
 /// - a->b->d       spends 3 + 4 = 7
 /// - a->b->c->d    spends 3 + 2 + 1 = 6
 /// - a->c (10) is rejected by any budget < 10.
-fn weighted_graph() -> Result<Graph> {
+fn weighted_graph() -> AnyResult<Graph> {
     let nodes = record_batch!((ID_COL, UInt64, [0, 1, 2, 3]))?;
     let edges = record_batch!(
         (ID_COL, UInt64, [10, 11, 12, 13, 14]),
@@ -82,7 +87,7 @@ fn weighted_graph() -> Result<Graph> {
         (EDGE_DEST_COL, UInt64, [1, 2, 3, 3, 2]),
         ("cost", UInt64, [3, 10, 4, 1, 2])
     )?;
-    Graph::from_arrow(nodes, edges)
+    Ok(Graph::from_arrow(nodes, edges)?)
 }
 
 // Mirror the topology column names used by the crate's own tests.
@@ -155,7 +160,7 @@ fn run_opts() -> SearchOptions {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn static_kernel_reaches_target_within_budget() -> Result<()> {
+fn static_kernel_reaches_target_within_budget() -> AnyResult<()> {
     let graph = weighted_graph()?;
     let kernel = WeightedBudget {
         weight_col: "cost".to_string(),
@@ -178,7 +183,7 @@ fn static_kernel_reaches_target_within_budget() -> Result<()> {
 }
 
 #[test]
-fn static_kernel_initial_state_is_zero() -> Result<()> {
+fn static_kernel_initial_state_is_zero() -> AnyResult<()> {
     let graph = weighted_graph()?;
     let kernel = WeightedBudget {
         weight_col: "cost".to_string(),
@@ -192,7 +197,7 @@ fn static_kernel_initial_state_is_zero() -> Result<()> {
 }
 
 #[test]
-fn static_kernel_budget_too_small_yields_no_paths() -> Result<()> {
+fn static_kernel_budget_too_small_yields_no_paths() -> AnyResult<()> {
     let graph = weighted_graph()?;
     let kernel = WeightedBudget {
         weight_col: "cost".to_string(),
@@ -213,7 +218,7 @@ fn static_kernel_budget_too_small_yields_no_paths() -> Result<()> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn registry_kernel_matches_static_kernel() -> Result<()> {
+fn registry_kernel_matches_static_kernel() -> AnyResult<()> {
     let graph = weighted_graph()?;
 
     let static_kernel = WeightedBudget {
@@ -234,7 +239,7 @@ fn registry_kernel_matches_static_kernel() -> Result<()> {
 }
 
 #[test]
-fn registry_kernel_accepts_string_target_on_string_graph() -> Result<()> {
+fn registry_kernel_accepts_string_target_on_string_graph() -> AnyResult<()> {
     // String-ID variant to prove target parsing handles JSON strings too.
     let nodes = record_batch!((ID_COL, Utf8, ["a", "b", "d"]))?;
     let edges = record_batch!(
@@ -273,7 +278,7 @@ fn registry_kernel_accepts_string_target_on_string_graph() -> Result<()> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn dsl_equivalent_kernel_matches_native_node_sequences() -> Result<()> {
+fn dsl_equivalent_kernel_matches_native_node_sequences() -> AnyResult<()> {
     let graph = weighted_graph()?;
 
     let native = WeightedBudget {
@@ -312,9 +317,9 @@ struct RowMeta {
 }
 
 impl TryFrom<ArrowStruct<'_>> for RowMeta {
-    type Error = anyhow::Error;
+    type Error = rxgraph::GraphError;
 
-    fn try_from(row: ArrowStruct<'_>) -> Result<Self> {
+    fn try_from(row: ArrowStruct<'_>) -> Result<Self, Self::Error> {
         Ok(Self {
             name: row.string("name")?.context("meta.name is required")?,
             score: row.i64("score")?,
@@ -323,7 +328,7 @@ impl TryFrom<ArrowStruct<'_>> for RowMeta {
 }
 
 #[test]
-fn arrow_row_reads_nested_values() -> Result<()> {
+fn arrow_row_reads_nested_values() -> AnyResult<()> {
     let items =
         ListArray::from_iter_primitive::<Int64Type, _, _>(vec![Some(vec![Some(1), Some(2)]), None]);
     let meta = StructArray::from(vec![
@@ -402,9 +407,9 @@ struct CompoundPolicy {
 }
 
 impl TryFrom<ArrowStruct<'_>> for CompoundPolicy {
-    type Error = anyhow::Error;
+    type Error = rxgraph::GraphError;
 
-    fn try_from(row: ArrowStruct<'_>) -> Result<Self> {
+    fn try_from(row: ArrowStruct<'_>) -> Result<Self, Self::Error> {
         Ok(Self {
             enabled: row.bool("enabled")?.unwrap_or(false),
             limit: row.u64("limit")?.unwrap_or(0),
@@ -425,9 +430,9 @@ impl CompoundEdge {
 }
 
 impl TryFrom<ArrowRow<'_>> for CompoundEdge {
-    type Error = anyhow::Error;
+    type Error = rxgraph::GraphError;
 
-    fn try_from(row: ArrowRow<'_>) -> Result<Self> {
+    fn try_from(row: ArrowRow<'_>) -> Result<Self, Self::Error> {
         let charges = row.list_items("charges")?.context("charges is required")?;
         let charges = (0..charges.len())
             .map(|index| {
@@ -435,7 +440,7 @@ impl TryFrom<ArrowRow<'_>> for CompoundEdge {
                     .u64(index)?
                     .with_context(|| format!("charges[{index}] cannot be null"))
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<AnyResult<Vec<_>>>()?;
         Ok(Self {
             charges,
             policy: row.struct_as("policy")?.context("policy is required")?,
@@ -456,17 +461,18 @@ impl native::Kernel for CompoundBudget {
     type Node = ();
     type Edge = CompoundEdge;
     type State = CompoundState;
+    type Error = rxgraph::GraphError;
     fn initial_state(
         &self,
         _cx: &native::StartCtx<'_, Self::Node, Self::Edge>,
-    ) -> Result<Self::State> {
+    ) -> Result<Self::State, Self::Error> {
         Ok(CompoundState::default())
     }
 
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<rxgraph::Transition<Self::State>> {
+    ) -> Result<rxgraph::Transition<Self::State>, Self::Error> {
         let edge = cx.edge()?;
         let next_spent = cx.state().spent.saturating_add(edge.total_charge());
         if !edge.policy.enabled || next_spent > edge.policy.limit {
@@ -481,7 +487,7 @@ impl native::Kernel for CompoundBudget {
     }
 }
 
-fn compound_graph_batches() -> Result<(RecordBatch, RecordBatch)> {
+fn compound_graph_batches() -> AnyResult<(RecordBatch, RecordBatch)> {
     let nodes = record_batch!((ID_COL, UInt64, [0, 1, 2, 3]))?;
     let charges = ListArray::from_iter_primitive::<Int64Type, _, _>(vec![
         Some(vec![Some(2), Some(3)]),
@@ -529,7 +535,7 @@ fn compound_graph_batches() -> Result<(RecordBatch, RecordBatch)> {
 }
 
 #[test]
-fn typed_kernel_decodes_compound_edge_payloads() -> Result<()> {
+fn typed_kernel_decodes_compound_edge_payloads() -> AnyResult<()> {
     let (nodes, edges) = compound_graph_batches()?;
     let graph = Graph::from_arrow(nodes, edges)?;
 
@@ -557,7 +563,7 @@ fn typed_kernel_decodes_compound_edge_payloads() -> Result<()> {
 }
 
 #[test]
-fn typed_kernel_decodes_compound_parquet_payloads() -> Result<()> {
+fn typed_kernel_decodes_compound_parquet_payloads() -> AnyResult<()> {
     let (nodes, edges) = compound_graph_batches()?;
     let nodes_path = temp_parquet_path("compound-nodes");
     let edges_path = temp_parquet_path("compound-edges");
@@ -593,7 +599,7 @@ fn typed_kernel_decodes_compound_parquet_payloads() -> Result<()> {
     Ok(())
 }
 
-fn write_parquet(path: &Path, batch: &RecordBatch) -> Result<()> {
+fn write_parquet(path: &Path, batch: &RecordBatch) -> AnyResult<()> {
     let file = File::create(path)?;
     let mut writer = ArrowWriter::try_new(file, batch.schema(), None)?;
     writer.write(batch)?;
