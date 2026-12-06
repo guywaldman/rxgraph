@@ -2,7 +2,9 @@
 //! benchmark's terminal-only lazy implementation or a production traversal.
 use anyhow::Result;
 use arrow::array::record_batch;
-use rxgraph::{EdgeCtx, Graph, GraphId, Kernel, NodeId, RunOptions, Transition, TraversalStrategy};
+use rxgraph::{
+    EdgeCtx, Graph, GraphId, Kernel, NodeId, SearchOptions, Transition, TraversalStrategy,
+};
 use std::collections::VecDeque;
 
 // Ordered outgoing edges: includes target 1 as an intermediate node, target 3,
@@ -173,7 +175,7 @@ fn lazy(strategy: TraversalStrategy, max_visits: usize, limit: Option<usize>) ->
 }
 #[test]
 fn candidate_target_can_continue_and_cycles_preserve_order_and_limits() -> Result<()> {
-    let graph = Graph::new(
+    let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2, 3, 4, 5, 6]),
@@ -187,7 +189,7 @@ fn candidate_target_can_continue_and_cycles_preserve_order_and_limits() -> Resul
     ] {
         for visits in [1, 2] {
             for limit in [None, Some(0), Some(1), Some(2), Some(20)] {
-                let cfg = RunOptions {
+                let cfg = SearchOptions {
                     start_nodes: vec![0u64.into()],
                     strategy,
                     parallel: false,
@@ -196,7 +198,7 @@ fn candidate_target_can_continue_and_cycles_preserve_order_and_limits() -> Resul
                     max_paths: limit,
                     ..Default::default()
                 };
-                let expected = convert(graph.search_paths_with(Exact, cfg)?.paths);
+                let expected = convert(graph.search(Exact, cfg)?.paths);
                 let actual = lazy(strategy, visits, limit);
                 let rows = |paths: &[Path]| {
                     paths

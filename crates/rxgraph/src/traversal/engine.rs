@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
 
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -6,7 +6,8 @@ use rayon::prelude::*;
 use crate::{
     graph::{EdgeId, GraphId, NodeId},
     traversal::{
-        RunOptions, SearchStats, config::TraversalStrategy, progress::Progress, timeout::Deadline,
+        SearchOptions, SearchStats, config::TraversalStrategy, progress::Progress,
+        timeout::Deadline,
     },
 };
 
@@ -130,8 +131,8 @@ pub(crate) struct RunConfig {
     progress: bool,
 }
 
-impl From<RunOptions> for RunConfig {
-    fn from(run: RunOptions) -> Self {
+impl From<SearchOptions> for RunConfig {
+    fn from(run: SearchOptions) -> Self {
         Self {
             start_nodes: run.start_nodes,
             max_depth: run.max_depth.unwrap_or(usize::MAX),
@@ -167,10 +168,13 @@ impl SparseVisits {
 
     #[inline]
     fn decrement(&mut self, node: NodeId) {
-        let count = self.0.get_mut(&node).expect("active path node is counted");
-        *count -= 1;
-        if *count == 0 {
-            self.0.remove(&node);
+        let Entry::Occupied(mut count) = self.0.entry(node) else {
+            panic!("active path node is counted");
+        };
+        if *count.get() == 1 {
+            count.remove();
+        } else {
+            *count.get_mut() -= 1;
         }
     }
 }
@@ -191,6 +195,9 @@ where
     A::Path: Send,
     A::Cache: Send,
 {
+    if !run.parallel {
+        return search_serial(adapter, run);
+    }
     let mut cursor = cursor::GraphCursor::new(run)?;
     let mut paths = Vec::new();
     while let Some(batch) = cursor.next_batch(adapter, 1024)? {
@@ -277,6 +284,29 @@ where
         state,
         stop,
     }))
+}
+
+/// Reconstructs one path, projecting its arena entries from end to start.
+pub(super) fn collect_path<S, N, E>(
+    arena: &[PathEntry<S>],
+    mut path: usize,
+    mut project: impl FnMut(&PathEntry<S>) -> Result<(N, Option<E>)>,
+) -> Result<(Vec<N>, Vec<E>)> {
+    let mut nodes = Vec::with_capacity(arena[path].depth + 1);
+    let mut edges = Vec::with_capacity(arena[path].depth);
+    loop {
+        let entry = &arena[path];
+        let (node, edge) = project(entry)?;
+        nodes.push(node);
+        edges.extend(edge);
+        match entry.parent {
+            Some(parent) => path = parent,
+            None => break,
+        }
+    }
+    nodes.reverse();
+    edges.reverse();
+    Ok((nodes, edges))
 }
 
 fn child_entry<S>(arena: &[PathEntry<S>], parent: usize, edge: EdgeEval<S>) -> PathEntry<S> {

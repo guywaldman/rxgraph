@@ -7,11 +7,11 @@ use std::sync::{
 use anyhow::{Result, bail};
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphId, GraphPath, Kernel, NodeId, RunOptions, TargetCtx,
+    EdgeCtx, Evaluation, Graph, GraphId, GraphPath, Kernel, NodeId, SearchOptions, TargetCtx,
     TargetOptions, Transition, TraversalStrategy,
 };
 
-fn optimized(run: RunOptions, options: TargetOptions) -> rxgraph::NativeRunOptions {
+fn optimized(run: SearchOptions, options: TargetOptions) -> SearchOptions {
     run.with_optimizations(options)
 }
 
@@ -65,7 +65,7 @@ impl Kernel for Example {
 }
 
 fn graph() -> Result<Graph> {
-    Graph::new(
+    Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2, 3, 4, 5, 6]),
@@ -93,7 +93,7 @@ fn unknown_targets_consider_every_node_a_candidate() -> Result<()> {
         TraversalStrategy::DepthFirst,
         TraversalStrategy::BreadthFirst,
     ] {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into()],
             strategy,
             parallel: false,
@@ -105,8 +105,8 @@ fn unknown_targets_consider_every_node_a_candidate() -> Result<()> {
             calls: Arc::new(AtomicUsize::new(0)),
             fail: false,
         };
-        let expected = graph.search_paths_with(Unknown(kernel.clone()), run.clone())?;
-        let actual = graph.search_paths_with(
+        let expected = graph.search(Unknown(kernel.clone()), run.clone())?;
+        let actual = graph.search(
             Unknown(kernel),
             optimized(
                 run,
@@ -148,10 +148,10 @@ fn deferred_matches_exact_paths_history_cycles_and_limits() -> Result<()> {
                     for history in [false,true] {
                         for reverse in [false,true] {
                             for release in [false,true] {
-                                let run=RunOptions {start_nodes:vec![0u64.into();if parallel{512}else{1}],strategy,parallel,max_depth:Some(6),max_visits_per_node:visits,intermediate_states:history,..Default::default()};
+                                let run=SearchOptions {start_nodes:vec![0u64.into();if parallel{512}else{1}],strategy,parallel,max_depth:Some(6),max_visits_per_node:visits,intermediate_states:history,..Default::default()};
                                 let kernel=Example{calls:Arc::new(AtomicUsize::new(0)),fail:false};
-                                let expected=graph.search_paths_with(kernel.clone(),run.clone())?;
-                                let mut stream=graph.search_batches_with(kernel,optimized(run,TargetOptions{reverse,release_expanded:release,evaluation:Evaluation::Lazy}),7)?;
+                                let expected=graph.search(kernel.clone(),run.clone())?;
+                                let mut stream=graph.search_batches(kernel,optimized(run,TargetOptions{reverse,release_expanded:release,evaluation:Evaluation::Lazy}),7)?;
                                 let mut actual=Vec::new();for batch in stream.by_ref(){actual.extend(batch?);}
                                 let (mut expected,mut actual)=(rows(expected.paths),rows(actual));
                                 if parallel {expected.sort();actual.sort();}
@@ -164,10 +164,10 @@ fn deferred_matches_exact_paths_history_cycles_and_limits() -> Result<()> {
                 }
             }
             for limit in [0,1,2,20] {
-                let run=RunOptions{start_nodes:vec![0u64.into()],strategy,parallel:false,max_depth:Some(6),max_visits_per_node:2,max_paths:Some(limit),intermediate_states:true,..Default::default()};
+                let run=SearchOptions{start_nodes:vec![0u64.into()],strategy,parallel:false,max_depth:Some(6),max_visits_per_node:2,max_paths:Some(limit),intermediate_states:true,..Default::default()};
                 let kernel=Example{calls:Arc::new(AtomicUsize::new(0)),fail:false};
-                let expected=graph.search_paths_with(kernel.clone(),run.clone())?;
-                let actual=graph.search_paths_with(kernel,optimized(run,TargetOptions{reverse:true,release_expanded:true,evaluation:Evaluation::Lazy}))?;
+                let expected=graph.search(kernel.clone(),run.clone())?;
+                let actual=graph.search(kernel,optimized(run,TargetOptions{reverse:true,release_expanded:true,evaluation:Evaluation::Lazy}))?;
                 assert_eq!(rows(actual.paths),rows(expected.paths));
             }
         }
@@ -183,13 +183,13 @@ fn deferred_propagates_errors_and_does_not_execute_after_close() -> Result<()> {
         calls: Arc::clone(&calls),
         fail: true,
     };
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy: TraversalStrategy::DepthFirst,
         parallel: false,
         ..Default::default()
     };
-    let mut stream = graph.search_batches_with(
+    let mut stream = graph.search_batches(
         kernel,
         optimized(
             run,
@@ -243,13 +243,13 @@ fn deferred_empty_and_zero_limit_skip_kernel_work() -> Result<()> {
     for limit in [None, Some(0)] {
         let hooks = Arc::new(AtomicUsize::new(0));
         let calls = Arc::new(AtomicUsize::new(0));
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into()],
             parallel: false,
             max_paths: limit,
             ..Default::default()
         };
-        let mut stream = graph.search_batches_with(
+        let mut stream = graph.search_batches(
             Spy {
                 hooks: Arc::clone(&hooks),
                 calls: Arc::clone(&calls),
@@ -297,7 +297,7 @@ impl Kernel for InvalidPostBound {
 
 #[test]
 fn completed_path_excluded_by_post_bound_reports_contract_error() -> Result<()> {
-    let graph = Graph::new(
+    let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1]))?,
         record_batch!(
             ("id", UInt64, [0]),
@@ -306,12 +306,12 @@ fn completed_path_excluded_by_post_bound_reports_contract_error() -> Result<()> 
         )?,
     )?;
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into()],
             parallel: false,
             ..Default::default()
         };
-        let result = graph.search_paths_with(
+        let result = graph.search(
             InvalidPostBound,
             optimized(
                 run,

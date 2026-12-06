@@ -18,13 +18,49 @@ use arrow::{
 };
 use parquet::arrow::ArrowWriter;
 use pretty_assertions::assert_eq;
+use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    ArrowRow, ArrowStruct, DslExpr as e, DslKernel, Graph, GraphId, OwnedGraphId, ParquetPaths,
-    PayloadField, RunOptions, StateRow, TraversalConfigBuilder, TraversalStrategy, TypedKernel,
-    Value,
-    examples::kernels::{BudgetState, WeightedBudget},
-    traversal::native,
+    ArrowRow, ArrowStruct, DslExpr as e, DslKernel, Graph, GraphId, OwnedGraphId, SearchOptions,
+    StateRow, TraversalStrategy, Value, native,
+    plugin::{ParquetPaths, PayloadField, TypedKernel},
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BudgetState {
+    spent: u64,
+}
+
+struct WeightedBudget {
+    weight_col: String,
+    budget: u64,
+    target: OwnedGraphId,
+}
+
+impl rxgraph::Kernel for WeightedBudget {
+    type State = BudgetState;
+
+    fn initial_state(&self, _graph: &Graph, _start: rxgraph::NodeId) -> Result<Self::State> {
+        Ok(BudgetState { spent: 0 })
+    }
+
+    fn transition(
+        &self,
+        cx: &rxgraph::EdgeCtx<'_, Self::State>,
+    ) -> Result<rxgraph::Transition<Self::State>> {
+        use rxgraph::Transition;
+        let Some(weight) = cx.edge_u64(&self.weight_col)? else {
+            return Ok(Transition::Reject);
+        };
+        let spent = cx.state().spent.saturating_add(weight);
+        Ok(if spent > self.budget {
+            Transition::Reject
+        } else if cx.dest_id() == Some(self.target.as_ref()) {
+            Transition::Complete(BudgetState { spent })
+        } else {
+            Transition::Continue(BudgetState { spent })
+        })
+    }
+}
 
 /// Builds a small weighted graph with u64 IDs:
 ///
@@ -46,7 +82,7 @@ fn weighted_graph() -> Result<Graph> {
         (EDGE_DEST_COL, UInt64, [1, 2, 3, 3, 2]),
         ("cost", UInt64, [3, 10, 4, 1, 2])
     )?;
-    Graph::new(nodes, edges)
+    Graph::from_arrow(nodes, edges)
 }
 
 // Mirror the topology column names used by the crate's own tests.
@@ -105,8 +141,8 @@ fn spent(state: &[(String, Value)]) -> u64 {
 }
 
 /// Serial BFS from node `a`(0); serial keeps path order deterministic.
-fn run_opts() -> RunOptions {
-    RunOptions {
+fn run_opts() -> SearchOptions {
+    SearchOptions {
         start_nodes: vec![0_u64.into()],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
@@ -127,7 +163,7 @@ fn static_kernel_reaches_target_within_budget() -> Result<()> {
         target: 3_u64.into(),
     };
 
-    let result = graph.search_with(kernel, run_opts())?;
+    let result = graph.search(kernel, run_opts())?;
 
     // Both routes to d fit in budget 8: a->b->d (7) and a->b->c->d (6).
     assert_eq!(
@@ -165,7 +201,7 @@ fn static_kernel_budget_too_small_yields_no_paths() -> Result<()> {
         target: 3_u64.into(),
     };
 
-    let result = graph.search_with(kernel, run_opts())?;
+    let result = graph.search(kernel, run_opts())?;
 
     assert_eq!(summarize(&result), Vec::<(Vec<u64>, Vec<u64>, u64)>::new());
     assert_eq!(result.stats.stopped_paths, 0);
@@ -185,9 +221,9 @@ fn registry_kernel_matches_static_kernel() -> Result<()> {
         budget: 8,
         target: 3_u64.into(),
     };
-    let static_result = graph.search_with(static_kernel, run_opts())?;
+    let static_result = graph.search(static_kernel, run_opts())?;
 
-    let boxed = rxgraph::build_kernel(
+    let boxed = rxgraph::plugin::build_kernel(
         "weighted_budget",
         &serde_json::json!({ "weight_col": "cost", "budget": 8, "target": 3 }),
     )?;
@@ -207,15 +243,15 @@ fn registry_kernel_accepts_string_target_on_string_graph() -> Result<()> {
         (EDGE_DEST_COL, Utf8, ["b", "d"]),
         ("cost", UInt64, [2, 2])
     )?;
-    let graph = Graph::new(nodes, edges)?;
+    let graph = Graph::from_arrow(nodes, edges)?;
 
-    let boxed = rxgraph::build_kernel(
+    let boxed = rxgraph::plugin::build_kernel(
         "weighted_budget",
         &serde_json::json!({ "weight_col": "cost", "budget": 10, "target": "d" }),
     )?;
     let result = boxed.run(
         &graph,
-        RunOptions {
+        SearchOptions {
             start_nodes: vec!["a".into()],
             strategy: TraversalStrategy::BreadthFirst,
             parallel: false,
@@ -245,7 +281,7 @@ fn dsl_equivalent_kernel_matches_native_node_sequences() -> Result<()> {
         budget: 8,
         target: 3_u64.into(),
     };
-    let native_result = graph.search_with(native, run_opts())?;
+    let native_result = graph.search(native, run_opts())?;
 
     // visit: spent + cost <= budget   (budget held as a literal here)
     // next_state: spent = spent + cost
@@ -257,11 +293,12 @@ fn dsl_equivalent_kernel_matches_native_node_sequences() -> Result<()> {
         [("spent".into(), Value::U64(0))],
     );
     let dsl_result = graph.search(
-        TraversalConfigBuilder::new(dsl)
-            .with_start_nodes([0_u64])
-            .with_strategy(TraversalStrategy::BreadthFirst)
-            .with_parallelism(false)
-            .build(),
+        dsl,
+        SearchOptions {
+            strategy: TraversalStrategy::BreadthFirst,
+            parallel: false,
+            ..SearchOptions::new([0_u64])
+        },
     )?;
 
     assert_eq!(summarize(&dsl_result), summarize(&native_result));
@@ -493,9 +530,13 @@ fn compound_graph_batches() -> Result<(RecordBatch, RecordBatch)> {
 #[test]
 fn typed_kernel_decodes_compound_edge_payloads() -> Result<()> {
     let (nodes, edges) = compound_graph_batches()?;
-    let graph = Graph::new(nodes, edges)?;
+    let graph = Graph::from_arrow(nodes, edges)?;
 
-    let result = rxgraph::boxed_typed_run(CompoundBudget).run_eager(&graph, run_opts())?;
+    let result = rxgraph::plugin::boxed_typed_run(CompoundBudget).run(
+        &graph,
+        TypedSource::Arrow,
+        run_opts(),
+    )?;
 
     assert_eq!(result.paths.len(), 1);
     assert_eq!(
@@ -523,15 +564,19 @@ fn typed_kernel_decodes_compound_parquet_payloads() -> Result<()> {
     write_parquet(&edges_path, &edges)?;
 
     let eager_graph = Graph::from_parquet(nodes_path.clone(), edges_path.clone())?;
-    let eager = rxgraph::boxed_typed_run(CompoundBudget).run_eager(&eager_graph, run_opts())?;
+    let eager = rxgraph::plugin::boxed_typed_run(CompoundBudget).run(
+        &eager_graph,
+        TypedSource::Arrow,
+        run_opts(),
+    )?;
 
     let lazy_graph = Graph::from_parquet_topology(nodes_path.clone(), edges_path.clone())?;
-    let lazy = rxgraph::boxed_typed_run(CompoundBudget).run_parquet_lazy(
+    let lazy = rxgraph::plugin::boxed_typed_run(CompoundBudget).run(
         &lazy_graph,
-        ParquetPaths {
+        TypedSource::Parquet(&ParquetPaths {
             nodes: nodes_path.clone(),
             edges: edges_path.clone(),
-        },
+        }),
         run_opts(),
     )?;
 
@@ -572,7 +617,7 @@ fn temp_parquet_path(name: &str) -> PathBuf {
 
 // `BoxedRun` is not `Debug`, so inspect the error via `Result::err`.
 fn build_err(name: &str, params: serde_json::Value) -> String {
-    match rxgraph::build_kernel(name, &params) {
+    match rxgraph::plugin::build_kernel(name, &params) {
         Ok(_) => panic!("expected build_kernel({name:?}) to fail"),
         Err(err) => err.to_string(),
     }

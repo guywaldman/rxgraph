@@ -1,6 +1,10 @@
 use anyhow::{Result, bail};
 use arrow::array::record_batch;
-use rxgraph::*;
+use rxgraph::plugin::TypedSource;
+use rxgraph::{
+    plugin::{RunKernel, TypedKernel, TypedPayloadCache, boxed_run, boxed_typed_run},
+    *,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -25,7 +29,7 @@ impl Kernel for Count {
     }
 }
 fn graph() -> Graph {
-    Graph::new(
+    Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3])).unwrap(),
         record_batch!(
             ("id", UInt64, [0, 1, 2]),
@@ -36,8 +40,8 @@ fn graph() -> Graph {
     )
     .unwrap()
 }
-fn run(strategy: TraversalStrategy, parallel: bool) -> RunOptions {
-    RunOptions {
+fn run(strategy: TraversalStrategy, parallel: bool) -> SearchOptions {
+    SearchOptions {
         start_nodes: vec![0.into()],
         strategy,
         parallel,
@@ -48,7 +52,7 @@ fn run(strategy: TraversalStrategy, parallel: bool) -> RunOptions {
 fn pulls_are_lazy_and_returned_paths_survive_close() -> Result<()> {
     let graph = graph();
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut stream = graph.search_batches_with(
+    let mut stream = graph.search_batches(
         Count {
             calls: Arc::clone(&calls),
             fail: false,
@@ -70,7 +74,7 @@ fn pulls_are_lazy_and_returned_paths_survive_close() -> Result<()> {
 fn errors_terminate_after_previously_delivered_results() -> Result<()> {
     let graph = graph();
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut stream = graph.search_batches_with(
+    let mut stream = graph.search_batches(
         Count { calls, fail: true },
         run(TraversalStrategy::BreadthFirst, false),
         1,
@@ -104,8 +108,8 @@ fn serial_order_global_limits_and_history() -> Result<()> {
                     let mut run = run(strategy, parallel);
                     run.max_paths = Some(limit);
                     run.intermediate_states = true;
-                    let expected = graph.search_paths_with(kernel.clone(), run.clone())?;
-                    let mut stream = graph.search_batches_with(kernel, run, size)?;
+                    let expected = graph.search(kernel.clone(), run.clone())?;
+                    let mut stream = graph.search_batches(kernel, run, size)?;
                     let mut paths = vec![];
                     for batch in stream.by_ref() {
                         let batch = batch?;
@@ -136,7 +140,7 @@ fn parallel_workers_obey_one_global_limit() -> Result<()> {
             let mut run = run(strategy, true);
             run.start_nodes = vec![0.into(); 1024];
             run.max_paths = Some(73);
-            let mut stream = graph.search_batches_with(
+            let mut stream = graph.search_batches(
                 Count {
                     calls: Arc::new(AtomicUsize::new(0)),
                     fail: false,
@@ -184,14 +188,12 @@ fn deadline_interrupts_active_serial_and_parallel_searches() -> Result<()> {
         ] {
             for parallel in [false, true] {
                 let calls = AtomicUsize::new(0);
-                let run = RunOptions {
+                let run = SearchOptions {
                     start_nodes: vec![0.into(); 8192],
                     timeout: Some(Duration::from_millis(20)),
                     ..run(strategy, parallel)
                 };
-                let err = graph
-                    .search_paths_with(SlowFirstEdge(&calls), run)
-                    .unwrap_err();
+                let err = graph.search(SlowFirstEdge(&calls), run).unwrap_err();
                 assert!(err.is::<SearchTimeout>());
                 assert!(calls.load(Ordering::Relaxed) < 8192 * 3);
             }
@@ -203,7 +205,7 @@ fn deadline_interrupts_active_serial_and_parallel_searches() -> Result<()> {
 fn custom_eager_only_runner_rejects_streaming() -> Result<()> {
     struct Eager;
     impl RunKernel for Eager {
-        fn run<'a>(&self, _: &'a Graph, _: RunOptions) -> Result<SearchResult<'a>> {
+        fn run<'a>(&self, _: &'a Graph, _: SearchOptions) -> Result<SearchResult<'a>> {
             Ok(SearchResult {
                 paths: vec![],
                 stats: Default::default(),
@@ -212,14 +214,14 @@ fn custom_eager_only_runner_rejects_streaming() -> Result<()> {
     }
     assert!(
         Eager
-            .stream(Arc::new(graph()), RunOptions::default())
+            .stream(Arc::new(graph()), SearchOptions::default())
             .is_err()
     );
     Ok(())
 }
 #[test]
 fn native_store_cursor_retains_borrowed_payloads() -> Result<()> {
-    use rxgraph::traversal::native;
+    use rxgraph::native;
     struct Native;
     impl native::Kernel for Native {
         type Node = ();
@@ -238,7 +240,7 @@ fn native_store_cursor_retains_borrowed_payloads() -> Result<()> {
     let graph = graph();
     let nodes = vec![(); 4];
     let edges = vec![(); 3];
-    let store = native::EagerGraphStore::new(&graph, &nodes, &edges)?;
+    let store = graph.with_payloads(&nodes, &edges)?;
     let mut stream =
         native::search_batches(&store, Native, run(TraversalStrategy::DepthFirst, false), 2)?;
     let first = stream.next().unwrap()?;
@@ -280,7 +282,7 @@ fn boxed_stream_close_releases_graph_ownership() -> Result<()> {
 
 #[test]
 fn typed_plugin_encoding_does_not_clone_result_states() -> Result<()> {
-    use rxgraph::traversal::native;
+    use rxgraph::native;
     #[derive(serde::Serialize)]
     struct State {
         value: u64,
@@ -323,9 +325,12 @@ fn typed_plugin_encoding_does_not_clone_result_states() -> Result<()> {
     let runner = boxed_typed_run(Typed(Arc::clone(&clones)));
     let mut run = run(TraversalStrategy::DepthFirst, false);
     run.intermediate_states = true;
-    let eager = runner.run_eager(&graph, run.clone())?;
-    let mut stream =
-        runner.stream_eager_cached(Arc::clone(&graph), &TypedPayloadCache::default(), run)?;
+    let eager = runner.run(&graph, TypedSource::Arrow, run.clone())?;
+    let mut stream = runner.stream(
+        Arc::clone(&graph),
+        TypedSource::Cached(&TypedPayloadCache::default()),
+        run,
+    )?;
     let mut index = 0;
     while let Some(batch) = stream.next_batch(1)? {
         assert_eq!(batch.paths[0].state, eager.paths[index].state);

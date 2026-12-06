@@ -2,8 +2,9 @@
 
 ## What this is
 
-A standalone Python extension package that exposes a native Rust search kernel
-through the normal `rxgraph` Python API.
+A Python extension package that exposes a native Rust search kernel
+through the normal `rxgraph` Python API and runs a search over an implicit
+grid using a Python neighbor callback.
 
 The example implements `hop_budget`:
 
@@ -20,7 +21,7 @@ those projected Arrow rows into native structs with `TryFrom<ArrowRow<'_>>`, the
 
 ```rust
 use anyhow::{Context, Result};
-use rxgraph::{ArrowRow, ArrowStruct, PayloadField, Transition, TypedKernel, traversal::native};
+use rxgraph::{ArrowRow, ArrowStruct, Transition, native, plugin::{PayloadField, TypedKernel}};
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct HopState {
@@ -158,9 +159,10 @@ rxgraph::typed_plugin! {
 }
 ```
 
-The macro registers the named kernel and emits the PyO3 `_native` module. The
-search hot path runs in Rust over native payload structs; the named lookup adds
-one boxed call per search, not per edge.
+The macro registers the named kernel and emits the PyO3 `_native` module.
+This example registers the same kernel explicitly so the module can also
+expose `find_implicit_path`. The search hot path for `hop_budget` runs in
+Rust over native payload structs.
 
 ## Python shape
 
@@ -216,9 +218,29 @@ result = graph.search(
 NOTE: the plugin wheel links its own copy of the `rxgraph` engine, so the
 plugin's `rxgraph` and Python wrapper versions should match.
 
+## Implicit grid
+
+The [Rust](../../crates/rxgraph/examples/infinite_graph.rs) and
+[Python](../infinite_graph.py) examples define a grid that extends east and
+north, with one blocked cell. Each passes a neighbor function to the
+[same native graph store](../../crates/rxgraph/examples/infinite_graph/grid.rs).
+The store assigns IDs as it discovers coordinates and generates outgoing
+edges only when search expands a node. The search stops at the first path
+to the goal or when it exhausts the depth limit. Both demos find a
+three-edge route with three neighbor queries.
+
+```sh
+cargo run -p rxgraph --example infinite_graph
+just test-kernel-plugin-example
+```
+
+The Python example uses the extension's `find_implicit_path` function.
+It passes a Python callback to the serial Rust search and returns a list
+of coordinate tuples, or `None` when there is no route within `max_depth`.
+
 ## Layout
 
-- `src/lib.rs` - typed kernel implementation, tests, and `rxgraph::typed_plugin!`.
+- `src/lib.rs` - typed kernel implementation, tests, and PyO3 module.
 - `python/rxgraph_hop_budget/` - tiny Python package that calls `export_api`.
 - `pyproject.toml` - maturin package config.
 - `example.py` - runnable end-to-end demo.
@@ -232,9 +254,9 @@ cargo test --manifest-path examples/rust-kernel-plugin/Cargo.toml --offline
 just test-kernel-plugin-example
 ```
 
-The `just` recipe builds `rxgraph`, builds the plugin wheel for the repo venv's
-Python interpreter, installs that exact wheel, runs `example.py`, and runs the
-plugin pytest coverage.
+The `just` recipe builds `rxgraph` and the plugin wheel for the repo venv's
+Python interpreter, installs that exact wheel, runs both Python examples, and
+runs the plugin pytest coverage.
 
 ## Native context
 

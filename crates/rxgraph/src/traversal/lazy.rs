@@ -1,17 +1,12 @@
 //! Opt-in search that evaluates the exact kernel when a possible ending is reached.
 use std::sync::Arc;
 
-use crate::{
-    EdgeId, Graph, GraphId, GraphPath, GraphRepo, Kernel, NodeId, SearchResult, SearchStats,
-};
-use anyhow::{Context, Result, bail};
+use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId};
+use anyhow::{Result, bail};
 
 use super::{
-    TargetOptions,
-    algo::GraphSearchAdapter,
-    engine::{PathEntry, RunConfig, SearchAdapter, cursor::GraphCursor},
-    kernel::PayloadCache,
-    targets::{Reverse, TargetBackend, TargetBound, build_reverse, intersect},
+    engine::{PathEntry, SearchAdapter},
+    targets::{Reverse, TargetBackend, TargetBound, intersect},
 };
 
 #[derive(Clone)]
@@ -219,187 +214,38 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
     }
 }
 
-pub(crate) fn materialize_graph_lazy<'g, S: Clone>(
+pub(crate) fn materialize_graph_lazy<'g, S, O>(
     graph: &'g Graph,
     arena: &[PathEntry<LazyState<S>>],
-    mut path: usize,
+    path: usize,
     history: bool,
-) -> Result<GraphPath<'g, S>> {
-    let state = arena[path]
-        .state()
-        .final_state
-        .as_ref()
-        .expect("completed path has exact state")
-        .clone();
-    let intermediate_states = if history {
-        Some(
-            arena[path]
-                .state()
+    project: impl Fn(&S) -> Result<O>,
+) -> Result<GraphPath<'g, O>> {
+    let completed = arena[path].state();
+    let state = project(
+        completed
+            .final_state
+            .as_ref()
+            .expect("completed path has exact state"),
+    )?;
+    let intermediate_states = history
+        .then(|| {
+            completed
                 .history
                 .as_ref()
                 .expect("history was retained")
-                .clone(),
-        )
-    } else {
-        None
-    };
-    let mut nodes = Vec::with_capacity(arena[path].depth + 1);
-    let mut edges = Vec::with_capacity(arena[path].depth);
-    loop {
-        nodes.push(
-            graph
-                .repo
-                .external_node(arena[path].node)
-                .context("path references missing node")?,
-        );
-        if let Some(edge) = arena[path].incoming_edge {
-            edges.push(
-                graph
-                    .repo
-                    .external_edge(edge)
-                    .context("path references missing edge")?,
-            );
-        }
-        match arena[path].parent {
-            Some(parent) => path = parent,
-            None => break,
-        }
-    }
-    nodes.reverse();
-    edges.reverse();
+                .iter()
+                .map(project)
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    let (nodes, edges) = super::algo::graph_path_ids(graph, arena, path, |_| Ok(()))?;
     Ok(GraphPath {
         nodes,
         edges,
         state,
         intermediate_states,
     })
-}
-
-/// A pull stream for opt-in deferred native kernel evaluation.
-pub(crate) struct LazyGraphSearchStream<'g, K: Kernel> {
-    graph: &'g Graph,
-    kernel: Option<K>,
-    cursor: GraphCursor<LazyState<K::State>, PayloadCache>,
-    reverse_run: Option<RunConfig>,
-    options: TargetOptions,
-    reverse: Option<Reverse>,
-    initialized: bool,
-    empty: bool,
-    retain_history: bool,
-    batch_size: usize,
-}
-
-impl Graph {
-    /// Starts a deferred search. The kernel and target hook must be deterministic;
-    /// callbacks on paths eliminated by target bounds may never be evaluated.
-    pub(crate) fn search_batches_lazy_with<K: Kernel + Sync>(
-        &self,
-        kernel: K,
-        run: RunConfig,
-        batch_size: usize,
-        options: TargetOptions,
-    ) -> Result<LazyGraphSearchStream<'_, K>>
-    where
-        K::State: Send + Sync,
-    {
-        if batch_size == 0 {
-            bail!("batch_size must be at least 1");
-        }
-        let empty = run.max_paths == Some(0);
-        let retain_history = run.intermediate_states;
-        let reverse_run = (options.reverse && !empty).then(|| run.clone());
-        Ok(LazyGraphSearchStream {
-            graph: self,
-            kernel: Some(kernel),
-            cursor: GraphCursor::new(run)?,
-            reverse_run,
-            options,
-            reverse: None,
-            initialized: false,
-            empty,
-            retain_history,
-            batch_size,
-        })
-    }
-    /// Materializes all paths from a deferred search.
-    pub(crate) fn search_paths_lazy_with<K: Kernel + Sync>(
-        &self,
-        kernel: K,
-        run: RunConfig,
-        options: TargetOptions,
-    ) -> Result<SearchResult<'_, K::State>>
-    where
-        K::State: Send + Sync,
-    {
-        let mut stream = self.search_batches_lazy_with(kernel, run, 1024, options)?;
-        let mut paths = Vec::new();
-        for batch in stream.by_ref() {
-            paths.extend(batch?);
-        }
-        Ok(SearchResult {
-            paths,
-            stats: stream.stats(),
-        })
-    }
-}
-impl<K: Kernel> LazyGraphSearchStream<'_, K> {
-    pub fn stats(&self) -> SearchStats {
-        self.cursor.stats()
-    }
-    pub fn close(&mut self) {
-        self.cursor.close();
-        self.reverse = None;
-        self.reverse_run = None;
-        self.kernel = None;
-    }
-    fn initialize_reverse(&mut self) -> Result<()> {
-        if self.initialized {
-            return Ok(());
-        }
-        self.initialized = true;
-        if self.empty || !self.options.reverse {
-            return Ok(());
-        }
-        if let Some(run) = self.reverse_run.take() {
-            let kernel = self.kernel.as_ref().expect("open stream has kernel");
-            self.reverse = build_reverse(self.graph, kernel, &run, true)?;
-        }
-        Ok(())
-    }
-}
-impl<'g, K: Kernel + Sync> Iterator for LazyGraphSearchStream<'g, K>
-where
-    K::State: Send + Sync,
-{
-    type Item = Result<Vec<GraphPath<'g, K::State>>>;
-    fn next(&mut self) -> Option<Self::Item> {
-        self.kernel.as_ref()?;
-        if let Err(error) = self.initialize_reverse() {
-            self.close();
-            return Some(Err(error));
-        }
-        let adapter = LazyAdapter {
-            inner: GraphSearchAdapter {
-                graph: self.graph,
-                kernel: self.kernel.as_ref()?,
-                project: |state: &K::State| Ok(state.clone()),
-                output: std::marker::PhantomData,
-            },
-            reverse: self.reverse.as_ref(),
-            retain_history: self.retain_history,
-            release_expanded: self.options.release_expanded,
-        };
-        let result = self.cursor.next_batch(&adapter, self.batch_size);
-        if result.is_err() || matches!(result, Ok(None)) {
-            self.close();
-        }
-        result.transpose()
-    }
-}
-impl<K: Kernel> Drop for LazyGraphSearchStream<'_, K> {
-    fn drop(&mut self) {
-        self.close();
-    }
 }
 
 #[cfg(test)]

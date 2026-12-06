@@ -3,7 +3,7 @@
 //! [`WeightedBudget`] accumulates an edge weight along a path and accepts an
 //! edge only while the running total stays within a budget, stopping once a
 //! target node is reached. It is registered under the name `"weighted_budget"`
-//! so it can also be built by name through [`build_kernel`](crate::build_kernel).
+//! so it can also be built by name through [`build_kernel`](crate::plugin::build_kernel).
 
 use anyhow::{Result, anyhow};
 
@@ -14,7 +14,7 @@ use crate::{
 
 /// Per-path state for [`WeightedBudget`]: the weight accumulated so far.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct BudgetState {
+struct BudgetState {
     /// Total edge weight spent along the current path.
     pub spent: u64,
 }
@@ -28,7 +28,7 @@ pub struct BudgetState {
 /// "cannot price this hop", which is safer for a budget than silently charging
 /// zero.
 #[derive(Clone, Debug)]
-pub struct WeightedBudget {
+struct WeightedBudget {
     /// Edge payload column holding the `u64` weight.
     pub weight_col: String,
     /// Maximum total weight a returned path may spend.
@@ -103,22 +103,22 @@ impl WeightedBudget {
 }
 
 // Link-time registration: makes `build_kernel("weighted_budget", ..)` work.
-crate::inventory::submit! {
-    crate::KernelEntry {
+crate::plugin::inventory::submit! {
+    crate::plugin::KernelEntry {
         name: "weighted_budget",
-        make: |params| Ok(crate::boxed_run(WeightedBudget::from_params(params)?)),
+        make: |params| Ok(crate::plugin::boxed_run(WeightedBudget::from_params(params)?)),
     }
 }
 
 #[derive(Clone, Debug)]
-pub struct WeightedBudgetTyped {
+struct WeightedBudgetTyped {
     pub weight_col: String,
     pub budget: u64,
     pub target: OwnedGraphId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BudgetEdge {
+struct BudgetEdge {
     pub weight: u64,
 }
 
@@ -176,9 +176,9 @@ impl WeightedBudgetTyped {
     }
 }
 
-crate::inventory::submit! {
-    crate::TypedKernelEntry {
+crate::plugin::inventory::submit! {
+    crate::plugin::TypedKernelEntry {
         name: "weighted_budget",
-        make: |params| Ok(crate::boxed_typed_run(WeightedBudgetTyped::from_params(params)?)),
+        make: |params| Ok(crate::plugin::boxed_typed_run(WeightedBudgetTyped::from_params(params)?)),
     }
 }

@@ -21,7 +21,7 @@ use fixture::{
     scale::{Dataset, Shape},
 };
 use heap::{CacheMode, HeapKernel, Memo};
-use rxgraph::{Kernel, RunOptions, SearchStats, TraversalStrategy};
+use rxgraph::{Kernel, SearchOptions, SearchStats, TraversalStrategy};
 use serde_json::{Value as Json, json};
 
 #[derive(Clone, Copy)]
@@ -54,7 +54,7 @@ where
     K: Kernel + Sync,
     K::State: Clone + Eq + Hash + Send + Sync + 'static,
 {
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: data.starts.clone(),
         strategy: if spec.bfs {
             TraversalStrategy::BreadthFirst
@@ -68,12 +68,12 @@ where
     macro_rules! search {
         ($kernel:expr) => {{
             if spec.eager {
-                let result = data.case.graph.search_with($kernel, run)?;
+                let result = data.case.graph.search($kernel, run)?;
                 count = result.paths.len();
                 black_box(&result.paths);
                 (Some(result.paths), result.stats)
             } else {
-                let mut stream = data.case.graph.search_batches_with($kernel, run, 1024)?;
+                let mut stream = data.case.graph.search_batches($kernel, run, 1024)?;
                 for batch in stream.by_ref() {
                     let batch = batch?;
                     count += batch.len();

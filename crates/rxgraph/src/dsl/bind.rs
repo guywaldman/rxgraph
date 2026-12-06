@@ -8,7 +8,7 @@ use crate::{
         expr::{ColumnRef, Expr},
         ops::scalar::ScalarOp,
     },
-    graph::{EDGE_DEST_COL, EDGE_SRC_COL, Graph, GraphId, GraphRepo, ID_COL, NodeId},
+    graph::{EDGE_DEST_COL, EDGE_SRC_COL, Graph, GraphId, ID_COL, NodeId},
     traversal::{EdgeCtx, Kernel, Transition},
 };
 
@@ -121,13 +121,19 @@ impl BoundColumn {
             ColumnRef::DestId => Self::DestId,
             ColumnRef::EdgeId => Self::EdgeId,
             ColumnRef::SrcField(name) if name == ID_COL => Self::SrcId,
-            ColumnRef::SrcField(name) => Self::Src(ColumnReader::bind(&graph.repo.nodes, &name)?),
+            ColumnRef::SrcField(name) => {
+                Self::Src(ColumnReader::bind(graph.node_payloads(), &name)?)
+            }
             ColumnRef::DestField(name) if name == ID_COL => Self::DestId,
-            ColumnRef::DestField(name) => Self::Dest(ColumnReader::bind(&graph.repo.nodes, &name)?),
+            ColumnRef::DestField(name) => {
+                Self::Dest(ColumnReader::bind(graph.node_payloads(), &name)?)
+            }
             ColumnRef::EdgeField(name) if name == ID_COL => Self::EdgeId,
             ColumnRef::EdgeField(name) if name == EDGE_SRC_COL => Self::SrcId,
             ColumnRef::EdgeField(name) if name == EDGE_DEST_COL => Self::DestId,
-            ColumnRef::EdgeField(name) => Self::Edge(ColumnReader::bind(&graph.repo.edges, &name)?),
+            ColumnRef::EdgeField(name) => {
+                Self::Edge(ColumnReader::bind(graph.edge_payloads(), &name)?)
+            }
             ColumnRef::State(name) => state_index(names, &name)
                 .map(Self::State)
                 .unwrap_or(Self::MissingState),

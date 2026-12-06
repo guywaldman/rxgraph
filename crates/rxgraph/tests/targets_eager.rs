@@ -1,7 +1,7 @@
 use anyhow::Result;
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Graph, Kernel, MemoizableKernel, NodeId, RunOptions, TargetCtx, TargetOptions,
+    EdgeCtx, Graph, Kernel, MemoizableKernel, NodeId, SearchOptions, TargetCtx, TargetOptions,
     Transition, TraversalStrategy,
 };
 use std::borrow::Cow;
@@ -10,7 +10,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-fn optimized(run: RunOptions, options: TargetOptions) -> rxgraph::NativeRunOptions {
+fn optimized(run: SearchOptions, options: TargetOptions) -> SearchOptions {
     run.with_optimizations(options)
 }
 
@@ -37,21 +37,21 @@ impl Kernel for HookSpy {
 fn native_search_uses_target_hooks_only_when_options_are_requested() -> Result<()> {
     let graph = graph()?;
     let hooks = Arc::new(AtomicUsize::new(0));
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         parallel: false,
         ..Default::default()
     };
-    let baseline = graph.search_paths_with(HookSpy(Arc::clone(&hooks)), run.clone())?;
+    let baseline = graph.search(HookSpy(Arc::clone(&hooks)), run.clone())?;
     assert_eq!(baseline.paths.len(), 3);
     assert_eq!(hooks.load(Ordering::Relaxed), 0);
-    let tuned = graph.search_paths_with(
+    let tuned = graph.search(
         HookSpy(Arc::clone(&hooks)),
         optimized(run.clone(), TargetOptions::default()),
     )?;
     assert_eq!(tuned.paths, baseline.paths);
     assert!(hooks.swap(0, Ordering::Relaxed) > 0);
-    let mut stream = graph.search_batches_with(HookSpy(Arc::clone(&hooks)), run, 1)?;
+    let mut stream = graph.search_batches(HookSpy(Arc::clone(&hooks)), run, 1)?;
     let mut count = 0;
     for batch in stream.by_ref() {
         count += batch?.len();
@@ -65,19 +65,19 @@ fn native_search_uses_target_hooks_only_when_options_are_requested() -> Result<(
 fn first_search_honors_optimization_options_and_keeps_canonical_result() -> Result<()> {
     let graph = graph()?;
     let hooks = Arc::new(AtomicUsize::new(0));
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         parallel: true,
         ..Default::default()
     };
-    let expected = graph.search_first_with(HookSpy(Arc::clone(&hooks)), run.clone())?;
+    let expected = graph.search_first(HookSpy(Arc::clone(&hooks)), run.clone())?;
     assert_eq!(hooks.load(Ordering::Relaxed), 0);
     let options = TargetOptions {
         evaluation: rxgraph::Evaluation::Lazy,
         reverse: true,
         ..Default::default()
     };
-    let actual = graph.search_first_with(HookSpy(Arc::clone(&hooks)), optimized(run, options))?;
+    let actual = graph.search_first(HookSpy(Arc::clone(&hooks)), optimized(run, options))?;
     assert_eq!(actual.path, expected.path);
     assert!(hooks.load(Ordering::Relaxed) > 0);
     Ok(())
@@ -121,7 +121,7 @@ impl Kernel for K {
     }
 }
 fn graph() -> Result<Graph> {
-    Graph::new(
+    Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2, 3, 4, 5, 6]),
@@ -140,7 +140,7 @@ fn targeted_eager_matches_ordinary_search_with_cycles_and_intermediate_targets()
         for visits in [1, 2] {
             for history in [false, true] {
                 for limit in [None, Some(0), Some(1), Some(2), Some(20)] {
-                    let run = RunOptions {
+                    let run = SearchOptions {
                         start_nodes: vec![0u64.into()],
                         strategy,
                         parallel: false,
@@ -150,7 +150,7 @@ fn targeted_eager_matches_ordinary_search_with_cycles_and_intermediate_targets()
                         max_paths: limit,
                         ..Default::default()
                     };
-                    let expected = graph.search_paths_with(K, run.clone())?.paths;
+                    let expected = graph.search(K, run.clone())?.paths;
                     for reverse in [false, true] {
                         for release_expanded in [false, true] {
                             let options = TargetOptions {
@@ -158,15 +158,13 @@ fn targeted_eager_matches_ordinary_search_with_cycles_and_intermediate_targets()
                                 release_expanded,
                                 ..Default::default()
                             };
-                            let actual = graph
-                                .search_paths_with(K, optimized(run.clone(), options))?
-                                .paths;
+                            let actual = graph.search(K, optimized(run.clone(), options))?.paths;
                             assert_eq!(
                                 actual, expected,
                                 "{strategy:?} visits={visits} history={history} limit={limit:?} reverse={reverse} release={release_expanded}"
                             );
                             let mut stream =
-                                graph.search_batches_with(K, optimized(run.clone(), options), 1)?;
+                                graph.search_batches(K, optimized(run.clone(), options), 1)?;
                             let mut streamed = Vec::new();
                             for batch in stream.by_ref() {
                                 streamed.extend(batch?);
@@ -201,7 +199,7 @@ impl Kernel for Count {
 fn reverse_stream_is_lazy_and_zero_limit_does_no_kernel_work() -> Result<()> {
     let graph = graph()?;
     let calls = Arc::new(AtomicUsize::new(0));
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         max_paths: Some(0),
         ..Default::default()
@@ -211,7 +209,7 @@ fn reverse_stream_is_lazy_and_zero_limit_does_no_kernel_work() -> Result<()> {
         release_expanded: false,
         ..Default::default()
     };
-    let mut stream = graph.search_batches_with(
+    let mut stream = graph.search_batches(
         Count(Arc::clone(&calls)),
         optimized(run.clone(), options),
         1,
@@ -221,7 +219,7 @@ fn reverse_stream_is_lazy_and_zero_limit_does_no_kernel_work() -> Result<()> {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert!(
         graph
-            .search_paths_with(Count(Arc::clone(&calls)), optimized(run, options))?
+            .search(Count(Arc::clone(&calls)), optimized(run, options))?
             .paths
             .is_empty()
     );
@@ -274,7 +272,7 @@ impl MemoizableKernel for Reconverging {
 }
 #[test]
 fn reverse_intersects_each_reconverging_paths_own_target_bound() -> Result<()> {
-    let graph = Graph::new(
+    let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4, 5]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2, 3, 4, 5]),
@@ -286,7 +284,7 @@ fn reverse_intersects_each_reconverging_paths_own_target_bound() -> Result<()> {
         TraversalStrategy::DepthFirst,
         TraversalStrategy::BreadthFirst,
     ] {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into()],
             strategy,
             parallel: false,
@@ -294,11 +292,11 @@ fn reverse_intersects_each_reconverging_paths_own_target_bound() -> Result<()> {
         };
         let calls = Arc::new(AtomicUsize::new(0));
         let expected = graph
-            .search_paths_with(Reconverging(Arc::clone(&calls)), run.clone())?
+            .search(Reconverging(Arc::clone(&calls)), run.clone())?
             .paths;
         calls.store(0, Ordering::Relaxed);
         let paths = graph
-            .search_paths_with(
+            .search(
                 Reconverging(Arc::clone(&calls)),
                 optimized(
                     run,
@@ -319,7 +317,7 @@ fn reverse_intersects_each_reconverging_paths_own_target_bound() -> Result<()> {
 
 #[test]
 fn target_refinement_composes_with_memoization() -> Result<()> {
-    let graph = Graph::new(
+    let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4, 5]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2, 3, 4, 5]),
@@ -336,7 +334,7 @@ fn target_refinement_composes_with_memoization() -> Result<()> {
         TraversalStrategy::DepthFirst,
         TraversalStrategy::BreadthFirst,
     ] {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into(); 8],
             strategy,
             parallel: false,
@@ -344,14 +342,14 @@ fn target_refinement_composes_with_memoization() -> Result<()> {
         };
         let calls = Arc::new(AtomicUsize::new(0));
         let expected = graph
-            .search_paths_with(
+            .search(
                 Reconverging(Arc::clone(&calls)),
                 optimized(run.clone(), options),
             )?
             .paths;
         let baseline = calls.swap(0, Ordering::Relaxed);
         let paths = graph
-            .search_paths_with(
+            .search(
                 Reconverging(Arc::clone(&calls)).memoized(128),
                 optimized(run, options),
             )?
@@ -383,7 +381,7 @@ impl Kernel for ManyTargets {
 }
 #[test]
 fn many_targets_use_conservative_reverse_fallback() -> Result<()> {
-    let graph = Graph::new(
+    let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
@@ -391,14 +389,14 @@ fn many_targets_use_conservative_reverse_fallback() -> Result<()> {
             ("dest", UInt64, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
         )?,
     )?;
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         parallel: false,
         ..Default::default()
     };
-    let expected = graph.search_paths_with(ManyTargets, run.clone())?.paths;
+    let expected = graph.search(ManyTargets, run.clone())?.paths;
     let actual = graph
-        .search_paths_with(
+        .search(
             ManyTargets,
             optimized(
                 run,
@@ -444,7 +442,7 @@ fn empty_initial_targets_skip_exact_kernel_work() -> Result<()> {
         for evaluation in [rxgraph::Evaluation::Incremental, rxgraph::Evaluation::Lazy] {
             for reverse in [false, true] {
                 let calls = Arc::new(AtomicUsize::new(0));
-                let run = RunOptions {
+                let run = SearchOptions {
                     start_nodes: vec![0u64.into()],
                     strategy,
                     parallel: false,
@@ -457,10 +455,7 @@ fn empty_initial_targets_skip_exact_kernel_work() -> Result<()> {
                 };
                 assert!(
                     graph
-                        .search_paths_with(
-                            EmptyTargets(Arc::clone(&calls)),
-                            optimized(run, options)
-                        )?
+                        .search(EmptyTargets(Arc::clone(&calls)), optimized(run, options))?
                         .paths
                         .is_empty()
                 );
@@ -500,19 +495,19 @@ impl Kernel for PreOnly {
 #[test]
 fn child_independent_bounds_skip_post_transition_hooks() -> Result<()> {
     let graph = graph()?;
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         parallel: false,
         ..Default::default()
     };
-    let expected = graph.search_paths_with(K, run.clone())?.paths;
+    let expected = graph.search(K, run.clone())?.paths;
     for evaluation in [rxgraph::Evaluation::Incremental, rxgraph::Evaluation::Lazy] {
         let run = run.clone().with_optimizations(TargetOptions {
             evaluation,
             reverse: true,
             ..Default::default()
         });
-        assert_eq!(graph.search_paths_with(PreOnly, run)?.paths, expected);
+        assert_eq!(graph.search(PreOnly, run)?.paths, expected);
     }
     Ok(())
 }

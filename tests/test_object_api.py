@@ -16,7 +16,7 @@ def test_from_edges_algorithms_return_labels() -> None:
     assert graph.dfs("a") == ["a", "b", "d", "c"]
     assert graph.shortest_path("a", "d") == ["a", "b", "d"]
     assert graph.shortest_path("d", "a") is None
-    assert graph.reachable_nodes("isolated") == ["isolated"]
+    assert graph.bfs("isolated") == ["isolated"]
     assert graph.weakly_connected_components() == [["a", "b", "c", "d"], ["isolated"]]
 
 
@@ -30,7 +30,7 @@ def test_digraph_from_edges_traverses_both_directions() -> None:
     assert graph.edge_count == 4
     assert graph.shortest_path("c", "a") == ["c", "b", "a"]
     assert graph.shortest_path("a", "c") == ["a", "b", "c"]
-    assert graph.reachable_nodes("isolated") == ["isolated"]
+    assert graph.bfs("isolated") == ["isolated"]
 
 
 def test_from_edges_accepts_integer_labels_that_are_not_internal_ids() -> None:

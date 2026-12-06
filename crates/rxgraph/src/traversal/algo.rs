@@ -1,128 +1,70 @@
-use std::{marker::PhantomData, time::Duration};
+use std::marker::PhantomData;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use crate::{
-    graph::{EdgeId, Graph, GraphRepo, NodeId, OwnedGraphId},
+    DslKernel, StateRow,
+    graph::{EdgeId, Graph, NodeId},
     traversal::{
-        EdgeCtx, FirstResult, GraphPath, Kernel, SearchResult, Transition,
-        config::{TraversalConfig, TraversalStrategy},
-        engine::{self, PathEntry, RunConfig, SearchAdapter},
+        EdgeCtx, FirstResult, GraphPath, Kernel, SearchOptions, SearchResult, Transition,
+        engine::{self, PathEntry, SearchAdapter},
         kernel::PayloadCache,
     },
 };
 
-/// Execution knobs for a native [`Kernel`] search.
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A kernel accepted by graph search.
 ///
-/// This carries everything needed to drive a search except the kernel itself.
-/// The DSL entry point [`Graph::search`] builds one of these from a
-/// [`TraversalConfig`] and delegates to [`Graph::search_with`].
-#[derive(Debug, Clone)]
-pub struct RunOptions {
-    /// External node IDs where traversal starts.
-    pub start_nodes: Vec<OwnedGraphId>,
-    /// Maximum accepted-edge depth. `None` means unbounded.
-    pub max_depth: Option<usize>,
-    /// Maximum returned path count. Treated as a soft early-stop limit under
-    /// parallel traversal; the returned vector is truncated exactly.
-    pub max_paths: Option<usize>,
-    /// Wall-clock budget from the start of the search, including time between stream pulls.
-    /// Expiry returns [`super::SearchTimeout`]. The default is unlimited.
-    pub timeout: Option<Duration>,
-    /// Search order.
-    pub strategy: TraversalStrategy,
-    /// Maximum occurrences of any node inside one path. Must be at least one.
-    pub max_visits_per_node: usize,
-    /// Whether Rayon-backed parallel traversal is enabled.
-    pub parallel: bool,
-    /// Whether returned paths include per-node state history.
-    pub intermediate_states: bool,
-    /// Whether to report search progress on stderr.
-    pub progress: bool,
-}
+/// Implement [`Kernel`] for a Rust kernel, or pass a [`DslKernel`].
+pub trait SearchKernel: sealed::Sealed {
+    /// The state returned with each path.
+    type State;
 
-impl Default for RunOptions {
-    fn default() -> Self {
-        Self {
-            start_nodes: Vec::new(),
-            max_depth: None,
-            max_paths: None,
-            timeout: None,
-            strategy: TraversalStrategy::default(),
-            max_visits_per_node: 1,
-            parallel: true,
-            intermediate_states: false,
-            progress: false,
-        }
-    }
-}
-
-/// Run options with opt-in native graph traversal optimizations.
-#[derive(Debug, Clone)]
-pub struct NativeRunOptions {
-    pub(crate) run: RunOptions,
-    pub(crate) optimizations: Option<super::TargetOptions>,
-}
-
-impl From<RunOptions> for NativeRunOptions {
-    fn from(run: RunOptions) -> Self {
-        Self {
-            run,
-            optimizations: None,
-        }
-    }
-}
-
-impl NativeRunOptions {
-    pub(super) fn start(self) -> (RunConfig, Option<super::TargetOptions>) {
-        (self.run.into(), self.optimizations)
-    }
-}
-
-impl RunOptions {
-    /// Enables target-aware native graph traversal with the specified settings.
-    pub fn with_optimizations(self, optimizations: super::TargetOptions) -> NativeRunOptions {
-        NativeRunOptions {
-            run: self,
-            optimizations: Some(optimizations),
-        }
-    }
+    #[doc(hidden)]
+    fn run(self, graph: &Graph, options: SearchOptions) -> Result<SearchResult<'_, Self::State>>;
 }
 
 impl Graph {
-    /// Runs a configured DSL traversal and materializes matching paths.
+    /// Searches from the configured start nodes with a Rust or DSL kernel.
     ///
-    /// Start nodes are resolved from external IDs to compact internal IDs before
-    /// search. Returned paths are materialized back to external IDs after `stop`
-    /// accepts a path.
-    pub fn search(&self, config: TraversalConfig) -> Result<SearchResult<'_>> {
-        let TraversalConfig {
-            kernel,
-            start_nodes,
-            max_depth,
-            max_paths,
-            timeout,
-            strategy,
-            max_visits_per_node,
-            parallel,
-            intermediate_states,
-            progress,
-        } = config;
-        let run = RunConfig::from(RunOptions {
-            start_nodes,
-            max_depth,
-            max_paths,
-            timeout,
-            strategy,
-            max_visits_per_node,
-            parallel,
-            intermediate_states,
-            progress,
-        });
+    /// Returned paths use external graph IDs. Rust kernels are statically
+    /// dispatched, and a DSL kernel binds its expressions once per search.
+    pub fn search<K: SearchKernel>(
+        &self,
+        kernel: K,
+        options: SearchOptions,
+    ) -> Result<SearchResult<'_, K::State>> {
+        kernel.run(self, options)
+    }
+
+    /// Returns the shallowest matching path in stable start and edge order.
+    pub fn search_first<K: SearchKernel>(
+        &self,
+        kernel: K,
+        options: SearchOptions,
+    ) -> Result<FirstResult<'_, K::State>> {
+        Ok(self.search(kernel, options.first())?.into_first())
+    }
+}
+
+impl sealed::Sealed for DslKernel {}
+
+impl SearchKernel for DslKernel {
+    type State = StateRow;
+
+    fn run(self, graph: &Graph, options: SearchOptions) -> Result<SearchResult<'_>> {
+        let (run, optimizations) = options.start();
+        ensure!(
+            optimizations.is_none(),
+            "target optimizations require a native kernel"
+        );
         run.deadline.check()?;
-        let kernel = kernel.bind(self)?;
+        let kernel = self.bind(graph)?;
         let adapter = GraphSearchAdapter {
-            graph: self,
+            graph,
             kernel: &kernel,
             project: |state: &crate::dsl::StateValues| Ok(kernel.state_row(state)),
             output: PhantomData,
@@ -133,75 +75,29 @@ impl Graph {
             stats: result.stats,
         })
     }
+}
 
-    /// Explicit path-enumeration entrypoint.
-    pub fn search_paths(&self, config: TraversalConfig) -> Result<SearchResult<'_>> {
-        self.search(config)
-    }
+impl<K: Kernel + Sync> sealed::Sealed for K where K::State: Send + Sync + Clone {}
 
-    /// Returns the canonical shallowest path, using stable start and edge order.
-    pub fn search_first(&self, mut config: TraversalConfig) -> Result<FirstResult<'_>> {
-        config.max_paths = Some(1);
-        config.strategy = TraversalStrategy::BreadthFirst;
-        config.parallel = false;
-        Ok(self.search_paths(config)?.into_first())
-    }
+impl<K: Kernel + Sync> SearchKernel for K
+where
+    K::State: Send + Sync + Clone,
+{
+    type State = K::State;
 
-    /// Runs a native [`Kernel`] traversal and returns typed matching paths.
-    ///
-    /// The engine is monomorphized over `K`, so per-edge kernel calls are
-    /// statically dispatched.
-    pub fn search_paths_with<K: Kernel + Sync>(
-        &self,
-        kernel: K,
-        run: impl Into<NativeRunOptions>,
-    ) -> Result<SearchResult<'_, K::State>>
-    where
-        K::State: Send + Sync + Clone,
-    {
-        let (run, optimizations) = run.into().start();
-        if let Some(options) = optimizations {
-            return self.search_paths_optimized_with(kernel, run, options);
-        }
+    fn run(self, graph: &Graph, options: SearchOptions) -> Result<SearchResult<'_, K::State>> {
+        let (run, optimizations) = options.start();
         let adapter = GraphSearchAdapter {
-            graph: self,
-            kernel: &kernel,
+            graph,
+            kernel: &self,
             project: |state: &K::State| Ok(state.clone()),
             output: PhantomData,
         };
-        let result = engine::search(&adapter, run)?;
+        let result = super::targets::search(adapter, run, optimizations)?;
         Ok(SearchResult {
             paths: result.paths,
             stats: result.stats,
         })
-    }
-
-    /// Returns the canonical shallowest typed path.
-    pub fn search_first_with<K: Kernel + Sync>(
-        &self,
-        kernel: K,
-        run: impl Into<NativeRunOptions>,
-    ) -> Result<FirstResult<'_, K::State>>
-    where
-        K::State: Send + Sync + Clone,
-    {
-        let mut run = run.into();
-        run.run.max_paths = Some(1);
-        run.run.strategy = TraversalStrategy::BreadthFirst;
-        run.run.parallel = false;
-        Ok(self.search_paths_with(kernel, run)?.into_first())
-    }
-
-    /// Compatibility alias for [`Graph::search_paths_with`].
-    pub fn search_with<K: Kernel + Sync>(
-        &self,
-        kernel: K,
-        run: impl Into<NativeRunOptions>,
-    ) -> Result<SearchResult<'_, K::State>>
-    where
-        K::State: Send + Sync + Clone,
-    {
-        self.search_paths_with(kernel, run)
     }
 }
 
@@ -283,41 +179,18 @@ where
 pub(crate) fn materialize_path<'g, S, O>(
     graph: &'g Graph,
     arena: &[PathEntry<S>],
-    mut path: usize,
+    path: usize,
     intermediate_states: bool,
     project: impl Fn(&S) -> Result<O>,
 ) -> Result<GraphPath<'g, O>> {
-    let mut nodes = Vec::with_capacity(arena[path].depth + 1);
-    let mut edges = Vec::with_capacity(arena[path].depth);
     let state = project(arena[path].state())?;
-    let mut states = intermediate_states.then(|| Vec::with_capacity(nodes.capacity()));
-
-    loop {
-        nodes.push(
-            graph
-                .repo
-                .external_node(arena[path].node)
-                .context("path references missing node")?,
-        );
-        if let Some(edge) = arena[path].incoming_edge {
-            edges.push(
-                graph
-                    .repo
-                    .external_edge(edge)
-                    .context("path references missing edge")?,
-            );
-        }
+    let mut states = intermediate_states.then(|| Vec::with_capacity(arena[path].depth + 1));
+    let (nodes, edges) = graph_path_ids(graph, arena, path, |entry| {
         if let Some(states) = &mut states {
-            states.push(project(arena[path].state())?);
+            states.push(project(entry.state())?);
         }
-        match arena[path].parent {
-            Some(parent) => path = parent,
-            None => break,
-        }
-    }
-
-    nodes.reverse();
-    edges.reverse();
+        Ok(())
+    })?;
     if let Some(states) = &mut states {
         states.reverse();
     }
@@ -326,6 +199,31 @@ pub(crate) fn materialize_path<'g, S, O>(
         edges,
         state,
         intermediate_states: states,
+    })
+}
+
+pub(super) fn graph_path_ids<'g, S>(
+    graph: &'g Graph,
+    arena: &[PathEntry<S>],
+    path: usize,
+    mut capture: impl FnMut(&PathEntry<S>) -> Result<()>,
+) -> Result<(Vec<crate::GraphId<'g>>, Vec<crate::GraphId<'g>>)> {
+    engine::collect_path(arena, path, |entry| {
+        let node = graph
+            .repo
+            .external_node(entry.node)
+            .context("path references missing node")?;
+        let edge = entry
+            .incoming_edge
+            .map(|edge| {
+                graph
+                    .repo
+                    .external_edge(edge)
+                    .context("path references missing edge")
+            })
+            .transpose()?;
+        capture(entry)?;
+        Ok((node, edge))
     })
 }
 
@@ -343,10 +241,7 @@ mod tests {
     use crate::{
         dsl::{DslExpr as e, DslKernel, Value},
         graph::{EDGE_DEST_COL, EDGE_SRC_COL, GraphId, ID_COL, Repo},
-        traversal::{
-            SearchStats,
-            config::{TraversalConfigBuilder, TraversalStrategy},
-        },
+        traversal::{SearchStats, TraversalStrategy},
     };
 
     fn graph() -> Graph {
@@ -451,15 +346,14 @@ mod tests {
             ],
         )
         .unwrap();
-        Graph::new(nodes, edges).unwrap()
+        Graph::from_arrow(nodes, edges).unwrap()
     }
 
-    fn traversal(visit: e, stop: e) -> TraversalConfig {
-        TraversalConfigBuilder::new(DslKernel::new(visit, [], stop, []))
-            .with_start_nodes(["a".to_string()])
-            .with_strategy(TraversalStrategy::BreadthFirst)
-            .with_parallelism(false)
-            .build()
+    fn traversal() -> SearchOptions {
+        SearchOptions {
+            parallel: false,
+            ..SearchOptions::new(["a"])
+        }
     }
 
     fn path_set(result: &SearchResult<'_>) -> Vec<Vec<String>> {
@@ -494,10 +388,15 @@ mod tests {
     fn returns_stopped_paths() {
         let graph = graph();
         let result = graph
-            .search(traversal(
-                e::bool_lit(true),
-                e::dest("kind").eq(e::string_lit("end")),
-            ))
+            .search(
+                DslKernel::new(
+                    e::bool_lit(true),
+                    [],
+                    e::dest("kind").eq(e::string_lit("end")),
+                    [],
+                ),
+                traversal(),
+            )
             .unwrap();
         assert_eq!(result.paths.len(), 2);
         assert_eq!(
@@ -528,15 +427,18 @@ mod tests {
 
     #[test]
     fn filters_edges_and_limits_depth() {
-        let config =
-            TraversalConfigBuilder::new(DslKernel::new(e::edge("ok"), [], e::bool_lit(true), []))
-                .with_start_nodes(["a".to_string()])
-                .with_max_depth(1)
-                .with_parallelism(false)
-                .build();
+        let (kernel, options) = (
+            DslKernel::new(e::edge("ok"), [], e::bool_lit(true), []),
+            SearchOptions {
+                max_depth: Some(1),
+                parallel: false,
+                strategy: TraversalStrategy::DepthFirst,
+                ..SearchOptions::new(["a".to_string()])
+            },
+        );
 
         let graph = graph();
-        let result = graph.search(config).unwrap();
+        let result = graph.search(kernel, options).unwrap();
         assert_eq!(
             result
                 .paths
@@ -563,11 +465,12 @@ mod tests {
         let graph = graph();
         let without_history = graph
             .search(
-                TraversalConfigBuilder::new(kernel.clone())
-                    .with_start_nodes(["a".to_string()])
-                    .with_strategy(TraversalStrategy::BreadthFirst)
-                    .with_parallelism(false)
-                    .build(),
+                kernel.clone(),
+                SearchOptions {
+                    strategy: TraversalStrategy::BreadthFirst,
+                    parallel: false,
+                    ..SearchOptions::new(["a".to_string()])
+                },
             )
             .unwrap();
 
@@ -576,12 +479,13 @@ mod tests {
 
         let with_history = graph
             .search(
-                TraversalConfigBuilder::new(kernel)
-                    .with_start_nodes(["a".to_string()])
-                    .with_strategy(TraversalStrategy::BreadthFirst)
-                    .with_parallelism(false)
-                    .with_intermediate_states(true)
-                    .build(),
+                kernel,
+                SearchOptions {
+                    strategy: TraversalStrategy::BreadthFirst,
+                    parallel: false,
+                    intermediate_states: true,
+                    ..SearchOptions::new(["a".to_string()])
+                },
             )
             .unwrap();
 
@@ -601,7 +505,10 @@ mod tests {
     fn rejects_revisits_by_default() {
         let graph = graph();
         let result = graph
-            .search(traversal(e::bool_lit(true), e::bool_lit(false)))
+            .search(
+                DslKernel::new(e::bool_lit(true), [], e::bool_lit(false), []),
+                traversal(),
+            )
             .unwrap();
         assert!(result.paths.is_empty());
         assert_eq!(result.stats.skipped_revisits, 1);
@@ -611,32 +518,35 @@ mod tests {
     #[test]
     fn max_visits_counts_total_occurrences_and_rejects_zero() {
         let graph = graph();
-        let config = TraversalConfigBuilder::new(DslKernel::new(
-            e::bool_lit(true),
-            [],
-            e::dest_id().eq(e::string_lit("a")),
-            [],
-        ))
-        .with_start_nodes(["a"])
-        .with_max_depth(2)
-        .with_max_visits_per_node(2)
-        .with_parallelism(false)
-        .build();
-        let result = graph.search_paths(config).unwrap();
+        let (kernel, options) = (
+            DslKernel::new(
+                e::bool_lit(true),
+                [],
+                e::dest_id().eq(e::string_lit("a")),
+                [],
+            ),
+            SearchOptions {
+                max_depth: Some(2),
+                max_visits_per_node: 2,
+                parallel: false,
+                strategy: TraversalStrategy::DepthFirst,
+                ..SearchOptions::new(["a"])
+            },
+        );
+        let result = graph.search(kernel, options).unwrap();
         assert_eq!(path_set(&result), vec![vec!["a", "b", "a"]]);
 
-        let invalid = TraversalConfigBuilder::new(DslKernel::new(
-            e::bool_lit(true),
-            [],
-            e::bool_lit(false),
-            [],
-        ))
-        .with_start_nodes(["a"])
-        .with_max_visits_per_node(0)
-        .build();
+        let (kernel, invalid_options) = (
+            DslKernel::new(e::bool_lit(true), [], e::bool_lit(false), []),
+            SearchOptions {
+                max_visits_per_node: 0,
+                strategy: TraversalStrategy::DepthFirst,
+                ..SearchOptions::new(["a"])
+            },
+        );
         assert!(
             graph
-                .search_paths(invalid)
+                .search(kernel, invalid_options)
                 .unwrap_err()
                 .to_string()
                 .contains("max_visits_per_node")
@@ -646,21 +556,25 @@ mod tests {
     #[test]
     fn search_first_is_canonical_bfs() {
         let graph = branching_graph();
-        let config = || {
-            TraversalConfigBuilder::new(DslKernel::new(
-                e::bool_lit(true),
-                [],
-                e::dest("kind").eq(e::string_lit("end")),
-                [],
-            ))
-            .with_start_nodes(["s"])
-            .with_strategy(TraversalStrategy::DepthFirst)
-            .with_parallelism(true)
-            .build()
+        let search = || {
+            (
+                DslKernel::new(
+                    e::bool_lit(true),
+                    [],
+                    e::dest("kind").eq(e::string_lit("end")),
+                    [],
+                ),
+                SearchOptions {
+                    strategy: TraversalStrategy::DepthFirst,
+                    parallel: true,
+                    ..SearchOptions::new(["s"])
+                },
+            )
         };
 
         for _ in 0..4 {
-            let first = graph.search_first(config()).unwrap().path.unwrap();
+            let (kernel, options) = search();
+            let first = graph.search_first(kernel, options).unwrap().path.unwrap();
             assert_eq!(
                 first.nodes,
                 vec![GraphId::Str("s"), GraphId::Str("c"), GraphId::Str("z")]
@@ -678,14 +592,16 @@ mod tests {
             let first = pool
                 .install(|| {
                     graph.search_first(
-                        TraversalConfigBuilder::new(DslKernel::new(
+                        DslKernel::new(
                             e::bool_lit(true),
                             [],
                             e::dest("kind").eq(e::string_lit("end")),
                             [],
-                        ))
-                        .with_start_nodes(starts.iter().copied())
-                        .build(),
+                        ),
+                        SearchOptions {
+                            strategy: TraversalStrategy::DepthFirst,
+                            ..SearchOptions::new(starts.iter().copied())
+                        },
                     )
                 })
                 .unwrap()
@@ -697,18 +613,22 @@ mod tests {
 
     #[test]
     fn reports_unknown_start_node() {
-        let config = TraversalConfigBuilder::new(DslKernel::new(
-            e::bool_lit(true),
-            [],
-            e::bool_lit(true),
-            [("x".to_string(), Value::U64(0))],
-        ))
-        .with_start_nodes(["missing".to_string()])
-        .build();
+        let (kernel, options) = (
+            DslKernel::new(
+                e::bool_lit(true),
+                [],
+                e::bool_lit(true),
+                [("x".to_string(), Value::U64(0))],
+            ),
+            SearchOptions {
+                strategy: TraversalStrategy::DepthFirst,
+                ..SearchOptions::new(["missing".to_string()])
+            },
+        );
 
         assert!(
             graph()
-                .search(config)
+                .search(kernel, options)
                 .unwrap_err()
                 .to_string()
                 .contains("unknown start node")
@@ -720,16 +640,12 @@ mod tests {
         let graph = integer_graph();
         let result = graph
             .search(
-                TraversalConfigBuilder::new(DslKernel::new(
-                    e::bool_lit(true),
-                    [],
-                    e::dest_id().eq(e::uint_lit(3)),
-                    [],
-                ))
-                .with_start_nodes([1u64])
-                .with_strategy(TraversalStrategy::BreadthFirst)
-                .with_parallelism(false)
-                .build(),
+                DslKernel::new(e::bool_lit(true), [], e::dest_id().eq(e::uint_lit(3)), []),
+                SearchOptions {
+                    strategy: TraversalStrategy::BreadthFirst,
+                    parallel: false,
+                    ..SearchOptions::new([1u64])
+                },
             )
             .unwrap();
 
@@ -748,10 +664,15 @@ mod tests {
     fn string_special_id_columns_work() {
         let graph = graph();
         let result = graph
-            .search(traversal(
-                e::edge_id().ne(e::string_lit("ac")),
-                e::dest_id().eq(e::string_lit("d")),
-            ))
+            .search(
+                DslKernel::new(
+                    e::edge_id().ne(e::string_lit("ac")),
+                    [],
+                    e::dest_id().eq(e::string_lit("d")),
+                    [],
+                ),
+                traversal(),
+            )
             .unwrap();
 
         assert_eq!(path_set(&result), vec![vec!["a", "b", "d"]]);
@@ -768,20 +689,22 @@ mod tests {
         );
         let serial = graph
             .search(
-                TraversalConfigBuilder::new(base.clone())
-                    .with_start_nodes(["s".to_string()])
-                    .with_strategy(TraversalStrategy::BreadthFirst)
-                    .with_parallelism(false)
-                    .build(),
+                base.clone(),
+                SearchOptions {
+                    strategy: TraversalStrategy::BreadthFirst,
+                    parallel: false,
+                    ..SearchOptions::new(["s".to_string()])
+                },
             )
             .unwrap();
         let parallel = graph
             .search(
-                TraversalConfigBuilder::new(base)
-                    .with_start_nodes(["s".to_string()])
-                    .with_strategy(TraversalStrategy::BreadthFirst)
-                    .with_parallelism(true)
-                    .build(),
+                base,
+                SearchOptions {
+                    strategy: TraversalStrategy::BreadthFirst,
+                    parallel: true,
+                    ..SearchOptions::new(["s".to_string()])
+                },
             )
             .unwrap();
 
@@ -816,20 +739,22 @@ mod tests {
         ] {
             let serial = graph
                 .search(
-                    TraversalConfigBuilder::new(kernel())
-                        .with_start_nodes(start_nodes.clone())
-                        .with_strategy(strategy)
-                        .with_parallelism(false)
-                        .build(),
+                    kernel(),
+                    SearchOptions {
+                        strategy,
+                        parallel: false,
+                        ..SearchOptions::new(start_nodes.clone())
+                    },
                 )
                 .unwrap();
             let parallel = graph
                 .search(
-                    TraversalConfigBuilder::new(kernel())
-                        .with_start_nodes(start_nodes.clone())
-                        .with_strategy(strategy)
-                        .with_parallelism(true)
-                        .build(),
+                    kernel(),
+                    SearchOptions {
+                        strategy,
+                        parallel: true,
+                        ..SearchOptions::new(start_nodes.clone())
+                    },
                 )
                 .unwrap();
 
@@ -848,17 +773,18 @@ mod tests {
         let graph = branching_graph();
         let result = graph
             .search(
-                TraversalConfigBuilder::new(DslKernel::new(
+                DslKernel::new(
                     e::bool_lit(true),
                     [],
                     e::dest("kind").eq(e::string_lit("end")),
                     [],
-                ))
-                .with_start_nodes(["s".to_string()])
-                .with_strategy(TraversalStrategy::BreadthFirst)
-                .with_max_paths(2)
-                .with_parallelism(true)
-                .build(),
+                ),
+                SearchOptions {
+                    strategy: TraversalStrategy::BreadthFirst,
+                    max_paths: Some(2),
+                    parallel: true,
+                    ..SearchOptions::new(["s".to_string()])
+                },
             )
             .unwrap();
 
@@ -870,16 +796,17 @@ mod tests {
         let graph = branching_graph();
         let result = graph
             .search(
-                TraversalConfigBuilder::new(DslKernel::new(
+                DslKernel::new(
                     e::bool_lit(true),
                     [],
                     e::dest("kind").eq(e::string_lit("end")),
                     [],
-                ))
-                .with_start_nodes(["s".to_string()])
-                .with_strategy(TraversalStrategy::DepthFirst)
-                .with_parallelism(true)
-                .build(),
+                ),
+                SearchOptions {
+                    strategy: TraversalStrategy::DepthFirst,
+                    parallel: true,
+                    ..SearchOptions::new(["s".to_string()])
+                },
             )
             .unwrap();
 
@@ -903,30 +830,32 @@ mod tests {
             let graph = branching_graph();
             let parallel = graph
                 .search(
-                    TraversalConfigBuilder::new(DslKernel::new(
+                    DslKernel::new(
                         e::bool_lit(true),
                         [],
                         e::dest("kind").eq(e::string_lit("end")),
                         [],
-                    ))
-                    .with_start_nodes(["s".to_string()])
-                    .with_strategy(TraversalStrategy::DepthFirst)
-                    .with_parallelism(true)
-                    .build(),
+                    ),
+                    SearchOptions {
+                        strategy: TraversalStrategy::DepthFirst,
+                        parallel: true,
+                        ..SearchOptions::new(["s".to_string()])
+                    },
                 )
                 .unwrap();
             let serial = graph
                 .search(
-                    TraversalConfigBuilder::new(DslKernel::new(
+                    DslKernel::new(
                         e::bool_lit(true),
                         [],
                         e::dest("kind").eq(e::string_lit("end")),
                         [],
-                    ))
-                    .with_start_nodes(["s".to_string()])
-                    .with_strategy(TraversalStrategy::DepthFirst)
-                    .with_parallelism(false)
-                    .build(),
+                    ),
+                    SearchOptions {
+                        strategy: TraversalStrategy::DepthFirst,
+                        parallel: false,
+                        ..SearchOptions::new(["s".to_string()])
+                    },
                 )
                 .unwrap();
 
@@ -940,32 +869,21 @@ mod tests {
         let graph = branching_graph();
         let result = graph
             .search(
-                TraversalConfigBuilder::new(DslKernel::new(
+                DslKernel::new(
                     e::bool_lit(true),
                     [],
                     e::dest("kind").eq(e::string_lit("end")),
                     [],
-                ))
-                .with_start_nodes(["s".to_string()])
-                .with_strategy(TraversalStrategy::DepthFirst)
-                .with_max_paths(2)
-                .with_parallelism(true)
-                .build(),
+                ),
+                SearchOptions {
+                    strategy: TraversalStrategy::DepthFirst,
+                    max_paths: Some(2),
+                    parallel: true,
+                    ..SearchOptions::new(["s".to_string()])
+                },
             )
             .unwrap();
 
         assert_eq!(result.paths.len(), 2);
-    }
-
-    #[test]
-    fn builder_parallelism_defaults_on_and_can_be_disabled() {
-        let kernel = DslKernel::new(e::bool_lit(true), [], e::bool_lit(true), []);
-        assert!(TraversalConfigBuilder::new(kernel.clone()).build().parallel);
-        assert!(
-            !TraversalConfigBuilder::new(kernel)
-                .with_parallelism(false)
-                .build()
-                .parallel
-        );
     }
 }

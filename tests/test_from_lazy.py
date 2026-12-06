@@ -123,7 +123,7 @@ def test_from_lazy_supports_topology_only_queries() -> None:
     lazy = rxg.Graph.from_lazy(nodes.lazy(), edges.lazy())
 
     assert lazy.bfs(0) == [0, 1, 2, 3]
-    assert lazy.reachable_nodes(0) == [0, 1, 2, 3]
+    assert lazy.bfs(0) == [0, 1, 2, 3]
     assert lazy.out_degrees() == [1, 1, 1, 0]
 
 

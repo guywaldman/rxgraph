@@ -3,12 +3,12 @@ use std::borrow::Cow;
 use anyhow::{Context, Result, ensure};
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, EdgeId, Evaluation, Graph, GraphId, Kernel, NodeId, RunOptions, TargetCtx,
-    TargetOptions, Transition, traversal::native,
+    EdgeCtx, EdgeId, Evaluation, Graph, GraphId, Kernel, NodeId, SearchOptions, TargetCtx,
+    TargetOptions, Transition, native,
 };
 
 fn graph() -> Result<Graph> {
-    Graph::new(
+    Graph::from_arrow(
         record_batch!(
             ("id", UInt64, [100, 101, 102]),
             ("value", UInt64, [10, 20, 30])
@@ -130,12 +130,12 @@ fn check_native<G: native::GraphStore<Node = u64, Edge = u64>>(
     let kernel = TypedAccess {
         graph_backed: backed,
     };
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![100u64.into()],
         parallel: false,
         ..Default::default()
     };
-    let baseline = native::search_paths(store, kernel.clone(), run.clone())?;
+    let baseline = native::search(store, kernel.clone(), run.clone())?;
     assert_eq!(baseline.paths.len(), 1);
     assert_eq!(baseline.paths[0].state, 11);
     let streamed = native::search_batches(store, kernel.clone(), run.clone(), 1)?
@@ -150,7 +150,7 @@ fn check_native<G: native::GraphStore<Node = u64, Edge = u64>>(
             reverse: true,
             release_expanded: true,
         };
-        let actual = native::search_paths(
+        let actual = native::search(
             store,
             kernel.clone(),
             run.clone().with_optimizations(options),
@@ -176,7 +176,7 @@ fn native_contexts_access_arbitrary_rows_in_graph_and_standalone_stores() -> Res
     let graph = graph()?;
     let nodes = [10, 20, 30];
     let edges = [4, 7];
-    let store = native::EagerGraphStore::new(&graph, &nodes, &edges)?;
+    let store = graph.with_payloads(&nodes, &edges)?;
     check_native(&store, true)?;
     let store = Standalone {
         nodes,
@@ -232,15 +232,15 @@ impl Kernel for UntypedAccess {
 #[test]
 fn untyped_kernels_access_arbitrary_rows_in_search_and_stream() -> Result<()> {
     let graph = graph()?;
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![100u64.into()],
         parallel: false,
         ..Default::default()
     };
-    let baseline = graph.search_paths_with(UntypedAccess, run.clone())?;
+    let baseline = graph.search(UntypedAccess, run.clone())?;
     assert_eq!(baseline.paths[0].state, 11);
     let streamed = graph
-        .search_batches_with(UntypedAccess, run.clone(), 1)?
+        .search_batches(UntypedAccess, run.clone(), 1)?
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .flatten()
@@ -252,11 +252,10 @@ fn untyped_kernels_access_arbitrary_rows_in_search_and_stream() -> Result<()> {
             reverse: true,
             release_expanded: true,
         };
-        let result =
-            graph.search_paths_with(UntypedAccess, run.clone().with_optimizations(options))?;
+        let result = graph.search(UntypedAccess, run.clone().with_optimizations(options))?;
         assert_eq!(result.paths, baseline.paths);
         let paths = graph
-            .search_batches_with(UntypedAccess, run.clone().with_optimizations(options), 1)?
+            .search_batches(UntypedAccess, run.clone().with_optimizations(options), 1)?
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .flatten()

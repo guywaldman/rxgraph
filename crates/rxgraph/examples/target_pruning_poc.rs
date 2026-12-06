@@ -11,7 +11,8 @@ use std::{
 use anyhow::Result;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, Graph, GraphId, GraphPath, Kernel, NodeId, RunOptions, Transition, TraversalStrategy,
+    EdgeCtx, Graph, GraphId, GraphPath, Kernel, NodeId, SearchOptions, Transition,
+    TraversalStrategy,
 };
 use serde_json::json;
 
@@ -50,7 +51,7 @@ impl Fixture {
             ("dest", column(dest)),
         ])?;
         Ok(Self {
-            graph: Graph::new(nodes, edges)?,
+            graph: Graph::from_arrow(nodes, edges)?,
             target,
             gate,
         })
@@ -165,7 +166,7 @@ fn run<const COUNT: bool>(
     strategy: TraversalStrategy,
     arm: usize,
 ) -> Result<Outcome> {
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0_u64.into()],
         strategy,
         parallel: false,
@@ -186,14 +187,14 @@ fn run<const COUNT: bool>(
             reachable: keep.as_deref(),
             calls: &calls,
         };
-        let mut stream = fixture.graph.search_batches_with(kernel, run, 256)?;
+        let mut stream = fixture.graph.search_batches(kernel, run, 256)?;
         for paths in stream.by_ref() {
             rows.extend(paths?.into_iter().map(row));
         }
         evaluated = stream.stats().evaluated_edges;
         candidates = rows.len();
     } else {
-        let mut stream = fixture.graph.search_batches_with(
+        let mut stream = fixture.graph.search_batches(
             TopologyKernel {
                 target: fixture.target as u32,
             },

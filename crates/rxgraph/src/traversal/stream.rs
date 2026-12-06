@@ -1,6 +1,6 @@
 //! Pull-based native search. No work is scheduled between calls to `next`.
 use super::{
-    OwnedGraphPath, OwnedSearchResult,
+    OwnedGraphPath, OwnedSearchResult, TargetOptions,
     algo::GraphSearchAdapter,
     engine::{
         RunConfig,
@@ -8,8 +8,9 @@ use super::{
     },
     kernel::PayloadCache,
     native::{self, NativeSearchAdapter},
+    targets::TargetBackend,
 };
-use crate::{Graph, GraphPath, Kernel, NativeRunOptions, RunOptions, SearchStats, StateRow};
+use crate::{Graph, GraphPath, Kernel, SearchOptions, SearchStats, StateRow};
 use anyhow::{Result, bail};
 use std::{marker::PhantomData, sync::Arc};
 
@@ -23,100 +24,241 @@ pub trait NativeBatchStream: Send {
 
 /// A native graph cursor retaining typed state and borrowing graph identity.
 pub struct GraphSearchStream<'g, K: Kernel> {
-    inner: GraphStreamInner<'g, K>,
+    graph: &'g Graph,
+    kernel: Option<K>,
+    cursor: SearchCursor<K::State, PayloadCache>,
+    batch_size: usize,
 }
 
-enum GraphStreamInner<'g, K: Kernel> {
-    Direct {
-        graph: &'g Graph,
-        kernel: Option<K>,
-        cursor: GraphCursor<K::State, PayloadCache>,
-        batch_size: usize,
-    },
-    Optimized(super::targets::OptimizedSearchStream<'g, K>),
-}
 impl Graph {
-    /// Starts a native pull stream. `batch_size` is a positive maximum, not a minimum.
-    pub fn search_batches_with<K: Kernel + Sync>(
+    /// Starts a native pull stream. `batch_size` is a positive maximum.
+    pub fn search_batches<K: Kernel + Sync>(
         &self,
         kernel: K,
-        run: impl Into<NativeRunOptions>,
+        options: SearchOptions,
         batch_size: usize,
     ) -> Result<GraphSearchStream<'_, K>>
     where
-        K::State: Send + Sync + Clone,
+        K::State: Send + Sync,
     {
         if batch_size == 0 {
             bail!("batch_size must be at least 1");
         }
-        let (run, optimizations) = run.into().start();
-        if let Some(options) = optimizations {
-            return Ok(GraphSearchStream {
-                inner: GraphStreamInner::Optimized(
-                    self.search_batches_optimized_with(kernel, run, batch_size, options)?,
-                ),
-            });
-        }
+        let (run, optimizations) = options.start();
         Ok(GraphSearchStream {
-            inner: GraphStreamInner::Direct {
-                graph: self,
-                kernel: Some(kernel),
-                cursor: GraphCursor::new(run)?,
-                batch_size,
-            },
+            graph: self,
+            kernel: Some(kernel),
+            cursor: SearchCursor::new(run, optimizations)?,
+            batch_size,
         })
     }
 }
+
 impl<K: Kernel> GraphSearchStream<'_, K> {
     pub fn stats(&self) -> SearchStats {
-        match &self.inner {
-            GraphStreamInner::Direct { cursor, .. } => cursor.stats(),
-            GraphStreamInner::Optimized(stream) => stream.stats(),
-        }
+        self.cursor.stats()
     }
+
     pub fn close(&mut self) {
-        match &mut self.inner {
-            GraphStreamInner::Direct { cursor, kernel, .. } => {
-                cursor.close();
-                *kernel = None;
-            }
-            GraphStreamInner::Optimized(stream) => stream.close(),
-        }
+        self.cursor.close();
+        self.kernel = None;
     }
 }
+
 impl<'g, K: Kernel + Sync> Iterator for GraphSearchStream<'g, K>
 where
-    K::State: Send + Sync + Clone,
+    K::State: Send + Sync,
 {
     type Item = Result<Vec<GraphPath<'g, K::State>>>;
+
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.inner {
-            GraphStreamInner::Direct {
-                graph,
-                kernel,
-                cursor,
-                batch_size,
-            } => {
-                let adapter = GraphSearchAdapter {
-                    graph,
-                    kernel: kernel.as_ref()?,
-                    project: |state: &K::State| Ok(state.clone()),
-                    output: PhantomData,
-                };
-                let result = cursor.next_batch(&adapter, *batch_size);
-                if result.is_err() || matches!(result, Ok(None)) {
-                    cursor.close();
-                    *kernel = None;
-                }
-                result.transpose()
-            }
-            GraphStreamInner::Optimized(stream) => stream.next(),
+        let result = self.cursor.next_batch(
+            GraphSearchAdapter {
+                graph: self.graph,
+                kernel: self.kernel.as_ref()?,
+                project: |state: &K::State| Ok(state.clone()),
+                output: PhantomData,
+            },
+            self.batch_size,
+        );
+        if result.is_err() || matches!(result, Ok(None)) {
+            self.kernel = None;
         }
+        result.transpose()
     }
 }
+
 impl<K: Kernel> Drop for GraphSearchStream<'_, K> {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// A pull search over a typed payload graph. Paths borrow the graph's payloads.
+pub struct PayloadSearchStream<'s, 'g, P, K: native::Kernel> {
+    graph: &'s native::PayloadGraph<'g, P>,
+    kernel: Option<K>,
+    cursor: SearchCursor<K::State, ()>,
+    batch_size: usize,
+}
+
+impl<'s, 'g, P, K> PayloadSearchStream<'s, 'g, P, K>
+where
+    P: native::PayloadStore<Node = K::Node, Edge = K::Edge>,
+    K: native::Kernel,
+{
+    pub(crate) fn new(
+        graph: &'s native::PayloadGraph<'g, P>,
+        kernel: K,
+        options: SearchOptions,
+        batch_size: usize,
+    ) -> Result<Self> {
+        if batch_size == 0 {
+            bail!("batch_size must be at least 1");
+        }
+        let (run, optimizations) = options.start();
+        Ok(Self {
+            graph,
+            kernel: Some(kernel),
+            cursor: SearchCursor::new(run, optimizations)?,
+            batch_size,
+        })
+    }
+
+    pub fn stats(&self) -> SearchStats {
+        let mut stats = self.cursor.stats();
+        self.graph.payloads().update_stats(&mut stats);
+        stats
+    }
+
+    pub fn close(&mut self) {
+        self.cursor.close();
+        self.kernel = None;
+    }
+}
+
+impl<'s, P, K> Iterator for PayloadSearchStream<'s, '_, P, K>
+where
+    P: native::PayloadStore<Node = K::Node, Edge = K::Edge> + Sync,
+    K: native::Kernel + Sync,
+    K::Node: Sync + 's,
+    K::Edge: Sync + 's,
+    K::State: Send + Sync,
+{
+    type Item = Result<Vec<native::Path<'s, K::Node, K::Edge, K::State>>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let result = self.cursor.next_batch(
+            NativeSearchAdapter {
+                store: self.graph,
+                kernel: self.kernel.as_ref()?,
+                materialize: native::materialize_native,
+                materialize_target: native::materialize_native_target,
+                materialize_lazy: native::materialize_native_lazy,
+            },
+            self.batch_size,
+        );
+        if result.is_err() || matches!(result, Ok(None)) {
+            self.kernel = None;
+        }
+        result.transpose()
+    }
+}
+
+pub(crate) struct SearchCursor<S, C> {
+    cursor: CursorMode<S, C>,
+    preparation: Option<RunConfig>,
+    reverse: Option<super::targets::Reverse>,
+}
+
+enum CursorMode<S, C> {
+    Direct(GraphCursor<S, C>),
+    Target(GraphCursor<super::targets::TargetState<S>, C>, bool),
+    Lazy(GraphCursor<super::lazy::LazyState<S>, C>, bool, bool),
+}
+
+impl<S: Clone, C> SearchCursor<S, C> {
+    pub(crate) fn new(run: RunConfig, options: Option<TargetOptions>) -> Result<Self> {
+        let preparation = options
+            .filter(|o| o.reverse && run.max_paths != Some(0))
+            .map(|_| run.clone());
+        let retain_history = run.intermediate_states;
+        let cursor = match options {
+            None => CursorMode::Direct(GraphCursor::new(run)?),
+            Some(options) if matches!(options.evaluation, super::Evaluation::Incremental) => {
+                CursorMode::Target(GraphCursor::new(run)?, options.release_expanded)
+            }
+            Some(options) => CursorMode::Lazy(
+                GraphCursor::new(run)?,
+                retain_history,
+                options.release_expanded,
+            ),
+        };
+        Ok(Self {
+            cursor,
+            preparation,
+            reverse: None,
+        })
+    }
+
+    pub(crate) fn stats(&self) -> SearchStats {
+        match &self.cursor {
+            CursorMode::Direct(c) => c.stats(),
+            CursorMode::Target(c, _) => c.stats(),
+            CursorMode::Lazy(c, ..) => c.stats(),
+        }
+    }
+
+    pub(crate) fn close(&mut self) {
+        match &mut self.cursor {
+            CursorMode::Direct(c) => c.close(),
+            CursorMode::Target(c, _) => c.close(),
+            CursorMode::Lazy(c, ..) => c.close(),
+        }
+        self.reverse = None;
+        self.preparation = None;
+    }
+
+    pub(crate) fn next_batch<A>(&mut self, adapter: A, size: usize) -> Result<Option<Vec<A::Path>>>
+    where
+        A: TargetBackend<State = S, Cache = C> + Sync,
+        S: Send + Sync,
+        C: Send,
+        A::Path: Send,
+    {
+        if size == 0 {
+            self.close();
+            bail!("batch_size must be at least 1");
+        }
+        let result = (|| {
+            if let Some(run) = self.preparation.take() {
+                self.reverse = super::targets::build_reverse_for(&adapter, &run, true)?;
+            }
+            match &mut self.cursor {
+                CursorMode::Direct(c) => c.next_batch(&adapter, size),
+                CursorMode::Target(c, release) => c.next_batch(
+                    &super::targets::TargetAdapter {
+                        inner: adapter,
+                        reverse: self.reverse.as_ref(),
+                        release: *release,
+                    },
+                    size,
+                ),
+                CursorMode::Lazy(c, retain_history, release) => c.next_batch(
+                    &super::lazy::LazyAdapter {
+                        inner: adapter,
+                        reverse: self.reverse.as_ref(),
+                        retain_history: *retain_history,
+                        release_expanded: *release,
+                    },
+                    size,
+                ),
+            }
+        })();
+        if result.is_err() || matches!(result, Ok(None)) {
+            self.close();
+        }
+        result
     }
 }
 
@@ -147,13 +289,13 @@ impl<'s, K: native::Kernel, G: native::GraphStore<Node = K::Node, Edge = K::Edge
     pub(crate) fn new(
         store: &'s G,
         kernel: K,
-        run: impl Into<NativeRunOptions>,
+        run: SearchOptions,
         batch_size: usize,
     ) -> Result<Self> {
         if batch_size == 0 {
             bail!("batch_size must be at least 1");
         }
-        let (run, optimizations) = run.into().start();
+        let (run, optimizations) = run.start();
         let preparation = optimizations.filter(|o| o.reverse).map(|_| run.clone());
         let retain_history = run.intermediate_states;
         let cursor = match optimizations.map(|o| o.evaluation) {
@@ -263,7 +405,7 @@ pub(crate) fn graph_stream<K, F>(
     graph: Arc<Graph>,
     kernel: K,
     encode: Arc<F>,
-    run: RunOptions,
+    run: SearchOptions,
 ) -> Result<Box<dyn NativeBatchStream>>
 where
     K: Kernel + Send + Sync + 'static,
@@ -274,7 +416,7 @@ where
         graph: Arc<Graph>,
         kernel: K,
         encode: Arc<F>,
-        cursor: GraphCursor<K::State, PayloadCache>,
+        cursor: SearchCursor<K::State, PayloadCache>,
     }
     impl<K, F> NativeBatchStream for Stream<K, F>
     where
@@ -291,7 +433,7 @@ where
             };
             Ok(self
                 .cursor
-                .next_batch(&adapter, size)?
+                .next_batch(adapter, size)?
                 .map(|paths| owned_paths(paths, self.cursor.stats())))
         }
         fn stats(&self) -> SearchStats {
@@ -301,11 +443,12 @@ where
             self.cursor.close();
         }
     }
+    let (run, optimizations) = run.start();
     Ok(managed(Stream {
         graph,
         kernel,
         encode,
-        cursor: GraphCursor::new(run.into())?,
+        cursor: SearchCursor::new(run, optimizations)?,
     }))
 }
 
@@ -392,136 +535,4 @@ where
         initialize: Some(initialize),
         inner: None,
     })
-}
-
-pub(crate) fn graph_stream_optimized<K, F>(
-    graph: Arc<Graph>,
-    kernel: K,
-    encode: Arc<F>,
-    run: RunOptions,
-    options: super::TargetOptions,
-) -> Result<Box<dyn NativeBatchStream>>
-where
-    K: Kernel + Send + Sync + 'static,
-    K::State: Send + Sync + Clone,
-    F: Fn(&K::State) -> Result<StateRow> + Send + Sync + 'static,
-{
-    use super::{
-        Evaluation,
-        lazy::{LazyAdapter, LazyState},
-        targets::{Reverse, TargetAdapter, TargetState, build_reverse},
-    };
-    enum OptimizedCursor<S> {
-        Incremental(GraphCursor<TargetState<S>, PayloadCache>),
-        Lazy(GraphCursor<LazyState<S>, PayloadCache>),
-    }
-    struct Stream<K: Kernel, F> {
-        graph: Arc<Graph>,
-        kernel: K,
-        encode: Arc<F>,
-        cursor: OptimizedCursor<K::State>,
-        options: super::TargetOptions,
-        preparation: Option<RunConfig>,
-        reverse: Option<Reverse>,
-        retain_history: bool,
-    }
-    impl<K, F> NativeBatchStream for Stream<K, F>
-    where
-        K: Kernel + Send + Sync + 'static,
-        K::State: Send + Sync + Clone,
-        F: Fn(&K::State) -> Result<StateRow> + Send + Sync + 'static,
-    {
-        fn next_batch(&mut self, size: usize) -> Result<Option<OwnedSearchResult>> {
-            if size == 0 {
-                bail!("batch_size must be at least 1");
-            }
-            if let Some(run) = self.preparation.take() {
-                self.reverse = build_reverse(&self.graph, &self.kernel, &run, true)?;
-            }
-            let paths = match &mut self.cursor {
-                OptimizedCursor::Incremental(cursor) => {
-                    let adapter = TargetAdapter {
-                        inner: GraphSearchAdapter {
-                            graph: &self.graph,
-                            kernel: &self.kernel,
-                            project: |state: &K::State| Ok(state.clone()),
-                            output: PhantomData,
-                        },
-                        reverse: self.reverse.as_ref(),
-                        release: self.options.release_expanded,
-                    };
-                    cursor.next_batch(&adapter, size)?
-                }
-                OptimizedCursor::Lazy(cursor) => {
-                    let adapter = LazyAdapter {
-                        inner: GraphSearchAdapter {
-                            graph: &self.graph,
-                            kernel: &self.kernel,
-                            project: |state: &K::State| Ok(state.clone()),
-                            output: PhantomData,
-                        },
-                        reverse: self.reverse.as_ref(),
-                        retain_history: self.retain_history,
-                        release_expanded: self.options.release_expanded,
-                    };
-                    cursor.next_batch(&adapter, size)?
-                }
-            };
-            paths
-                .map(|paths| {
-                    let paths = paths
-                        .into_iter()
-                        .map(|path| -> Result<OwnedGraphPath> {
-                            Ok(OwnedGraphPath {
-                                nodes: path.nodes.into_iter().map(|id| id.into_owned()).collect(),
-                                edges: path.edges.into_iter().map(|id| id.into_owned()).collect(),
-                                state: (self.encode)(&path.state)?,
-                                intermediate_states: path
-                                    .intermediate_states
-                                    .map(|states| {
-                                        states.iter().map(|state| (self.encode)(state)).collect()
-                                    })
-                                    .transpose()?,
-                            })
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    Ok(OwnedSearchResult {
-                        paths,
-                        stats: self.stats(),
-                    })
-                })
-                .transpose()
-        }
-        fn stats(&self) -> SearchStats {
-            match &self.cursor {
-                OptimizedCursor::Incremental(c) => c.stats(),
-                OptimizedCursor::Lazy(c) => c.stats(),
-            }
-        }
-        fn close(&mut self) {
-            match &mut self.cursor {
-                OptimizedCursor::Incremental(c) => c.close(),
-                OptimizedCursor::Lazy(c) => c.close(),
-            }
-            self.reverse = None;
-            self.preparation = None;
-        }
-    }
-    let run = RunConfig::from(run);
-    let preparation = (options.reverse && run.max_paths != Some(0)).then(|| run.clone());
-    let retain_history = run.intermediate_states;
-    let cursor = match options.evaluation {
-        Evaluation::Incremental => OptimizedCursor::Incremental(GraphCursor::new(run)?),
-        Evaluation::Lazy => OptimizedCursor::Lazy(GraphCursor::new(run)?),
-    };
-    Ok(managed(Stream {
-        graph,
-        kernel,
-        encode,
-        cursor,
-        options,
-        preparation,
-        reverse: None,
-        retain_history,
-    }))
 }

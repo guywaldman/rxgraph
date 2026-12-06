@@ -15,7 +15,7 @@ use ahash::RandomState;
 use anyhow::{Result, anyhow, bail};
 
 use crate::{
-    EdgeId, Graph, GraphId, GraphPath, Kernel, NodeId, RunOptions, SearchResult, SearchStats,
+    EdgeId, Graph, GraphId, GraphPath, Kernel, NodeId, SearchOptions, SearchResult, SearchStats,
 };
 
 use super::{
@@ -369,15 +369,19 @@ impl Graph {
     /// capacity of zero disables caching. Errors are not cached. `MemoOptions`
     /// controls BFS state release independently; a bare capacity retains the
     /// prototype's original behavior of releasing expanded states.
-    pub fn search_paths_memoized_with<K: MemoizableKernel + Sync>(
+    pub fn search_memoized<K: MemoizableKernel + Sync>(
         &self,
         kernel: K,
-        run: RunOptions,
+        run: SearchOptions,
         options: impl Into<MemoOptions>,
     ) -> Result<SearchResult<'_, K::State>>
     where
         K::State: Send + Sync,
     {
+        anyhow::ensure!(
+            run.optimizations.is_none(),
+            "use a memoized kernel with target-aware search"
+        );
         let options = options.into();
         let adapter = MemoAdapter {
             inner: GraphSearchAdapter {
@@ -398,11 +402,11 @@ impl Graph {
     }
 
     /// Starts a pull stream with a bounded transition cache scoped to the stream.
-    /// See [`Graph::search_paths_memoized_with`] for cache and state-release behavior.
-    pub fn search_batches_memoized_with<K: MemoizableKernel + Sync>(
+    /// See [`Graph::search_memoized`] for cache and state-release behavior.
+    pub fn search_memoized_batches<K: MemoizableKernel + Sync>(
         &self,
         kernel: K,
-        run: RunOptions,
+        run: SearchOptions,
         batch_size: usize,
         options: impl Into<MemoOptions>,
     ) -> Result<MemoizedGraphSearchStream<'_, K>>
@@ -412,6 +416,10 @@ impl Graph {
         if batch_size == 0 {
             bail!("batch_size must be at least 1");
         }
+        anyhow::ensure!(
+            run.optimizations.is_none(),
+            "use a memoized kernel with target-aware search"
+        );
         let options = options.into();
         Ok(MemoizedGraphSearchStream {
             graph: self,

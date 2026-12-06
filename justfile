@@ -49,6 +49,7 @@ test-kernel-plugin-example: build-maturin
     {{maturin}} build --manifest-path {{kernel_plugin_manifest}} --out {{kernel_plugin_dist}} --interpreter {{python}}
     uv pip install --python {{python}} --no-deps --reinstall "$({{python}} -c 'import glob, sys; tag = sys.implementation.cache_tag.replace("cpython-", "cp"); matches = glob.glob("{{kernel_plugin_dist}}/rxgraph_hop_budget-*-" + tag + "-" + tag + "-*.whl"); assert len(matches) == 1, matches; print(matches[0])')"
     {{python}} examples/rust-kernel-plugin/example.py
+    {{python}} examples/infinite_graph.py
     RXGRAPH_REQUIRE_KERNEL_PLUGIN_EXAMPLE=1 {{python}} -m pytest tests/test_rust_kernel_plugin_example.py
 
 test: test-rust test-python

@@ -5,8 +5,8 @@ use std::{alloc::System, sync::Arc};
 use anyhow::Result;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, Kernel, NodeId, RunOptions, TargetCtx, TargetOptions, Transition,
-    TraversalStrategy,
+    EdgeCtx, Evaluation, Graph, Kernel, NodeId, SearchOptions, TargetCtx, TargetOptions,
+    Transition, TraversalStrategy,
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
@@ -57,12 +57,12 @@ fn graph() -> Result<Graph> {
         ("src", column(src)),
         ("dest", column(dest)),
     ])?;
-    Graph::new(nodes, edges)
+    Graph::from_arrow(nodes, edges)
 }
 
 fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> Result<i64> {
     let region = Region::new(GLOBAL);
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
@@ -74,7 +74,7 @@ fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> Result<i64> {
         release_expanded,
     };
     let run = run.with_optimizations(options);
-    let mut stream = graph.search_batches_with(ManyTargets, run, 1)?;
+    let mut stream = graph.search_batches(ManyTargets, run, 1)?;
     let first = stream.next().expect("first result")?;
     assert_eq!(first[0].nodes.len(), CHAIN as usize + 2);
     drop(first);

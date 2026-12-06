@@ -521,7 +521,7 @@ mod tests {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
         pool.install(|| {
             for parallel in [false, true] {
-                let run = RunOptions {
+                let run = SearchOptions {
                     start_nodes: vec![0.into()],
                     strategy: TraversalStrategy::BreadthFirst,
                     parallel,
@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn dfs_tracks_repeated_nodes_across_the_scan_threshold() -> Result<()> {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0.into()],
             max_visits_per_node: 2,
             strategy: TraversalStrategy::DepthFirst,
@@ -591,7 +591,7 @@ mod tests {
 
     #[test]
     fn first_bfs_path_does_not_evaluate_a_full_parallel_batch() -> Result<()> {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0.into(); MIN_PAR_FRONTIER],
             max_paths: Some(1),
             strategy: TraversalStrategy::BreadthFirst,
@@ -617,7 +617,7 @@ mod tests {
     fn single_path_dfs_pull_keeps_worker_progress_and_stats() -> Result<()> {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
         pool.install(|| {
-            let run = RunOptions {
+            let run = SearchOptions {
                 start_nodes: vec![0.into(); 3],
                 strategy: TraversalStrategy::DepthFirst,
                 parallel: true,

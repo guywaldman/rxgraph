@@ -6,8 +6,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use rxgraph::{
-    GraphId, NodeId, RunOptions, Transition, TraversalStrategy, search_native,
-    traversal::native::{self, GraphStore, OutgoingEdge},
+    GraphId, NodeId, SearchOptions, Transition, TraversalStrategy,
+    native::{self, GraphStore, OutgoingEdge},
 };
 
 fn main() -> Result<()> {
@@ -41,17 +41,17 @@ fn run_search(
     store: &FraudStore,
     intermediate_states: bool,
 ) -> Result<native::SearchResult<'_, Account, Transfer, RiskState>> {
-    search_native(
+    native::search(
         store,
         RiskKernel {
             max_risk: 7,
             require_checkpoint: true,
         },
-        RunOptions {
+        SearchOptions {
             start_nodes: vec![0_u64.into()],
             strategy: TraversalStrategy::BreadthFirst,
             intermediate_states,
-            ..RunOptions::default()
+            ..SearchOptions::default()
         },
     )
 }

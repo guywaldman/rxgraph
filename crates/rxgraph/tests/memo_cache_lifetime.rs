@@ -7,11 +7,11 @@ use std::sync::{
 use anyhow::{Result, bail};
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, Kernel, MemoizableKernel, NodeId, RunOptions, TargetOptions,
+    EdgeCtx, Evaluation, Graph, Kernel, MemoizableKernel, NodeId, SearchOptions, TargetOptions,
     Transition, TraversalStrategy,
 };
 
-fn optimized(run: RunOptions, options: TargetOptions) -> rxgraph::NativeRunOptions {
+fn optimized(run: SearchOptions, options: TargetOptions) -> SearchOptions {
     run.with_optimizations(options)
 }
 
@@ -73,7 +73,7 @@ enum End {
 }
 
 fn graph() -> Result<Graph> {
-    Graph::new(
+    Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2]))?,
         record_batch!(
             ("id", UInt64, [0, 1]),
@@ -94,7 +94,7 @@ fn cached_states_drop_before_stream_object_after_close_exhaustion_or_error() -> 
                 fail: matches!(end, End::Error),
             }
             .memoized(16);
-            let run = RunOptions {
+            let run = SearchOptions {
                 start_nodes: vec![0u64.into()],
                 strategy: TraversalStrategy::DepthFirst,
                 parallel: false,
@@ -104,7 +104,7 @@ fn cached_states_drop_before_stream_object_after_close_exhaustion_or_error() -> 
                 evaluation,
                 ..Default::default()
             };
-            let mut stream = graph.search_batches_with(kernel, optimized(run, options), 1)?;
+            let mut stream = graph.search_batches(kernel, optimized(run, options), 1)?;
             let first = stream.next().expect("first result")?;
             assert_eq!(first.len(), 1);
             drop(first);
@@ -153,13 +153,13 @@ fn regular_stream_releases_composed_cache_on_close_exhaustion_and_error() -> Res
             fail: matches!(end, End::Error),
         }
         .memoized(16);
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into()],
             strategy: TraversalStrategy::DepthFirst,
             parallel: false,
             ..Default::default()
         };
-        let mut stream = graph.search_batches_with(kernel, run, 1)?;
+        let mut stream = graph.search_batches(kernel, run, 1)?;
         drop(stream.next().expect("first result")?);
         match end {
             End::Close => stream.close(),
@@ -199,13 +199,13 @@ fn returned_states_outlive_the_closed_stream() -> Result<()> {
             fail: false,
         }
         .memoized(16);
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0u64.into()],
             strategy: TraversalStrategy::DepthFirst,
             parallel: false,
             ..Default::default()
         };
-        let mut stream = graph.search_batches_with(
+        let mut stream = graph.search_batches(
             kernel,
             optimized(
                 run,

@@ -125,7 +125,7 @@ fn main() {
     {
         let graph = measure("construct_dense", || {
             let (nodes, edges) = dense_tables(edge_count);
-            Graph::new(nodes, edges).unwrap()
+            Graph::from_arrow(nodes, edges).unwrap()
         });
         eprintln!(
             "dense topology: nodes={} edges={}",
@@ -141,7 +141,7 @@ fn main() {
     let (nodes, edges) = tables();
 
     // Construction: forward CSR + identity only. Reverse CSR is NOT built here (lazy).
-    let graph = measure("construct", || Graph::new(nodes, edges).unwrap());
+    let graph = measure("construct", || Graph::from_arrow(nodes, edges).unwrap());
 
     // Forward-only BFS from node 0: touches only the reachable chain.
     measure("bfs_from_source", || {

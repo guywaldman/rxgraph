@@ -6,12 +6,12 @@ use std::{
 use anyhow::Result;
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Graph, Kernel, NodeId, ReachIndex, ReachSpec, RunOptions, TargetCtx, TargetOptions,
+    EdgeCtx, Graph, Kernel, NodeId, ReachIndex, ReachSpec, SearchOptions, TargetCtx, TargetOptions,
     Transition, TraversalStrategy,
 };
 
 fn graph() -> Result<Graph> {
-    Graph::new(
+    Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4, 5, 6, 7]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2, 3, 4, 5, 6, 7, 8]),
@@ -93,7 +93,7 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> Result<(
         TraversalStrategy::BreadthFirst,
     ] {
         for (group, target) in [(0, 4), (1, 7), (10, 4), (11, 7)] {
-            let run = RunOptions {
+            let run = SearchOptions {
                 start_nodes: vec![0u64.into()],
                 strategy,
                 parallel: false,
@@ -107,24 +107,24 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> Result<(
                 transitions: &counter,
             };
             counter.store(0, Ordering::Relaxed);
-            let baseline = graph.search_paths_with(make_kernel(false), run.clone())?;
+            let baseline = graph.search(make_kernel(false), run.clone())?;
             let baseline_calls = counter.swap(0, Ordering::Relaxed);
             let options = TargetOptions::default();
-            let optimized = graph
-                .search_paths_with(make_kernel(true), run.clone().with_optimizations(options))?;
+            let optimized =
+                graph.search(make_kernel(true), run.clone().with_optimizations(options))?;
             assert_eq!(optimized.paths, baseline.paths);
             assert_eq!(optimized.paths.len(), 1);
             assert!(counter.load(Ordering::Relaxed) < baseline_calls);
 
             let mut stream =
-                graph.search_batches_with(make_kernel(true), run.with_optimizations(options), 1)?;
+                graph.search_batches(make_kernel(true), run.with_optimizations(options), 1)?;
             let streamed = stream.by_ref().collect::<Result<Vec<_>>>()?.concat();
             assert_eq!(streamed, baseline.paths);
         }
     }
 
     let other = self::graph()?;
-    let error = other.search_paths_with(
+    let error = other.search(
         KernelForGroup {
             index: &index,
             group: 0,
@@ -132,7 +132,7 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> Result<(
             prune: true,
             transitions: &counter,
         },
-        RunOptions {
+        SearchOptions {
             start_nodes: vec![0u64.into()],
             parallel: false,
             ..Default::default()

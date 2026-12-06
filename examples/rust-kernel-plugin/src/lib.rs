@@ -1,6 +1,6 @@
 //! Example native traversal kernel for `rxgraph`.
 //!
-//! This crate implements [`rxgraph::TypedKernel`] and exposes it through a
+//! This crate implements [`rxgraph::plugin::TypedKernel`] and exposes it through a
 //! generated Python extension module. The kernel is selectable with
 //! `graph.search(kernel="hop_budget", params={...})`.
 //!
@@ -11,7 +11,14 @@
 //! the hop budget is used.
 
 use anyhow::{Context, Result};
-use rxgraph::{ArrowRow, ArrowStruct, PayloadField, Transition, TypedKernel, traversal::native};
+use pyo3::{exceptions::PyRuntimeError, prelude::*};
+use rxgraph::{
+    ArrowRow, ArrowStruct, Transition, native,
+    plugin::{PayloadField, TypedKernel},
+};
+
+#[path = "../../../crates/rxgraph/examples/infinite_graph/grid.rs"]
+mod grid;
 
 /// Per-path state carried by [`HopBudget`].
 ///
@@ -190,22 +197,48 @@ fn read_u64_list(items: Option<rxgraph::ArrowList>) -> Result<Vec<u64>> {
         .collect()
 }
 
-rxgraph::typed_plugin! {
-    module = _native;
-    "hop_budget" => HopBudget::from_params,
+rxgraph::plugin::inventory::submit! {
+    rxgraph::plugin::TypedKernelEntry {
+        name: "hop_budget",
+        make: |params| Ok(rxgraph::plugin::boxed_typed_run(HopBudget::from_params(params)?)),
+    }
+}
+
+/// Find a route through an implicit grid using a Python neighbor callback.
+#[pyfunction]
+#[pyo3(signature = (neighbors, start, goal, *, max_depth))]
+fn find_implicit_path(
+    neighbors: &Bound<'_, PyAny>,
+    start: grid::Point,
+    goal: grid::Point,
+    max_depth: usize,
+) -> PyResult<Option<Vec<grid::Point>>> {
+    grid::find_path(start, goal, max_depth, |point| {
+        Ok(neighbors.call1((point,))?.extract()?)
+    })
+    .map_err(|error| {
+        error
+            .downcast::<PyErr>()
+            .unwrap_or_else(|error| PyRuntimeError::new_err(error.to_string()))
+    })
+}
+
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    rxgraph::plugin::register(m)?;
+    m.add_function(wrap_pyfunction!(find_implicit_path, m)?)
 }
 
 #[cfg(test)]
 mod tests {
+    use rxgraph::plugin::TypedSource;
     use std::sync::Arc;
 
     use arrow::{
-        array::{
-            Array, ArrayRef, BooleanArray, ListArray, RecordBatch, StringArray, StructArray,
-        },
+        array::{Array, ArrayRef, BooleanArray, ListArray, RecordBatch, StringArray, StructArray},
         datatypes::{DataType, Field, Int64Type, Schema},
     };
-    use rxgraph::{Graph, RunOptions};
+    use rxgraph::{Graph, SearchOptions};
 
     // Required graph identity columns: nodes need `id`; edges need `id`, `src`,
     // `dest`. (These names are part of the public data model.)
@@ -240,8 +273,7 @@ mod tests {
         let policy = StructArray::from(vec![
             (
                 Arc::new(Field::new("enabled", DataType::Boolean, true)),
-                Arc::new(BooleanArray::from(vec![Some(true), Some(true), Some(true)]))
-                    as ArrayRef,
+                Arc::new(BooleanArray::from(vec![Some(true), Some(true), Some(true)])) as ArrayRef,
             ),
             (
                 Arc::new(Field::new("hop_costs", hop_costs.data_type().clone(), true)),
@@ -264,19 +296,20 @@ mod tests {
         )
         .unwrap();
 
-        Graph::new(nodes, edges).unwrap()
+        Graph::from_arrow(nodes, edges).unwrap()
     }
 
-    fn run(graph: &Graph, params: serde_json::Value) -> rxgraph::OwnedSearchResult {
+    fn run(graph: &Graph, params: serde_json::Value) -> rxgraph::plugin::OwnedSearchResult {
         // Resolve the kernel by name exactly like the Python selector does.
-        let kernel = rxgraph::build_typed_kernel("hop_budget", &params).unwrap();
+        let kernel = rxgraph::plugin::build_typed_kernel("hop_budget", &params).unwrap();
         kernel
-            .run_eager(
+            .run(
                 graph,
-                RunOptions {
+                TypedSource::Arrow,
+                SearchOptions {
                     start_nodes: vec!["a".into()],
                     parallel: false,
-                    ..RunOptions::default()
+                    ..SearchOptions::default()
                 },
             )
             .unwrap()
@@ -285,9 +318,9 @@ mod tests {
     #[test]
     fn registered_under_its_name() {
         // build_typed_kernel succeeds => the macro registered the kernel by name.
-        assert!(rxgraph::build_typed_kernel("hop_budget", &serde_json::json!({})).is_err());
+        assert!(rxgraph::plugin::build_typed_kernel("hop_budget", &serde_json::json!({})).is_err());
         assert!(
-            rxgraph::build_typed_kernel(
+            rxgraph::plugin::build_typed_kernel(
                 "hop_budget",
                 &serde_json::json!({
                     "max_hops": 3,

@@ -1,7 +1,8 @@
 use crate::{
-    DslKernel, Evaluation, Graph, GraphId, OwnedGraphId, OwnedSearchResult, ParquetPaths,
-    RunOptions, SearchResult, SearchStats, StateRow, TargetOptions, TraversalConfigBuilder,
-    TraversalStrategy, TypedPayloadCache, Value, try_build_kernel, try_build_typed_kernel,
+    DslKernel, Evaluation, Graph, GraphId, OwnedGraphId, SearchOptions, SearchResult, SearchStats,
+    StateRow, TargetOptions, TraversalStrategy, Value,
+    plugin::{OwnedSearchResult, ParquetPaths, TypedPayloadCache, TypedSource},
+    traversal::{try_build_kernel, try_build_typed_kernel},
 };
 use pyo3::{
     Borrowed,
@@ -19,14 +20,13 @@ use stream::PySearchStream;
 /// Registers all rxgraph native classes and functions into a Python module.
 ///
 /// The canonical `rxgraph` wheel calls this from its `#[pymodule]`. Downstream
-/// kernel plugins should normally use [`plugin!`] instead, which registers
+/// kernel plugins should normally use [`crate::plugin!`] instead, which registers
 /// kernels and emits the PyO3 module wrapper.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     initialize_rayon_pool();
 
     m.add_class::<PyGraph>()?;
     m.add_class::<PyKernel>()?;
-    m.add_class::<PyTraversal>()?;
     m.add_class::<PySearchResult>()?;
     m.add_class::<PySearchStream>()?;
     m.add_class::<PySearchStats>()?;
@@ -53,10 +53,10 @@ macro_rules! plugin {
         $($name:literal => $factory:expr),+ $(,)?
     ) => {
         $(
-            $crate::inventory::submit! {
-                $crate::KernelEntry {
+            $crate::plugin::inventory::submit! {
+                $crate::plugin::KernelEntry {
                     name: $name,
-                    make: |params| Ok($crate::boxed_run(($factory)(params)?)),
+                    make: |params| Ok($crate::plugin::boxed_run(($factory)(params)?)),
                 }
             }
         )+
@@ -65,7 +65,7 @@ macro_rules! plugin {
         fn $module(
             m: &::pyo3::Bound<'_, ::pyo3::types::PyModule>,
         ) -> ::pyo3::PyResult<()> {
-            $crate::register(m)
+            $crate::plugin::register(m)
         }
     };
 }
@@ -78,10 +78,10 @@ macro_rules! typed_plugin {
         $($name:literal => $factory:expr),+ $(,)?
     ) => {
         $(
-            $crate::inventory::submit! {
-                $crate::TypedKernelEntry {
+            $crate::plugin::inventory::submit! {
+                $crate::plugin::TypedKernelEntry {
                     name: $name,
-                    make: |params| Ok($crate::boxed_typed_run(($factory)(params)?)),
+                    make: |params| Ok($crate::plugin::boxed_typed_run(($factory)(params)?)),
                 }
             }
         )+
@@ -90,7 +90,7 @@ macro_rules! typed_plugin {
         fn $module(
             m: &::pyo3::Bound<'_, ::pyo3::types::PyModule>,
         ) -> ::pyo3::PyResult<()> {
-            $crate::register(m)
+            $crate::plugin::register(m)
         }
     };
 }
@@ -124,6 +124,17 @@ enum PayloadMode {
     Lazy,
 }
 
+impl PyGraph {
+    fn typed_source(&self) -> TypedSource<'_> {
+        match &self.parquet {
+            Some(parquet) if matches!(parquet.mode, PayloadMode::Lazy) => {
+                TypedSource::Parquet(&parquet.paths)
+            }
+            _ => TypedSource::Cached(&self.typed_cache),
+        }
+    }
+}
+
 #[pymethods]
 impl PyGraph {
     #[new]
@@ -131,7 +142,7 @@ impl PyGraph {
     fn new(nodes: PyTable, edges: PyTable) -> PyResult<Self> {
         Ok(Self {
             inner: Arc::new(
-                Graph::new(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
+                Graph::from_arrow(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
                     .map_err(to_py_value_err)?,
             ),
             parquet: None,
@@ -163,29 +174,38 @@ impl PyGraph {
         })
     }
 
-    fn search(&self, py: Python<'_>, traversal: &PyTraversal) -> PyResult<PySearchResult> {
-        let mut builder = TraversalConfigBuilder::new(traversal.kernel.clone())
-            .with_start_nodes(traversal.start_nodes.clone())
-            .with_strategy(traversal.strategy)
-            .with_parallelism(traversal.parallel)
-            .with_intermediate_states(traversal.intermediate_states)
-            .with_progress(traversal.progress);
-
-        if let Some(max_depth) = traversal.max_depth {
-            builder = builder.with_max_depth(max_depth);
-        }
-        if let Some(max_paths) = traversal.max_paths {
-            builder = builder.with_max_paths(max_paths);
-        }
-        if let Some(timeout) = traversal.timeout {
-            builder = builder.with_timeout(timeout);
-        }
-        builder = builder.with_max_visits_per_node(traversal.max_visits_per_node);
-
+    #[pyo3(signature = (kernel, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, timeout = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn search(
+        &self,
+        py: Python<'_>,
+        kernel: &PyKernel,
+        start_nodes: Vec<PyGraphId>,
+        max_depth: Option<usize>,
+        max_paths: Option<usize>,
+        strategy: &str,
+        parallel: bool,
+        intermediate_states: bool,
+        progress: bool,
+        max_visits_per_node: usize,
+        timeout: Option<f64>,
+    ) -> PyResult<PySearchResult> {
+        let options = SearchOptions {
+            start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
+            max_depth,
+            max_paths,
+            timeout: parse_timeout(timeout)?,
+            strategy: parse_strategy(strategy)?,
+            max_visits_per_node,
+            parallel,
+            intermediate_states,
+            progress,
+            optimizations: None,
+        };
         PySearchResult::from_result(
             py,
             self.inner
-                .search(builder.build())
+                .search(kernel.inner.clone(), options)
                 .map_err(to_py_runtime_err)?,
         )
     }
@@ -219,7 +239,7 @@ impl PyGraph {
     ) -> PyResult<PySearchResult> {
         let optimizations = parse_optimizations(optimizations)?;
         let params_json = py_dict_to_json(params)?;
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
             max_depth,
             max_paths,
@@ -229,47 +249,23 @@ impl PyGraph {
             parallel,
             intermediate_states,
             progress,
+            optimizations: None,
         };
 
-        if let Some(parquet) = &self.parquet {
-            let Some(kernel) =
-                try_build_typed_kernel(name, &params_json).map_err(to_py_value_err)?
-            else {
-                return Err(PyValueError::new_err(format!(
-                    "file-backed graph search requires a typed native kernel; {name:?} is not registered as typed"
-                )));
+        if let Some(kernel) = try_build_typed_kernel(name, &params_json).map_err(to_py_value_err)? {
+            let run = SearchOptions {
+                optimizations: typed_optimizations(optimizations)?,
+                ..run
             };
-            let options = typed_optimizations(optimizations)?;
-            let result = match (parquet.mode, options) {
-                (PayloadMode::Eager, None) => {
-                    kernel.run_eager_cached(&self.inner, &self.typed_cache, run)
-                }
-                (PayloadMode::Eager, Some(options)) => {
-                    kernel.run_eager_cached_optimized(&self.inner, &self.typed_cache, run, options)
-                }
-                (PayloadMode::Lazy, None) => {
-                    kernel.run_parquet_lazy(&self.inner, parquet.paths.clone(), run)
-                }
-                (PayloadMode::Lazy, Some(options)) => kernel.run_parquet_lazy_optimized(
-                    &self.inner,
-                    parquet.paths.clone(),
-                    run,
-                    options,
-                ),
-            }
-            .map_err(to_py_runtime_err)?;
+            let result = kernel
+                .run(&self.inner, self.typed_source(), run)
+                .map_err(to_py_runtime_err)?;
             return PySearchResult::from_owned_result(py, result);
         }
-
-        if let Some(kernel) = try_build_typed_kernel(name, &params_json).map_err(to_py_value_err)? {
-            let result = match typed_optimizations(optimizations)? {
-                Some(options) => {
-                    kernel.run_eager_cached_optimized(&self.inner, &self.typed_cache, run, options)
-                }
-                None => kernel.run_eager_cached(&self.inner, &self.typed_cache, run),
-            }
-            .map_err(to_py_runtime_err)?;
-            return PySearchResult::from_owned_result(py, result);
+        if self.parquet.is_some() {
+            return Err(PyValueError::new_err(format!(
+                "file-backed graph search requires a typed native kernel; {name:?} is not registered as typed"
+            )));
         }
 
         if let Some(kernel) = try_build_kernel(name, &params_json).map_err(to_py_value_err)? {
@@ -316,7 +312,7 @@ impl PyGraph {
             ));
         }
         let params = py_dict_to_json(params)?;
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
             max_depth,
             max_paths,
@@ -326,25 +322,14 @@ impl PyGraph {
             intermediate_states,
             progress,
             max_visits_per_node,
+            optimizations: None,
         };
         let graph = Arc::clone(&self.inner);
         let inner = if let Some(kernel) =
             try_build_typed_kernel(name, &params).map_err(to_py_value_err)?
         {
-            let options = typed_optimizations(optimizations)?;
-            if let Some(parquet) = &self.parquet
-                && matches!(parquet.mode, PayloadMode::Lazy)
-            {
-                match options {
-                    Some(options) => kernel.stream_parquet_lazy_optimized(graph, parquet.paths.clone(), run, options),
-                    None => kernel.stream_parquet_lazy(graph, parquet.paths.clone(), run),
-                }
-            } else {
-                match options {
-                    Some(options) => kernel.stream_eager_cached_optimized(graph, &self.typed_cache, run, options),
-                    None => kernel.stream_eager_cached(graph, &self.typed_cache, run),
-                }
-            }
+            let run = SearchOptions { optimizations: typed_optimizations(optimizations)?, ..run };
+            kernel.stream(graph, self.typed_source(), run)
         } else if self.parquet.is_some() {
             return Err(PyValueError::new_err(format!(
                 "file-backed graph search requires a typed native kernel; {name:?} is not registered as typed"
@@ -361,10 +346,6 @@ impl PyGraph {
             stats: SearchStats::default(),
             path_factory: None,
         })
-    }
-
-    fn supports_kernel_optimizations(&self) -> bool {
-        true
     }
 
     #[pyo3(signature = (start, max_depth = None))]
@@ -409,23 +390,6 @@ impl PyGraph {
             py,
             self.inner
                 .dfs(start.0, max_depth)
-                .map_err(to_py_value_err)?,
-        )
-    }
-
-    fn reachable_nodes(&self, py: Python<'_>, start: PyGraphId) -> PyResult<Py<PyAny>> {
-        if let OwnedGraphId::U64(value) = &start.0
-            && let Some(ids) = self
-                .inner
-                .reachable_nodes_u64(*value)
-                .map_err(to_py_value_err)?
-        {
-            return ids.into_py_any(py);
-        }
-        ids_to_py(
-            py,
-            self.inner
-                .reachable_nodes(start.0)
                 .map_err(to_py_value_err)?,
         )
     }
@@ -624,55 +588,6 @@ fn serialize_polars_expr(value: &Bound<'_, PyAny>) -> PyResult<String> {
     meta.call_method("serialize", (), Some(&kwargs))?.extract()
 }
 
-#[pyclass(name = "Traversal", unsendable)]
-struct PyTraversal {
-    kernel: DslKernel,
-    start_nodes: Vec<OwnedGraphId>,
-    max_depth: Option<usize>,
-    max_paths: Option<usize>,
-    timeout: Option<Duration>,
-    strategy: TraversalStrategy,
-    parallel: bool,
-    intermediate_states: bool,
-    progress: bool,
-    max_visits_per_node: usize,
-}
-
-#[pymethods]
-impl PyTraversal {
-    #[new]
-    #[pyo3(signature = (kernel, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, timeout = None))]
-    // Internal and mirrors the Python keyword API, so OK to have a lot of variables
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        kernel: &PyKernel,
-        start_nodes: Vec<PyGraphId>,
-        max_depth: Option<usize>,
-        max_paths: Option<usize>,
-        strategy: &str,
-        parallel: bool,
-        intermediate_states: bool,
-        progress: bool,
-        max_visits_per_node: usize,
-        timeout: Option<f64>,
-    ) -> PyResult<Self> {
-        let strategy = parse_strategy(strategy)?;
-
-        Ok(Self {
-            kernel: kernel.inner.clone(),
-            start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
-            max_depth,
-            max_paths,
-            timeout: parse_timeout(timeout)?,
-            strategy,
-            parallel,
-            intermediate_states,
-            progress,
-            max_visits_per_node,
-        })
-    }
-}
-
 #[pyclass(name = "SearchResult")]
 struct PySearchResult {
     #[pyo3(get)]
@@ -727,7 +642,7 @@ impl PySearchResult {
 
 pub(super) fn owned_paths_into_py(
     py: Python<'_>,
-    paths: Vec<crate::OwnedGraphPath>,
+    paths: Vec<crate::plugin::OwnedGraphPath>,
     path_factory: Option<&Py<PyAny>>,
 ) -> PyResult<Vec<Py<PyAny>>> {
     paths
@@ -824,7 +739,7 @@ impl PySearchPath {
         })
     }
 
-    fn from_owned_path(path: crate::OwnedGraphPath) -> Self {
+    fn from_owned_path(path: crate::plugin::OwnedGraphPath) -> Self {
         Self {
             nodes: path.nodes,
             edges: path.edges,

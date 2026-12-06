@@ -12,8 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use rxgraph::{
-    DslExpr as e, DslKernel, EdgeCtx, EdgeField, Graph, GraphId, Kernel, NodeId, RunOptions,
-    Transition, TraversalConfigBuilder, TraversalStrategy, Value,
+    DslExpr as e, DslKernel, EdgeCtx, EdgeField, Graph, GraphId, Kernel, NodeId, SearchOptions,
+    Transition, TraversalStrategy, Value,
 };
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -107,27 +107,19 @@ impl Workload {
         })
     }
 
-    fn run(&self, strategy: TraversalStrategy, parallel: bool, first: bool) -> RunOptions {
-        RunOptions {
+    fn run(&self, strategy: TraversalStrategy, parallel: bool, first: bool) -> SearchOptions {
+        SearchOptions {
             start_nodes: self.starts.clone(),
             max_depth: Some(self.depth),
             max_paths: Some(if first { 1 } else { self.starts.len() }),
             strategy,
-            max_visits_per_node: 1,
             parallel,
-            intermediate_states: false,
-            progress: false,
-            timeout: None,
+            ..SearchOptions::default()
         }
     }
 
-    fn dsl_config(
-        &self,
-        strategy: TraversalStrategy,
-        parallel: bool,
-        first: bool,
-    ) -> rxgraph::TraversalConfig {
-        let kernel = DslKernel::new(
+    fn dsl_kernel(&self) -> DslKernel {
+        DslKernel::new(
             e::edge("allowed").and(
                 e::state("spent")
                     .plus(e::edge("cost"))
@@ -136,15 +128,7 @@ impl Workload {
             [("spent".to_owned(), e::state("spent").plus(e::edge("cost")))],
             e::dest_id().eq(e::uint_lit(self.graph.node_count() as u64 - 1)),
             [("spent".to_owned(), Value::U64(0))],
-        );
-        TraversalConfigBuilder::new(kernel)
-            .with_start_nodes(self.starts.clone())
-            .with_max_depth(self.depth)
-            .with_max_paths(if first { 1 } else { self.starts.len() })
-            .with_max_visits_per_node(1)
-            .with_strategy(strategy)
-            .with_parallelism(parallel)
-            .build()
+        )
     }
 }
 
@@ -379,7 +363,7 @@ fn main() -> Result<()> {
     // deliberately below the engine's parallel threshold, so do not publish
     // misleading rows that requested Rayon but ran serially.
     let run_parallel = spec.get("profile").and_then(JsonValue::as_str) != Some("quick");
-    let expected = native_outcome(workload.graph.search_paths_with(
+    let expected = native_outcome(workload.graph.search(
         workload.bound.clone(),
         workload.run(TraversalStrategy::DepthFirst, false, false),
     )?)?;
@@ -390,7 +374,7 @@ fn main() -> Result<()> {
             workload.starts.len()
         );
     }
-    let expected_first = native_first(workload.graph.search_first_with(
+    let expected_first = native_first(workload.graph.search_first(
         workload.bound.clone(),
         workload.run(TraversalStrategy::BreadthFirst, false, true),
     )?)?;
@@ -433,11 +417,10 @@ fn main() -> Result<()> {
                         operation: label,
                         parallel,
                         run: Box::new(|| {
-                            dsl_outcome(
-                                workload
-                                    .graph
-                                    .search(workload.dsl_config(strategy, parallel, false))?,
-                            )
+                            dsl_outcome(workload.graph.search(
+                                workload.dsl_kernel(),
+                                workload.run(strategy, parallel, false),
+                            )?)
                         }),
                     },
                     &expected,
@@ -453,7 +436,7 @@ fn main() -> Result<()> {
                         operation: label,
                         parallel,
                         run: Box::new(|| {
-                            native_outcome(workload.graph.search_paths_with(
+                            native_outcome(workload.graph.search(
                                 workload.bound.clone(),
                                 workload.run(strategy, parallel, false),
                             )?)
@@ -472,11 +455,10 @@ fn main() -> Result<()> {
         "search_first",
         false,
         &expected_first,
-        || dsl_first(workload.graph.search_first(workload.dsl_config(
-            TraversalStrategy::BreadthFirst,
-            false,
-            true
-        ))?)
+        || dsl_first(workload.graph.search_first(
+            workload.dsl_kernel(),
+            workload.run(TraversalStrategy::BreadthFirst, false, true)
+        )?)
     );
     add!(
         "native-bound/search_first/serial",
@@ -484,7 +466,7 @@ fn main() -> Result<()> {
         "search_first",
         false,
         &expected_first,
-        || native_first(workload.graph.search_first_with(
+        || native_first(workload.graph.search_first(
             workload.bound.clone(),
             workload.run(TraversalStrategy::BreadthFirst, false, true)
         )?)

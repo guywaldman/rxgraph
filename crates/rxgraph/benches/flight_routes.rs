@@ -21,10 +21,14 @@ mod flight_routes {
         workload().graph()
     }
 
+    pub(super) fn kernel() -> rxgraph::DslKernel {
+        workload().kernel()
+    }
+
     pub(super) fn traversal(
         strategy: rxgraph::TraversalStrategy,
         parallel: bool,
-    ) -> rxgraph::TraversalConfig {
+    ) -> rxgraph::SearchOptions {
         workload().traversal(strategy, parallel)
     }
 }
@@ -34,10 +38,10 @@ fn bench_flight_routes(c: &mut Criterion) {
     let graph = flight_routes::graph();
     let build = started.elapsed();
     let result = graph
-        .search(flight_routes::traversal(
-            TraversalStrategy::DepthFirst,
-            true,
-        ))
+        .search(
+            flight_routes::kernel(),
+            flight_routes::traversal(TraversalStrategy::DepthFirst, true),
+        )
         .unwrap();
 
     eprintln!(
@@ -55,10 +59,10 @@ fn bench_flight_routes(c: &mut Criterion) {
         b.iter(|| {
             black_box(
                 graph
-                    .search(flight_routes::traversal(
-                        TraversalStrategy::DepthFirst,
-                        true,
-                    ))
+                    .search(
+                        flight_routes::kernel(),
+                        flight_routes::traversal(TraversalStrategy::DepthFirst, true),
+                    )
                     .unwrap(),
             )
         })

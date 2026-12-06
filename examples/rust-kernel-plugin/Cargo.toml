@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 anyhow = "1"
+bumpalo = "3"
 pyo3 = { version = "0.28", features = ["extension-module"] }
 # In-repo example uses the path dep, however external consumers should depend on the published
 # crate instead. e.g., `rxgraph = { version = "0.6", features = ["python"] }`

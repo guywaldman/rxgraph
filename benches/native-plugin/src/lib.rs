@@ -1,7 +1,11 @@
 //! Benchmark-only kernels: compare Arrow access, typed access and compound state.
 use anyhow::{Context, Result};
 use pyo3::prelude::*;
-use rxgraph::{traversal::native, *};
+use rxgraph::{
+    native,
+    plugin::{BoxedRun, PayloadField, RunKernel, TypedKernel},
+    *,
+};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -128,12 +132,12 @@ impl TypedKernel for Budget {
         Ok(Some(Cow::Owned(vec![target])))
     }
 }
-rxgraph::inventory::submit! {rxgraph::KernelEntry {name:"bench_arrow",make:|p|Ok(rxgraph::boxed_run(Budget::from_params(p)?))}}
-rxgraph::inventory::submit! {rxgraph::KernelEntry {name:"bench_memo",make:|p|Ok(rxgraph::boxed_memoizable_run(Budget::from_params(p)?))}}
-rxgraph::inventory::submit! {rxgraph::TypedKernelEntry {name:"bench_typed",make:|p|Ok(rxgraph::boxed_typed_run(Budget::from_params(p)?))}}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_arrow",make:|p|Ok(rxgraph::plugin::boxed_run(Budget::from_params(p)?))}}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_memo",make:|p|Ok(rxgraph::plugin::boxed_memoizable_run(Budget::from_params(p)?))}}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::TypedKernelEntry {name:"bench_typed",make:|p|Ok(rxgraph::plugin::boxed_typed_run(Budget::from_params(p)?))}}
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    rxgraph::register(m)?;
+    rxgraph::plugin::register(m)?;
     m.add_function(wrap_pyfunction!(reset_exact_transitions, m)?)?;
     m.add_function(wrap_pyfunction!(exact_transitions, m)?)?;
     Ok(())
@@ -141,8 +145,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 struct LegacyRunner(BoxedRun);
 impl RunKernel for LegacyRunner {
-    fn run<'g>(&self, graph: &'g Graph, run: RunOptions) -> Result<SearchResult<'g>> {
+    fn run<'g>(&self, graph: &'g Graph, run: SearchOptions) -> Result<SearchResult<'g>> {
         self.0.run(graph, run)
     }
 }
-rxgraph::inventory::submit! {rxgraph::KernelEntry {name:"bench_legacy",make:|p|Ok(Box::new(LegacyRunner(rxgraph::boxed_run(Budget::from_params(p)?))))}}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_legacy",make:|p|Ok(Box::new(LegacyRunner(rxgraph::plugin::boxed_run(Budget::from_params(p)?))))}}

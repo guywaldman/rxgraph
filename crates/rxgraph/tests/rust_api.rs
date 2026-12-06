@@ -1,0 +1,194 @@
+use anyhow::Result;
+use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions, Transition, native};
+
+#[test]
+fn build_and_search_without_arrow() -> Result<()> {
+    let graph = Graph::from_edges(
+        ["isolated", "dest", "src"],
+        [("first", "src", "dest"), ("parallel", "src", "dest")],
+    )?;
+    assert_eq!(graph.node_count(), 3);
+    assert_eq!(graph.edge_count(), 2);
+    assert_eq!(graph.bfs("isolated", None)?, [GraphId::Str("isolated")]);
+
+    let kernel = DslKernel::new(
+        e::bool_lit(true),
+        [],
+        e::dest_id().eq(e::string_lit("dest")),
+        [],
+    );
+    let result = graph.search(
+        kernel,
+        SearchOptions {
+            parallel: false,
+            ..SearchOptions::new(["src"])
+        },
+    )?;
+    assert_eq!(result.paths[0].edges, [GraphId::Str("first")]);
+    assert_eq!(result.paths[1].edges, [GraphId::Str("parallel")]);
+    Ok(())
+}
+
+#[test]
+fn from_edges_validates_ids_and_references() -> Result<()> {
+    assert_eq!(Graph::from_edges::<u64>([], [])?.node_count(), 0);
+    assert!(Graph::from_edges([1_u64, 1], []).is_err());
+    assert!(Graph::from_edges([1_u64], [(5, 1, 1), (5, 1, 1)]).is_err());
+    assert!(Graph::from_edges([1_u64], [(5, 1, 2)]).is_err());
+    assert!(Graph::from_edges([GraphId::Str("a"), GraphId::U64(1)], []).is_err());
+    Ok(())
+}
+
+struct Weight(u64);
+struct Cost;
+
+impl native::Kernel for Cost {
+    type Node = ();
+    type Edge = Weight;
+    type State = u64;
+
+    fn initial_state(&self, _: &native::StartCtx<'_, (), Weight>) -> Result<u64> {
+        Ok(0)
+    }
+
+    fn transition(&self, cx: &native::EdgeCtx<'_, '_, (), Weight, u64>) -> Result<Transition<u64>> {
+        Ok(Transition::Complete(cx.state() + cx.edge()?.0))
+    }
+}
+
+#[test]
+fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> Result<()> {
+    let graph = Graph::from_edges([10_u64, 20, 30], [(7, 20, 30), (8, 10, 20)])?;
+    let weights = [Weight(5), Weight(9)];
+    assert!(graph.with_payloads(&[(), (), ()], &weights[..1]).is_err());
+    let view = graph.with_payloads(&[(), (), ()], &weights)?;
+    let options = SearchOptions::new([10_u64]);
+    let result = view.search(Cost, options.clone())?;
+    let first = view.search_first(Cost, options.clone())?.path.unwrap();
+    let streamed = {
+        let mut stream = view.search_batches(Cost, options, 1)?;
+        stream.next().unwrap()?.pop().unwrap()
+    };
+
+    for path in [&result.paths[0], &first, &streamed] {
+        assert_eq!(path.state, 9);
+        assert_eq!(path.edges[0].external_id, Some(GraphId::U64(8)));
+        assert!(std::ptr::eq(path.edges[0].payload, &weights[1]));
+    }
+    Ok(())
+}
+
+#[test]
+fn row_graph_owns_ids_and_payloads_in_input_order() -> Result<()> {
+    let graph = {
+        let source = String::from("source");
+        let target = String::from("target");
+        Graph::from_rows(
+            [(target.as_str(), ()), (source.as_str(), ())],
+            [("trip", source.as_str(), target.as_str(), Weight(9))],
+        )?
+    };
+
+    let result = graph.search(Cost, SearchOptions::new(["source"]))?;
+    let path = &result.paths[0];
+    assert_eq!(path.state, 9);
+    assert_eq!(path.nodes[1].external_id, Some(GraphId::Str("target")));
+    assert_eq!(path.edges[0].external_id, Some(GraphId::Str("trip")));
+    assert_eq!(path.edges[0].payload.0, 9);
+    Ok(())
+}
+
+impl TryFrom<rxgraph::ArrowRow<'_>> for Weight {
+    type Error = anyhow::Error;
+
+    fn try_from(row: rxgraph::ArrowRow<'_>) -> Result<Self> {
+        assert!(!row.has("id"));
+        assert!(!row.has("src_id"));
+        Ok(Self(
+            row.u64("weight")?
+                .ok_or_else(|| anyhow::anyhow!("missing weight"))?,
+        ))
+    }
+}
+
+#[test]
+fn one_kernel_searches_eager_and_lazy_payloads() -> Result<()> {
+    use arrow::array::record_batch;
+    use parquet::arrow::ArrowWriter;
+    use std::{
+        fs::{self, File},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("rxgraph-rust-api-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let nodes_path = dir.join("nodes.parquet");
+    let edges_path = dir.join("edges.parquet");
+    let nodes = record_batch!(("id", Utf8, ["target", "start", "elsewhere"]))?;
+    let edges = record_batch!(
+        ("id", Utf8, ["trip", "unreachable"]),
+        ("src_id", Utf8, ["start", "elsewhere"]),
+        ("dest_id", Utf8, ["target", "target"]),
+        ("weight", UInt64, vec![Some(9), None])
+    )?;
+    for (path, batch) in [(&nodes_path, nodes), (&edges_path, edges)] {
+        let mut writer = ArrowWriter::try_new(File::create(path)?, batch.schema(), None)?;
+        writer.write(&batch)?;
+        writer.close()?;
+    }
+
+    let eager = Graph::from_rows(
+        [("target", ()), ("start", ()), ("elsewhere", ())],
+        [("trip", "start", "target", Weight(9))],
+    )?;
+    let lazy = Graph::from_parquet_lazy::<(), Weight>(&nodes_path, &edges_path)?;
+    let options = SearchOptions::new(["start"]);
+    let eager_result = eager.search(Cost, options.clone())?;
+    let mut stream = lazy.search_batches(Cost, options.clone(), 4)?;
+    assert_eq!(stream.stats().lazy_payload_read_calls, 0);
+    assert_eq!(stream.stats().materialized_edge_payloads, 0);
+    let lazy_paths = stream.next().transpose()?.unwrap();
+    assert_eq!(stream.stats().materialized_edge_payloads, 1);
+    assert_eq!(stream.stats().lazy_payload_requested_rows, 1);
+    stream.close();
+    assert!(stream.next().is_none());
+
+    let lazy_first = lazy.search_first(Cost, options)?.path.unwrap();
+    for path in [&eager_result.paths[0], &lazy_paths[0], &lazy_first] {
+        assert_eq!(path.state, 9);
+        assert_eq!(path.edges[0].external_id, Some(GraphId::Str("trip")));
+        assert_eq!(path.edges[0].payload.0, 9);
+    }
+    let shared = Graph::from_parquet_lazy::<(), Weight>(&nodes_path, &edges_path)?;
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| -> Result<()> {
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| -> Result<()> {
+                    barrier.wait();
+                    let result = shared.search(Cost, SearchOptions::new(["start"]))?;
+                    assert_eq!(result.paths[0].state, 9);
+                    Ok(())
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap()?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(
+        shared
+            .search(Cost, SearchOptions::new(["start"]))?
+            .stats
+            .lazy_payload_read_calls,
+        1
+    );
+
+    drop(stream);
+    drop(lazy);
+    drop(shared);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

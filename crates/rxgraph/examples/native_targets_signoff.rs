@@ -7,7 +7,7 @@ use anyhow::Result;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use native_fixture::{Budget, State};
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphId, GraphPath, Kernel, NodeId, RunOptions, TargetCtx,
+    EdgeCtx, Evaluation, Graph, GraphId, GraphPath, Kernel, NodeId, SearchOptions, TargetCtx,
     TargetOptions, Transition, TraversalStrategy,
 };
 use serde_json::json;
@@ -63,7 +63,7 @@ impl Fixture {
             ("dest", col(dest)),
             ("cost", col(cost)),
         ])?;
-        let graph = Graph::new(nodes, edges)?;
+        let graph = Graph::from_arrow(nodes, edges)?;
         let kernel = Budget {
             budget,
             target: terminal,
@@ -130,7 +130,7 @@ fn run<const COUNT: bool, const AUDIT: bool>(
     arm: usize,
 ) -> Result<(Vec<Row>, usize, usize, usize)> {
     let calls = AtomicUsize::new(0);
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: (0..fixture.starts)
             .map(|i| ((i * fixture.depth) as u64).into())
             .collect(),
@@ -147,7 +147,7 @@ fn run<const COUNT: bool, const AUDIT: bool>(
     let mut rows = Vec::new();
     let mut count = 0;
     let evaluated = if arm == 0 {
-        let mut stream = fixture.graph.search_batches_with(kernel, run, 1024)?;
+        let mut stream = fixture.graph.search_batches(kernel, run, 1024)?;
         for paths in stream.by_ref() {
             for path in paths? {
                 count += 1;
@@ -168,7 +168,7 @@ fn run<const COUNT: bool, const AUDIT: bool>(
         let mut stream =
             fixture
                 .graph
-                .search_batches_with(kernel, run.with_optimizations(options), 1024)?;
+                .search_batches(kernel, run.with_optimizations(options), 1024)?;
         for paths in stream.by_ref() {
             for path in paths? {
                 count += 1;

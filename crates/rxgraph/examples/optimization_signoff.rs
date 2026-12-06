@@ -2,8 +2,8 @@
 use anyhow::Result;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphId, GraphPath, Kernel, MemoizableKernel, NodeId, RunOptions,
-    SearchStats, TargetCtx, TargetOptions, Transition, TraversalStrategy,
+    EdgeCtx, Evaluation, Graph, GraphId, GraphPath, Kernel, MemoizableKernel, NodeId,
+    SearchOptions, SearchStats, TargetCtx, TargetOptions, Transition, TraversalStrategy,
 };
 use serde_json::json;
 use std::{
@@ -57,7 +57,7 @@ impl Fixture {
             ("dest", col(dest)),
         ])?;
         Ok(Self {
-            graph: Graph::new(nodes, edges)?,
+            graph: Graph::from_arrow(nodes, edges)?,
             target_base: base,
             gate,
             unknown,
@@ -201,7 +201,7 @@ struct Outcome {
     calls: usize,
 }
 fn run<const COUNT: bool>(f: &Fixture, strategy: TraversalStrategy, arm: usize) -> Result<Outcome> {
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy,
         parallel: false,
@@ -232,17 +232,16 @@ fn run<const COUNT: bool>(f: &Fixture, strategy: TraversalStrategy, arm: usize) 
         },
     };
     let stats = match arm {
-        0 => drain!(f.graph.search_batches_with(kernel, run, 256)),
+        0 => drain!(f.graph.search_batches(kernel, run, 256)),
         1..=4 => drain!(
             f.graph
-                .search_batches_with(kernel, run.with_optimizations(opts), 256)
+                .search_batches(kernel, run.with_optimizations(opts), 256)
         ),
         5 | 6 => {
-            drain!(f.graph.search_batches_with(
-                kernel.memoized(4096),
-                run.with_optimizations(opts),
-                256
-            ))
+            drain!(
+                f.graph
+                    .search_batches(kernel.memoized(4096), run.with_optimizations(opts), 256)
+            )
         }
         _ => anyhow::bail!("invalid arm"),
     };

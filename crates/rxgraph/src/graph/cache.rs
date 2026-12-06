@@ -154,7 +154,7 @@ mod tests {
     use crate::Graph;
 
     fn graph() -> Result<Graph> {
-        Graph::new(
+        Graph::from_arrow(
             record_batch!(("id", UInt64, [0, 1]), ("value", UInt64, [10, 20]))?,
             record_batch!(
                 ("id", UInt64, [0]),

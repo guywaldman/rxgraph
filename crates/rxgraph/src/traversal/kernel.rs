@@ -3,7 +3,7 @@
 //! A [`Kernel`] maps each candidate edge `(src)-[edge]->(dest)` to one fused
 //! [`Transition`](crate::Transition).
 //!
-//! The engine ([`Graph::search_with`](crate::Graph::search_with)) is generic
+//! The engine ([`Graph::search`](crate::Graph::search)) is generic
 //! over `K: Kernel`, so a kernel's per-edge calls are statically dispatched -
 //! there is no per-edge vtable. The DSL is implemented as just another kernel
 //! (see `impl Kernel for BoundKernel`).
@@ -24,7 +24,7 @@ use arrow::{
 
 use crate::{
     dsl::{Value, arrow_value::ColumnReader},
-    graph::{EdgeId, Graph, GraphId, GraphRepo, NodeId},
+    graph::{EdgeId, Graph, GraphId, NodeId},
     traversal::Transition,
 };
 
@@ -112,15 +112,13 @@ impl<T: FieldValue> BoundField<T> {
 
 /// A primitive node payload column bound once for zero-lookup hot-path reads.
 ///
-/// This is a snapshot of the current payload array. Rebind it after calling
-/// [`Graph::set_payloads`].
+/// This is a snapshot of the current payload array.
 #[derive(Clone)]
 pub struct NodeField<T: FieldValue>(BoundField<T>);
 
 /// A primitive edge payload column bound once for zero-lookup hot-path reads.
 ///
-/// This is a snapshot of the current payload array. Rebind it after calling
-/// [`Graph::set_payloads`].
+/// This is a snapshot of the current payload array.
 #[derive(Clone)]
 pub struct EdgeField<T: FieldValue>(BoundField<T>);
 
@@ -579,7 +577,7 @@ mod tests {
             ],
         )
         .unwrap();
-        Graph::new(nodes, edges).unwrap()
+        Graph::from_arrow(nodes, edges).unwrap()
     }
 
     #[test]

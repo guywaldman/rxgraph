@@ -1,15 +1,12 @@
 //! Conservative per-path bounds on possible ending nodes.
-use std::{borrow::Cow, marker::PhantomData, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
-    engine::{self, PathEntry, RunConfig, SearchAdapter, cursor::GraphCursor},
+    engine::{self, PathEntry, RunConfig, SearchAdapter, SearchOutput},
     kernel::PayloadCache,
 };
-use crate::{
-    EdgeCtx, EdgeId, Graph, GraphId, GraphPath, GraphRepo, Kernel, NodeId, SearchResult,
-    SearchStats,
-};
+use crate::{EdgeCtx, EdgeId, Graph, GraphId, Kernel, NodeId};
 use anyhow::{Context, Result, bail};
 
 /// Context for an optional conservative bound on possible completion nodes.
@@ -185,23 +182,6 @@ impl Reverse {
     }
 }
 
-/// Build from stateless start bounds only. If any start is unknown, no global
-/// reverse bound is safe. Fallback is deliberately conservative for many targets.
-pub(crate) fn build_reverse<K: Kernel>(
-    graph: &Graph,
-    kernel: &K,
-    run: &RunConfig,
-    enabled: bool,
-) -> Result<Option<Reverse>> {
-    let adapter = GraphSearchAdapter {
-        graph,
-        kernel,
-        project: |state: &K::State| Ok(state.clone()),
-        output: PhantomData,
-    };
-    build_reverse_for(&adapter, run, enabled)
-}
-
 /// Build reverse reachability for any dense topology backend.
 pub(crate) fn build_reverse_for<A: TargetBackend>(
     adapter: &A,
@@ -363,8 +343,8 @@ pub(crate) trait TargetBackend: SearchAdapter {
     ) -> Result<Self::Path>;
 }
 
-impl<'g, K: Kernel, P: Fn(&K::State) -> Result<K::State>> TargetBackend
-    for GraphSearchAdapter<'g, '_, K, P, K::State>
+impl<K: Kernel, P: Fn(&K::State) -> Result<O>, O> TargetBackend
+    for GraphSearchAdapter<'_, '_, K, P, O>
 {
     fn possible_start(&self, node: NodeId, state: Option<&Self::State>) -> Result<TargetBound> {
         initial_bound(self.graph, self.kernel, node, state)
@@ -400,7 +380,7 @@ impl<'g, K: Kernel, P: Fn(&K::State) -> Result<K::State>> TargetBackend
         path: usize,
         history: bool,
     ) -> Result<Self::Path> {
-        super::lazy::materialize_graph_lazy(self.graph, arena, path, history)
+        super::lazy::materialize_graph_lazy(self.graph, arena, path, history, &self.project)
     }
 }
 
@@ -535,190 +515,38 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
     }
 }
 
-impl Graph {
-    /// Starts a native stream using the selected evaluation and pruning options.
-    pub(crate) fn search_batches_optimized_with<K: Kernel + Sync>(
-        &self,
-        kernel: K,
-        run: RunConfig,
-        batch_size: usize,
-        options: TargetOptions,
-    ) -> Result<OptimizedSearchStream<'_, K>>
-    where
-        K::State: Send + Sync,
-    {
-        let inner = match options.evaluation {
-            Evaluation::Incremental => StreamKind::Incremental(
-                self.search_batches_targets_with(kernel, run, batch_size, options)?,
-            ),
-            Evaluation::Lazy => {
-                StreamKind::Lazy(self.search_batches_lazy_with(kernel, run, batch_size, options)?)
-            }
-        };
-        Ok(OptimizedSearchStream { inner })
-    }
-
-    /// Materializes the paths produced by an optimized native search.
-    pub(crate) fn search_paths_optimized_with<K: Kernel + Sync>(
-        &self,
-        kernel: K,
-        run: RunConfig,
-        options: TargetOptions,
-    ) -> Result<SearchResult<'_, K::State>>
-    where
-        K::State: Send + Sync,
-    {
-        match options.evaluation {
-            Evaluation::Incremental => self.search_paths_targets_with(kernel, run, options),
-            Evaluation::Lazy => self.search_paths_lazy_with(kernel, run, options),
-        }
-    }
-
-    /// Enumerates native paths using optional per-prefix completion bounds.
-    pub(crate) fn search_paths_targets_with<K: Kernel + Sync>(
-        &self,
-        kernel: K,
-        run: RunConfig,
-        options: TargetOptions,
-    ) -> Result<SearchResult<'_, K::State>>
-    where
-        K::State: Send + Sync,
-    {
-        let reverse = build_reverse(self, &kernel, &run, options.reverse)?;
-        let adapter = TargetAdapter {
-            inner: GraphSearchAdapter {
-                graph: self,
-                kernel: &kernel,
-                project: |s: &K::State| Ok(s.clone()),
-                output: PhantomData,
-            },
-            reverse: reverse.as_ref(),
-            release: options.release_expanded,
-        };
-        let result = engine::search(&adapter, run)?;
-        Ok(SearchResult {
-            paths: result.paths,
-            stats: result.stats,
-        })
-    }
-    /// Starts a pull stream with per-prefix completion bounds.
-    pub(crate) fn search_batches_targets_with<K: Kernel + Sync>(
-        &self,
-        kernel: K,
-        run: RunConfig,
-        batch_size: usize,
-        options: TargetOptions,
-    ) -> Result<TargetSearchStream<'_, K>>
-    where
-        K::State: Send + Sync,
-    {
-        if batch_size == 0 {
-            bail!("batch_size must be at least 1");
-        }
-        let preparation = options.reverse.then(|| run.clone());
-        Ok(TargetSearchStream {
-            graph: self,
-            kernel: Some(kernel),
-            cursor: GraphCursor::new(run)?,
-            batch_size,
-            reverse: None,
-            preparation,
-            release: options.release_expanded,
-        })
-    }
-}
-
-/// Pull stream for a native target-aware kernel.
-pub(crate) struct TargetSearchStream<'g, K: Kernel> {
-    graph: &'g Graph,
-    kernel: Option<K>,
-    cursor: GraphCursor<TargetState<K::State>, PayloadCache>,
-    batch_size: usize,
-    reverse: Option<Reverse>,
-    preparation: Option<RunConfig>,
-    release: bool,
-}
-impl<K: Kernel> TargetSearchStream<'_, K> {
-    pub fn stats(&self) -> SearchStats {
-        self.cursor.stats()
-    }
-    pub fn close(&mut self) {
-        self.cursor.close();
-        self.reverse = None;
-        self.preparation = None;
-        self.kernel = None;
-    }
-}
-impl<'g, K: Kernel + Sync> Iterator for TargetSearchStream<'g, K>
+pub(crate) fn search<A>(
+    adapter: A,
+    run: RunConfig,
+    optimizations: Option<TargetOptions>,
+) -> Result<SearchOutput<A::Path>>
 where
-    K::State: Send + Sync,
+    A: TargetBackend + Sync,
+    A::State: Send + Sync,
+    A::Cache: Send,
+    A::Path: Send,
 {
-    type Item = Result<Vec<GraphPath<'g, K::State>>>;
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some(run) = self.preparation.take() {
-            let kernel = self.kernel.as_ref()?;
-            match build_reverse(self.graph, kernel, &run, true) {
-                Ok(reverse) => self.reverse = reverse,
-                Err(error) => {
-                    self.close();
-                    return Some(Err(error));
-                }
-            }
-        }
-        let adapter = TargetAdapter {
-            inner: GraphSearchAdapter {
-                graph: self.graph,
-                kernel: self.kernel.as_ref()?,
-                project: |s: &K::State| Ok(s.clone()),
-                output: PhantomData,
+    let Some(options) = optimizations else {
+        return engine::search(&adapter, run);
+    };
+    let reverse = build_reverse_for(&adapter, &run, options.reverse)?;
+    match options.evaluation {
+        Evaluation::Incremental => engine::search(
+            &TargetAdapter {
+                inner: adapter,
+                reverse: reverse.as_ref(),
+                release: options.release_expanded,
             },
-            reverse: self.reverse.as_ref(),
-            release: self.release,
-        };
-        let result = self.cursor.next_batch(&adapter, self.batch_size);
-        if result.is_err() || matches!(result, Ok(None)) {
-            self.close();
-        }
-        result.transpose()
-    }
-}
-impl<K: Kernel> Drop for TargetSearchStream<'_, K> {
-    fn drop(&mut self) {
-        self.close();
-    }
-}
-
-/// Pull stream for either incremental or lazy native evaluation.
-pub(crate) struct OptimizedSearchStream<'g, K: Kernel> {
-    inner: StreamKind<'g, K>,
-}
-enum StreamKind<'g, K: Kernel> {
-    Incremental(TargetSearchStream<'g, K>),
-    Lazy(super::lazy::LazyGraphSearchStream<'g, K>),
-}
-impl<K: Kernel> OptimizedSearchStream<'_, K> {
-    pub fn stats(&self) -> SearchStats {
-        match &self.inner {
-            StreamKind::Incremental(s) => s.stats(),
-            StreamKind::Lazy(s) => s.stats(),
-        }
-    }
-    pub fn close(&mut self) {
-        match &mut self.inner {
-            StreamKind::Incremental(s) => s.close(),
-            StreamKind::Lazy(s) => s.close(),
-        }
-    }
-}
-impl<'g, K: Kernel + Sync> Iterator for OptimizedSearchStream<'g, K>
-where
-    K::State: Send + Sync,
-{
-    type Item = Result<Vec<GraphPath<'g, K::State>>>;
-    fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.inner {
-            StreamKind::Incremental(s) => s.next(),
-            StreamKind::Lazy(s) => s.next(),
-        }
+            run,
+        ),
+        Evaluation::Lazy => engine::search(
+            &super::lazy::LazyAdapter {
+                inner: adapter,
+                reverse: reverse.as_ref(),
+                retain_history: run.intermediate_states,
+                release_expanded: options.release_expanded,
+            },
+            run,
+        ),
     }
 }

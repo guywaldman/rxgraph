@@ -14,7 +14,7 @@ use fixture::{
 };
 use heap::{Buffer, HeapKernel, HeapState};
 use rxgraph::{
-    GraphPath, MemoizableKernel, RunOptions, SearchStats, TargetOptions, TraversalStrategy,
+    GraphPath, MemoizableKernel, SearchOptions, SearchStats, TargetOptions, TraversalStrategy,
 };
 use serde_json::json;
 use std::{
@@ -109,7 +109,7 @@ where
     K::State: Inspect + Send + Sync,
 {
     let mut validator = audit.then(|| Validator::new(data, payload));
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: data.starts.clone(),
         strategy: if spec.bfs {
             TraversalStrategy::BreadthFirst
@@ -130,7 +130,7 @@ where
         }};
     }
     let stats = if arm >= 3 {
-        consume_stream!(data.case.graph.search_batches_with(
+        consume_stream!(data.case.graph.search_batches(
             kernel,
             run.with_optimizations(TargetOptions {
                 release_expanded: arm == 4,
@@ -140,26 +140,24 @@ where
         ))
     } else if spec.eager {
         let result = if arm != 0 {
-            data.case.graph.search_paths_memoized_with(
-                kernel,
-                run,
-                if arm == 1 { 0 } else { 4096 },
-            )?
+            data.case
+                .graph
+                .search_memoized(kernel, run, if arm == 1 { 0 } else { 4096 })?
         } else {
-            data.case.graph.search_paths_with(kernel, run)?
+            data.case.graph.search(kernel, run)?
         };
         let stats = result.stats;
         consume(result.paths, &mut validator, spec.words, &mut count);
         stats
     } else if arm != 0 {
-        consume_stream!(data.case.graph.search_batches_memoized_with(
+        consume_stream!(data.case.graph.search_memoized_batches(
             kernel,
             run,
             1024,
             if arm == 1 { 0 } else { 4096 }
         ))
     } else {
-        consume_stream!(data.case.graph.search_batches_with(kernel, run, 1024))
+        consume_stream!(data.case.graph.search_batches(kernel, run, 1024))
     };
     assert_eq!(count, data.case.expected_paths);
     if spec.parallel {

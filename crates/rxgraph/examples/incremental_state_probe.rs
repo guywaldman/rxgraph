@@ -9,8 +9,8 @@ use std::sync::{
 use anyhow::Result;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    DslExpr as e, DslKernel, EdgeCtx, Graph, GraphId, Kernel, NodeId, RunOptions, Transition,
-    TraversalConfigBuilder, TraversalStrategy, Value,
+    DslExpr as e, DslKernel, EdgeCtx, Graph, GraphId, Kernel, NodeId, SearchOptions, Transition,
+    TraversalStrategy, Value,
 };
 
 struct Trace {
@@ -79,7 +79,7 @@ impl Kernel for ProbeKernel {
 
 fn graph(nodes: u64, edges: &[(u64, u64)]) -> Result<Graph> {
     let column = |values: Vec<u64>| Arc::new(UInt64Array::from(values)) as ArrayRef;
-    Graph::new(
+    Graph::from_arrow(
         RecordBatch::try_from_iter([("id", column((0..nodes).collect()))])?,
         RecordBatch::try_from_iter([
             ("id", column((0..edges.len() as u64).collect())),
@@ -97,7 +97,7 @@ fn run(
     trace: &Arc<Trace>,
     terminal_from: u64,
     weighted: bool,
-    options: RunOptions,
+    options: SearchOptions,
     streaming: bool,
 ) -> Result<Vec<(Vec<u64>, u64)>> {
     let before: usize = trace.counts().iter().sum();
@@ -108,14 +108,14 @@ fn run(
     };
     let (paths, stats) = if streaming {
         // A single path per pull forces suspension between sibling branches.
-        let mut stream = graph.search_batches_with(kernel, options, 1)?;
+        let mut stream = graph.search_batches(kernel, options, 1)?;
         let mut paths = Vec::new();
         for batch in stream.by_ref() {
             paths.extend(batch?);
         }
         (paths, stream.stats())
     } else {
-        let result = graph.search_with(kernel, options)?;
+        let result = graph.search(kernel, options)?;
         (result.paths, result.stats)
     };
     assert_eq!(
@@ -130,8 +130,8 @@ fn run(
     Ok(paths)
 }
 
-fn options(strategy: TraversalStrategy, parallel: bool) -> RunOptions {
-    RunOptions {
+fn options(strategy: TraversalStrategy, parallel: bool) -> SearchOptions {
+    SearchOptions {
         start_nodes: vec![0_u64.into()],
         strategy,
         parallel,
@@ -176,10 +176,12 @@ fn main() -> Result<()> {
         [("hops".into(), Value::U64(0))],
     );
     let result = shared.search(
-        TraversalConfigBuilder::new(dsl)
-            .with_start_nodes([0_u64])
-            .with_parallelism(false)
-            .build(),
+        dsl,
+        SearchOptions {
+            parallel: false,
+            strategy: TraversalStrategy::DepthFirst,
+            ..SearchOptions::new([0_u64])
+        },
     )?;
     assert_eq!(result.stats.evaluated_edges, 6);
     let mut dsl_paths = result

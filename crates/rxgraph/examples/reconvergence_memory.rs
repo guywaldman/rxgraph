@@ -25,7 +25,7 @@ use fixture::{
     scale::{Dataset, Shape, Validator},
 };
 use heap::{Buffer, CacheMode, HeapKernel, HeapState, Memo};
-use rxgraph::{GraphPath, Kernel, RunOptions, TraversalStrategy};
+use rxgraph::{GraphPath, Kernel, SearchOptions, TraversalStrategy};
 use serde_json::json;
 use stats_alloc::INSTRUMENTED_SYSTEM;
 
@@ -146,7 +146,7 @@ where
     let before = INSTRUMENTED_SYSTEM.stats();
     let live_before = LIVE.load(Ordering::SeqCst);
     PEAK.store(live_before, Ordering::SeqCst);
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: data.starts.clone(),
         strategy: if options.bfs {
             TraversalStrategy::BreadthFirst
@@ -160,10 +160,10 @@ where
     macro_rules! search {
         ($kernel:expr) => {{
             if options.eager {
-                let result = data.case.graph.search_with($kernel, run)?;
+                let result = data.case.graph.search($kernel, run)?;
                 (Some(result.paths), result.stats)
             } else {
-                let mut stream = data.case.graph.search_batches_with($kernel, run, 1024)?;
+                let mut stream = data.case.graph.search_batches($kernel, run, 1024)?;
                 for batch in stream.by_ref() {
                     consume(batch?, &mut validator, &mut paths, options.words);
                 }

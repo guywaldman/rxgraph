@@ -1457,6 +1457,7 @@ dependencies = [
  "anyhow",
  "arrow",
  "arrow-schema",
+ "bumpalo",
  "criterion",
  "inventory",
  "parquet",

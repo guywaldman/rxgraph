@@ -2,7 +2,7 @@ use super::*;
 
 #[pyclass(name = "SearchStream", unsendable)]
 pub(super) struct PySearchStream {
-    pub(super) inner: Option<Box<dyn crate::NativeBatchStream>>,
+    pub(super) inner: Option<Box<dyn crate::plugin::NativeBatchStream>>,
     pub(super) batch_size: usize,
     pub(super) stats: SearchStats,
     pub(super) path_factory: Option<Py<PyAny>>,

@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Result, bail};
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Graph, GraphId, GraphPath, Kernel, MemoizableKernel, NodeId, RunOptions, Transition,
-    TraversalStrategy,
+    EdgeCtx, Graph, GraphId, GraphPath, Kernel, MemoizableKernel, NodeId, SearchOptions,
+    Transition, TraversalStrategy,
 };
 
 #[derive(Clone, Eq, PartialEq)]
@@ -49,7 +49,7 @@ impl MemoizableKernel for TestKernel {
 }
 
 fn graph() -> Result<Graph> {
-    Graph::new(
+    Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4, 5]))?,
         record_batch!(
             ("id", UInt64, [10, 11, 12, 13, 14, 15, 16, 17]),
@@ -87,20 +87,20 @@ fn cached_paths_match_with_cycles_collisions_and_eviction() -> Result<()> {
             for parallel in [false, true] {
                 for divergent in [false, true] {
                     for history in [false, true] {
-                        let run = RunOptions {
+                        let run = SearchOptions {
                             start_nodes: vec![0_u64.into(); if parallel { 1024 } else { 1 }],
                             max_depth: Some(6), max_visits_per_node: 1, strategy, parallel,
                             intermediate_states: history, ..Default::default()
                         };
                         let calls = Arc::new(AtomicUsize::new(0));
                         let kernel = TestKernel { calls: Arc::clone(&calls), divergent };
-                        let expected = graph.search_paths_with(kernel.clone(), run.clone())?;
+                        let expected = graph.search(kernel.clone(), run.clone())?;
                         let baseline_calls = calls.swap(0, Ordering::Relaxed);
                         let expected_rows = rows(expected.paths);
                         assert!(expected.stats.skipped_revisits > 0);
                         if parallel { assert!(expected.stats.parallel_edges > 0); }
                         for capacity in [0, 1, 128] {
-                            let mut stream = graph.search_batches_memoized_with(kernel.clone(), run.clone(), 7, capacity)?;
+                            let mut stream = graph.search_memoized_batches(kernel.clone(), run.clone(), 7, capacity)?;
                             let mut paths = Vec::new();
                             for batch in stream.by_ref() { paths.extend(batch?); }
                             let stats = stream.stats();
@@ -128,7 +128,7 @@ fn cache_is_fresh_per_search_and_fifo_eviction_recomputes() -> Result<()> {
         calls: Arc::clone(&calls),
         divergent: false,
     };
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0_u64.into()],
         parallel: false,
         strategy: TraversalStrategy::DepthFirst,
@@ -136,19 +136,19 @@ fn cache_is_fresh_per_search_and_fifo_eviction_recomputes() -> Result<()> {
     };
     let expected = rows(
         graph
-            .search_paths_memoized_with(kernel.clone(), run.clone(), 128)?
+            .search_memoized(kernel.clone(), run.clone(), 128)?
             .paths,
     );
     let first = calls.swap(0, Ordering::Relaxed);
     let again = rows(
         graph
-            .search_paths_memoized_with(kernel.clone(), run.clone(), 128)?
+            .search_memoized(kernel.clone(), run.clone(), 128)?
             .paths,
     );
     let second = calls.swap(0, Ordering::Relaxed);
     assert_eq!(expected, again);
     assert_eq!(first, second);
-    let evicted = rows(graph.search_paths_memoized_with(kernel, run, 1)?.paths);
+    let evicted = rows(graph.search_memoized(kernel, run, 1)?.paths);
     assert_eq!(expected, evicted);
     assert!(calls.load(Ordering::Relaxed) > first);
     Ok(())
@@ -164,7 +164,7 @@ fn shared_memoization_checks_equality_across_shards() -> Result<()> {
             calls: Arc::clone(&calls),
             divergent: true,
         };
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0_u64.into(); 1024],
             max_depth: Some(5),
             max_visits_per_node: 2,
@@ -172,9 +172,9 @@ fn shared_memoization_checks_equality_across_shards() -> Result<()> {
             intermediate_states: true,
             ..Default::default()
         };
-        let expected = graph.search_paths_with(kernel.clone(), run.clone())?;
+        let expected = graph.search(kernel.clone(), run.clone())?;
         let baseline_calls = calls.swap(0, Ordering::Relaxed);
-        let actual = graph.search_paths_with(kernel.memoized(257), run)?;
+        let actual = graph.search(kernel.memoized(257), run)?;
         assert_eq!(rows(actual.paths), rows(expected.paths));
         assert!(actual.stats.parallel_edges > 0);
         assert!(actual.stats.skipped_revisits > 0);
@@ -196,7 +196,7 @@ fn serial_limits_and_multiple_visits_match_the_baseline() -> Result<()> {
         TraversalStrategy::BreadthFirst,
     ] {
         for limit in [0, 1, 2, 7] {
-            let run = RunOptions {
+            let run = SearchOptions {
                 start_nodes: vec![0_u64.into()],
                 max_paths: Some(limit),
                 max_depth: Some(6),
@@ -206,10 +206,8 @@ fn serial_limits_and_multiple_visits_match_the_baseline() -> Result<()> {
                 intermediate_states: true,
                 ..Default::default()
             };
-            let expected = graph.search_paths_with(kernel.clone(), run.clone())?.paths;
-            let actual = graph
-                .search_paths_memoized_with(kernel.clone(), run, 2)?
-                .paths;
+            let expected = graph.search(kernel.clone(), run.clone())?.paths;
+            let actual = graph.search_memoized(kernel.clone(), run, 2)?.paths;
             assert_eq!(actual, expected);
         }
     }
@@ -263,7 +261,7 @@ impl MemoizableKernel for TrackedKernel {
 
 #[test]
 fn bfs_drops_expanded_states_unless_history_is_requested() -> Result<()> {
-    let graph = Graph::new(
+    let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2]),
@@ -273,7 +271,7 @@ fn bfs_drops_expanded_states_unless_history_is_requested() -> Result<()> {
     )?;
     for history in [false, true] {
         let live = Arc::new(AtomicUsize::new(0));
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0_u64.into()],
             strategy: TraversalStrategy::BreadthFirst,
             parallel: false,
@@ -281,7 +279,7 @@ fn bfs_drops_expanded_states_unless_history_is_requested() -> Result<()> {
             ..Default::default()
         };
         let mut stream =
-            graph.search_batches_memoized_with(TrackedKernel(Arc::clone(&live)), run, 1, 0)?;
+            graph.search_memoized_batches(TrackedKernel(Arc::clone(&live)), run, 1, 0)?;
         let result = stream.next().unwrap()?;
         assert_eq!(result.len(), 1);
         assert_eq!(live.load(Ordering::Relaxed), if history { 8 } else { 2 });
@@ -307,7 +305,7 @@ fn bfs_drops_expanded_states_unless_history_is_requested() -> Result<()> {
 
 #[test]
 fn expanded_state_release_is_independent_of_cache_capacity() -> Result<()> {
-    let graph = Graph::new(
+    let graph = Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3]))?,
         record_batch!(
             ("id", UInt64, [0, 1, 2]),
@@ -317,7 +315,7 @@ fn expanded_state_release_is_independent_of_cache_capacity() -> Result<()> {
     )?;
     for release_expanded in [false, true] {
         let live = Arc::new(AtomicUsize::new(0));
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0_u64.into()],
             strategy: TraversalStrategy::BreadthFirst,
             parallel: false,
@@ -327,12 +325,8 @@ fn expanded_state_release_is_independent_of_cache_capacity() -> Result<()> {
             capacity: 0,
             release_expanded,
         };
-        let mut stream = graph.search_batches_memoized_with(
-            TrackedKernel(Arc::clone(&live)),
-            run,
-            1,
-            options,
-        )?;
+        let mut stream =
+            graph.search_memoized_batches(TrackedKernel(Arc::clone(&live)), run, 1, options)?;
         let result = stream.next().unwrap()?;
         assert_eq!(
             live.load(Ordering::Relaxed),
@@ -373,7 +367,7 @@ fn transition_errors_end_the_stream_after_delivered_results() -> Result<()> {
         TraversalStrategy::DepthFirst,
         TraversalStrategy::BreadthFirst,
     ] {
-        let run = RunOptions {
+        let run = SearchOptions {
             start_nodes: vec![0_u64.into()],
             strategy,
             parallel: false,
@@ -383,7 +377,7 @@ fn transition_errors_end_the_stream_after_delivered_results() -> Result<()> {
             calls: Arc::new(AtomicUsize::new(0)),
             divergent: false,
         });
-        let mut stream = graph.search_batches_memoized_with(kernel, run, 1, 128)?;
+        let mut stream = graph.search_memoized_batches(kernel, run, 1, 128)?;
         let mut delivered = 0;
         loop {
             match stream.next() {

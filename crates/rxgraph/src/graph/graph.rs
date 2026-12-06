@@ -16,7 +16,7 @@ use anyhow::{Context, Result, anyhow};
 use arrow::record_batch::RecordBatch;
 
 use crate::{
-    graph::{GraphId, GraphRepo, NodeId, OwnedGraphId, repo::Repo},
+    graph::{GraphId, NodeId, OwnedGraphId, repo::Repo},
     traversal::{ParquetPaths, read_parquet_tables, read_parquet_topology},
 };
 
@@ -34,8 +34,8 @@ impl Graph {
     /// Initializers for different keys can run independently. Do not
     /// recursively initialize the same key.
     ///
-    /// Entries persist for this graph's topology lifetime, including after
-    /// [`Graph::set_payloads`]. Include payload versions, projection fields,
+    /// Entries persist for this graph's topology lifetime. Include payload
+    /// versions, projection fields,
     /// and any other dependencies in `key` to avoid reusing stale data.
     pub fn cached<T: Send + Sync + 'static>(
         &self,
@@ -43,6 +43,29 @@ impl Graph {
         init: impl FnOnce() -> Result<T>,
     ) -> Result<Arc<T>> {
         self.repo.derived_cache.get(key, init)
+    }
+
+    /// Builds a directed graph from node IDs and `(edge_id, source, destination)` tuples.
+    ///
+    /// Include every endpoint in `nodes`, along with any isolated nodes. IDs
+    /// must be unique within each collection and use the same type throughout
+    /// (`u64` or strings). Parallel edges and self-loops are supported.
+    /// Node and edge order follow the input iterators.
+    ///
+    /// ```
+    /// use rxgraph::{Graph, GraphId};
+    ///
+    /// let graph = Graph::from_edges(["a", "b", "c"], [("ab", "a", "b")])?;
+    /// assert_eq!(graph.shortest_path("a", "b")?, Some(vec![GraphId::Str("a"), GraphId::Str("b")]));
+    /// # Ok::<(), anyhow::Error>(())
+    /// ```
+    pub fn from_edges<'id, I: Into<GraphId<'id>>>(
+        nodes: impl IntoIterator<Item = I>,
+        edges: impl IntoIterator<Item = (I, I, I)>,
+    ) -> Result<Self> {
+        Ok(Self {
+            repo: Repo::from_edges(nodes, edges)?,
+        })
     }
 
     /// Builds a graph from Arrow node and edge tables.
@@ -54,7 +77,7 @@ impl Graph {
     ///
     /// All identity columns must be uniformly `UInt64` or uniformly string.
     /// Additional columns remain available to traversal DSL expressions.
-    pub fn new(nodes: RecordBatch, edges: RecordBatch) -> Result<Self> {
+    pub fn from_arrow(nodes: RecordBatch, edges: RecordBatch) -> Result<Self> {
         Ok(Self {
             repo: Repo::from_tables(nodes, edges)?,
         })
@@ -66,17 +89,18 @@ impl Graph {
     /// `src`/`dest`) are read. Payload loading is controlled by the caller.
     pub fn from_parquet_topology(nodes: PathBuf, edges: PathBuf) -> Result<Self> {
         let (nodes, edges) = read_parquet_topology(&ParquetPaths { nodes, edges })?;
-        Self::new(nodes, edges)
+        Self::from_arrow(nodes, edges)
     }
 
     /// Builds a graph from Parquet files, eagerly reading topology and payloads.
     pub fn from_parquet(nodes: PathBuf, edges: PathBuf) -> Result<Self> {
         let (nodes, edges) = read_parquet_tables(&ParquetPaths { nodes, edges })?;
-        Self::new(nodes, edges)
+        Self::from_arrow(nodes, edges)
     }
 
     /// Replaces the payload (attribute) tables, reusing the existing topology.
-    pub fn set_payloads(&mut self, nodes: RecordBatch, edges: RecordBatch) -> Result<()> {
+    #[cfg(any(feature = "python", test))]
+    pub(crate) fn set_payloads(&mut self, nodes: RecordBatch, edges: RecordBatch) -> Result<()> {
         self.repo.set_payloads(nodes, edges)
     }
 
@@ -175,16 +199,6 @@ impl Graph {
             return Ok(None);
         };
         self.materialize_nodes_u64(self.walk_depth_first(start, max_depth))
-    }
-
-    /// All nodes topologically reachable from `start` in BFS order.
-    pub fn reachable_nodes(&self, start: impl Into<OwnedGraphId>) -> Result<Vec<GraphId<'_>>> {
-        self.bfs(start, None)
-    }
-
-    /// Fast reachable-node query for integer-ID graphs.
-    pub fn reachable_nodes_u64(&self, start: u64) -> Result<Option<Vec<u64>>> {
-        self.bfs_u64(start, None)
     }
 
     /// Nodes that can reach any target, in multi-source BFS order.
@@ -838,7 +852,7 @@ mod tests {
             (EDGE_DEST_COL, UInt64, [20, 20, 30, 40, 40, 20, 40, 70])
         )
         .unwrap();
-        let graph = Graph::new(nodes, edges).unwrap();
+        let graph = Graph::from_arrow(nodes, edges).unwrap();
 
         for (seeds, ancestors, descendants) in [
             (vec![40, 70, 40], vec![20, 30, 60, 10], vec![20]),
@@ -883,7 +897,7 @@ mod tests {
             (EDGE_DEST_COL, Utf8, ["b", "c", "d"])
         )
         .unwrap();
-        let graph = Graph::new(nodes, edges).unwrap();
+        let graph = Graph::from_arrow(nodes, edges).unwrap();
         assert_eq!(
             graph
                 .ancestors_many(&[GraphId::Str("c"), GraphId::Str("d")])
@@ -910,6 +924,6 @@ mod tests {
             (EDGE_DEST_COL, UInt64, [1, 2, 3])
         )
         .unwrap();
-        Graph::new(nodes, edges).unwrap()
+        Graph::from_arrow(nodes, edges).unwrap()
     }
 }

@@ -52,6 +52,30 @@ impl OwnedGraphId {
     }
 }
 
+impl From<u64> for GraphId<'_> {
+    fn from(value: u64) -> Self {
+        Self::U64(value)
+    }
+}
+
+impl<'a> From<&'a str> for GraphId<'a> {
+    fn from(value: &'a str) -> Self {
+        Self::Str(value)
+    }
+}
+
+impl<'a> From<&'a String> for GraphId<'a> {
+    fn from(value: &'a String) -> Self {
+        Self::Str(value)
+    }
+}
+
+impl From<GraphId<'_>> for OwnedGraphId {
+    fn from(value: GraphId<'_>) -> Self {
+        value.into_owned()
+    }
+}
+
 impl GraphId<'_> {
     pub fn into_owned(self) -> OwnedGraphId {
         match self {
@@ -94,18 +118,6 @@ impl fmt::Display for OwnedGraphId {
     }
 }
 
-/// Read-only graph storage operations used by traversal and algorithms.
-pub trait GraphRepo {
-    fn outgoing(&self, node: NodeId) -> impl Iterator<Item = (EdgeId, NodeId)>;
-    fn outgoing_slice(&self, node: NodeId) -> (&[EdgeId], &[NodeId]);
-    fn incoming(&self, node: NodeId) -> impl Iterator<Item = NodeId>;
-    fn internal_node(&self, external: GraphId<'_>) -> Option<NodeId>;
-    fn external_node(&self, internal: NodeId) -> Option<GraphId<'_>>;
-    fn external_edge(&self, internal: EdgeId) -> Option<GraphId<'_>>;
-    fn out_degree(&self, node: NodeId) -> usize;
-    fn in_degree(&self, node: NodeId) -> usize;
-}
-
 #[derive(Debug)]
 pub(crate) struct Repo {
     /// Stable identity of this topology, even if the Graph value is moved.
@@ -118,8 +130,8 @@ pub(crate) struct Repo {
     edge_count: usize,
 
     identity: Identity,
-    pub nodes: RecordBatch,
-    pub edges: RecordBatch,
+    nodes: RecordBatch,
+    edges: RecordBatch,
 
     /// Reverse adjacency, built lazily from the forward CSR.
     incoming: OnceLock<IncomingCsr>,
@@ -251,6 +263,7 @@ impl Repo {
     /// payload arrays by internal node/edge ID, which equals the Arrow row position.
     /// Identity (`id`/`src`/`dest`) is resolved from the precomputed mapping, not these
     /// batches, so topology columns are discarded if callers include them.
+    #[cfg(any(feature = "python", test))]
     pub(crate) fn set_payloads(&mut self, nodes: RecordBatch, edges: RecordBatch) -> Result<()> {
         if nodes.num_rows() != self.node_count {
             bail!(
@@ -290,8 +303,8 @@ impl Repo {
     }
 }
 
-impl GraphRepo for Repo {
-    fn outgoing(&self, node: NodeId) -> impl Iterator<Item = (EdgeId, NodeId)> {
+impl Repo {
+    pub(crate) fn outgoing(&self, node: NodeId) -> impl Iterator<Item = (EdgeId, NodeId)> {
         let i = node as usize;
         let start = self.csr_offsets[i] as usize;
         let end = self.csr_offsets[i + 1] as usize;
@@ -302,48 +315,42 @@ impl GraphRepo for Repo {
             .zip(self.csr_dests[start..end].iter().copied())
     }
 
-    fn outgoing_slice(&self, node: NodeId) -> (&[EdgeId], &[NodeId]) {
+    pub(crate) fn outgoing_slice(&self, node: NodeId) -> (&[EdgeId], &[NodeId]) {
         let i = node as usize;
         let start = self.csr_offsets[i] as usize;
         let end = self.csr_offsets[i + 1] as usize;
         (&self.edge_ids[start..end], &self.csr_dests[start..end])
     }
 
-    fn incoming(&self, node: NodeId) -> impl Iterator<Item = NodeId> {
-        let incoming = self.incoming();
+    pub(crate) fn incoming(&self, node: NodeId) -> impl Iterator<Item = NodeId> {
+        let incoming = self.incoming_csr();
         let i = node as usize;
         let start = incoming.offsets[i] as usize;
         let end = incoming.offsets[i + 1] as usize;
         incoming.srcs[start..end].iter().copied()
     }
 
-    fn internal_node(&self, external: GraphId<'_>) -> Option<NodeId> {
+    pub(crate) fn internal_node(&self, external: GraphId<'_>) -> Option<NodeId> {
         self.identity.internal_node(external)
     }
 
-    fn external_node(&self, internal: NodeId) -> Option<GraphId<'_>> {
+    pub(crate) fn external_node(&self, internal: NodeId) -> Option<GraphId<'_>> {
         self.identity.external_node(internal)
     }
 
-    fn external_edge(&self, internal: EdgeId) -> Option<GraphId<'_>> {
+    pub(crate) fn external_edge(&self, internal: EdgeId) -> Option<GraphId<'_>> {
         self.identity.external_edge(internal)
     }
 
-    fn out_degree(&self, node: NodeId) -> usize {
+    pub(crate) fn out_degree(&self, node: NodeId) -> usize {
         let i = node as usize;
         (self.csr_offsets[i + 1] - self.csr_offsets[i]) as usize
-    }
-
-    fn in_degree(&self, node: NodeId) -> usize {
-        let incoming = self.incoming();
-        let i = node as usize;
-        (incoming.offsets[i + 1] - incoming.offsets[i]) as usize
     }
 }
 
 impl Repo {
     pub(crate) fn incoming_edges(&self, node: NodeId) -> impl Iterator<Item = (EdgeId, NodeId)> {
-        let incoming = self.incoming();
+        let incoming = self.incoming_csr();
         let edge_ids = incoming.edge_ids.get_or_init(|| {
             let mut result = vec![0; self.edge_count];
             let mut cursor = incoming.offsets.clone();
@@ -369,7 +376,7 @@ impl Repo {
     }
 
     /// Returns the reverse-adjacency CSR, building it on first use.
-    fn incoming(&self) -> &IncomingCsr {
+    fn incoming_csr(&self) -> &IncomingCsr {
         self.incoming
             .get_or_init(|| self.build_incoming(|_| Ok::<_, Infallible>(())).unwrap())
     }
@@ -423,7 +430,7 @@ impl Repo {
 
     pub(crate) fn in_degrees(&self) -> Vec<usize> {
         self.in_degrees
-            .get_or_init(|| degrees_from_offsets(&self.incoming().offsets))
+            .get_or_init(|| degrees_from_offsets(&self.incoming_csr().offsets))
             .clone()
     }
 
@@ -433,7 +440,7 @@ impl Repo {
 
     fn compute_degrees(&self) -> Vec<usize> {
         let out = &self.csr_offsets;
-        let incoming = &self.incoming().offsets;
+        let incoming = &self.incoming_csr().offsets;
         (0..self.node_count)
             .map(|i| {
                 let out_deg = (out[i + 1] - out[i]) as usize;
@@ -446,12 +453,71 @@ impl Repo {
 
 impl Repo {
     pub(crate) fn from_tables(nodes: RecordBatch, edges: RecordBatch) -> Result<Self> {
-        let Preprocessed {
+        let topology = preprocess_graph(&nodes, &edges)?;
+        Self::from_topology(
+            topology,
+            strip_topology_columns(nodes, NODE_TOPOLOGY_COLS)?,
+            strip_topology_columns(edges, EDGE_TOPOLOGY_COLS)?,
+        )
+    }
+
+    pub(crate) fn from_edges<'id, I: Into<GraphId<'id>>>(
+        nodes: impl IntoIterator<Item = I>,
+        edges: impl IntoIterator<Item = (I, I, I)>,
+    ) -> Result<Self> {
+        let mut nodes = nodes.into_iter().map(Into::into).peekable();
+        let mut edges = edges
+            .into_iter()
+            .map(|(id, src, dest)| (id.into(), src.into(), dest.into()))
+            .peekable();
+        let first = nodes
+            .peek()
+            .copied()
+            .or_else(|| edges.peek().map(|row| row.0));
+        let topology = if matches!(first, Some(GraphId::Str(_))) {
+            let string_id = |id| match id {
+                GraphId::Str(value) => Ok(value),
+                GraphId::U64(_) => bail!("node and edge IDs must all be integers or all strings"),
+            };
+            collect_str(
+                nodes.map(string_id),
+                edges
+                    .map(|(id, src, dest)| Ok((string_id(id)?, string_id(src)?, string_id(dest)?))),
+            )?
+        } else {
+            let integer_id = |id| match id {
+                GraphId::U64(value) => Ok(value),
+                GraphId::Str(_) => bail!("node and edge IDs must all be integers or all strings"),
+            };
+            collect_u64(
+                nodes.map(integer_id),
+                edges.map(|(id, src, dest)| {
+                    Ok((integer_id(id)?, integer_id(src)?, integer_id(dest)?))
+                }),
+            )?
+        };
+        let node_count = match &topology.identity {
+            Identity::U64Contiguous { node_count, .. } => *node_count,
+            Identity::U64 { nodes, .. } => nodes.len(),
+            Identity::Str { nodes, .. } => nodes.len(),
+        };
+        let edge_count = topology.edge_endpoints.len();
+        Self::from_topology(
+            topology,
+            empty_payload(node_count)?,
+            empty_payload(edge_count)?,
+        )
+    }
+
+    fn from_topology(
+        Preprocessed {
             identity,
             edge_endpoints,
-        } = preprocess_graph(&nodes, &edges)?;
+        }: Preprocessed,
+        nodes: RecordBatch,
+        edges: RecordBatch,
+    ) -> Result<Self> {
         let node_count = nodes.num_rows();
-
         let Csr {
             offsets: csr_offsets,
             edge_ids,
@@ -462,8 +528,8 @@ impl Repo {
         Ok(Self {
             topology_identity: Arc::new(()),
             derived_cache: super::cache::DerivedCache::default(),
-            nodes: strip_topology_columns(nodes, NODE_TOPOLOGY_COLS)?,
-            edges: strip_topology_columns(edges, EDGE_TOPOLOGY_COLS)?,
+            nodes,
+            edges,
             node_count,
             edge_count,
             csr_offsets,
@@ -476,6 +542,14 @@ impl Repo {
             degrees: OnceLock::new(),
         })
     }
+}
+
+fn empty_payload(row_count: usize) -> Result<RecordBatch> {
+    Ok(RecordBatch::try_new_with_options(
+        Arc::new(Schema::empty()),
+        vec![],
+        &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(row_count)),
+    )?)
 }
 
 fn strip_topology_columns(batch: RecordBatch, topology_cols: &[&str]) -> Result<RecordBatch> {
@@ -532,13 +606,33 @@ fn preprocess_u64(nodes: &RecordBatch, edges: &RecordBatch) -> Result<Preprocess
     let edge_srcs = u64_col(edges, EDGE_SRC_COL)?;
     let edge_dests = u64_col(edges, EDGE_DEST_COL)?;
 
-    let mut node_lookup = HashMap::with_capacity(nodes.num_rows());
-    let mut nodes_out = Vec::with_capacity(nodes.num_rows());
-    for row in 0..nodes.num_rows() {
-        if node_ids.is_null(row) {
-            bail!("nodes row {row} has null id");
-        }
-        let id = node_ids.value(row);
+    let required = |array: &UInt64Array, row, table, col| {
+        (!array.is_null(row))
+            .then(|| array.value(row))
+            .with_context(|| format!("{table} row {row} has null {col}"))
+    };
+    collect_u64(
+        (0..nodes.num_rows()).map(|row| required(node_ids, row, "nodes", ID_COL)),
+        (0..edges.num_rows()).map(|row| {
+            Ok((
+                required(edge_ids, row, "edges", ID_COL)?,
+                required(edge_srcs, row, "edges", EDGE_SRC_COL)?,
+                required(edge_dests, row, "edges", EDGE_DEST_COL)?,
+            ))
+        }),
+    )
+}
+
+fn collect_u64(
+    nodes: impl Iterator<Item = Result<u64>>,
+    edges: impl Iterator<Item = Result<(u64, u64, u64)>>,
+) -> Result<Preprocessed> {
+    let node_capacity = nodes.size_hint().0;
+    let edge_capacity = edges.size_hint().0;
+    let mut node_lookup = HashMap::with_capacity(node_capacity);
+    let mut nodes_out = Vec::with_capacity(node_capacity);
+    for (row, id) in nodes.enumerate() {
+        let id = id?;
         let internal = checked_id(row, "node")?;
         if node_lookup.insert(id, internal).is_some() {
             bail!("duplicate node id {id}");
@@ -546,26 +640,14 @@ fn preprocess_u64(nodes: &RecordBatch, edges: &RecordBatch) -> Result<Preprocess
         nodes_out.push(id);
     }
 
-    let mut edges_out = Vec::with_capacity(edges.num_rows());
-    let mut edge_lookup = HashMap::with_capacity(edges.num_rows());
-    let mut edge_endpoints = Vec::with_capacity(edges.num_rows());
-    for row in 0..edges.num_rows() {
-        if edge_ids.is_null(row) {
-            bail!("edges row {row} has null id");
-        }
-        if edge_srcs.is_null(row) {
-            bail!("edges row {row} has null src");
-        }
-        if edge_dests.is_null(row) {
-            bail!("edges row {row} has null dest");
-        }
-
-        let id = edge_ids.value(row);
+    let mut edges_out = Vec::with_capacity(edge_capacity);
+    let mut edge_lookup = HashMap::with_capacity(edge_capacity);
+    let mut edge_endpoints = Vec::with_capacity(edge_capacity);
+    for (row, edge) in edges.enumerate() {
+        let (id, src_external, dest_external) = edge?;
         if edge_lookup.insert(id, ()).is_some() {
             bail!("duplicate edge id {id}");
         }
-        let src_external = edge_srcs.value(row);
-        let dest_external = edge_dests.value(row);
         let src = *node_lookup
             .get(&src_external)
             .with_context(|| format!("edge row {row} references missing src {src_external}"))?;
@@ -610,12 +692,38 @@ fn preprocess_str(nodes: &RecordBatch, edges: &RecordBatch) -> Result<Preprocess
     let edge_srcs = str_col(edges, EDGE_SRC_COL)?;
     let edge_dests = str_col(edges, EDGE_DEST_COL)?;
 
-    let mut node_lookup = HashMap::with_capacity(nodes.num_rows());
-    let mut nodes_out = Vec::with_capacity(nodes.num_rows());
-    for row in 0..nodes.num_rows() {
-        let id = node_ids
-            .value(row)
-            .with_context(|| format!("nodes row {row} has null id"))?;
+    collect_str(
+        (0..nodes.num_rows()).map(|row| {
+            node_ids
+                .value(row)
+                .with_context(|| format!("nodes row {row} has null id"))
+        }),
+        (0..edges.num_rows()).map(|row| {
+            Ok((
+                edge_ids
+                    .value(row)
+                    .with_context(|| format!("edges row {row} has null id"))?,
+                edge_srcs
+                    .value(row)
+                    .with_context(|| format!("edges row {row} has null src"))?,
+                edge_dests
+                    .value(row)
+                    .with_context(|| format!("edges row {row} has null dest"))?,
+            ))
+        }),
+    )
+}
+
+fn collect_str<'a>(
+    nodes: impl Iterator<Item = Result<&'a str>>,
+    edges: impl Iterator<Item = Result<(&'a str, &'a str, &'a str)>>,
+) -> Result<Preprocessed> {
+    let node_capacity = nodes.size_hint().0;
+    let edge_capacity = edges.size_hint().0;
+    let mut node_lookup = HashMap::with_capacity(node_capacity);
+    let mut nodes_out = Vec::with_capacity(node_capacity);
+    for (row, id) in nodes.enumerate() {
+        let id = id?;
         let internal = checked_id(row, "node")?;
         let id = Arc::<str>::from(id);
         if node_lookup.insert(id.clone(), internal).is_some() {
@@ -624,19 +732,11 @@ fn preprocess_str(nodes: &RecordBatch, edges: &RecordBatch) -> Result<Preprocess
         nodes_out.push(id);
     }
 
-    let mut edge_lookup = HashSet::with_capacity(edges.num_rows());
-    let mut edges_out = Vec::with_capacity(edges.num_rows());
-    let mut edge_endpoints = Vec::with_capacity(edges.num_rows());
-    for row in 0..edges.num_rows() {
-        let id = edge_ids
-            .value(row)
-            .with_context(|| format!("edges row {row} has null id"))?;
-        let src_external = edge_srcs
-            .value(row)
-            .with_context(|| format!("edges row {row} has null src"))?;
-        let dest_external = edge_dests
-            .value(row)
-            .with_context(|| format!("edges row {row} has null dest"))?;
+    let mut edge_lookup = HashSet::with_capacity(edge_capacity);
+    let mut edges_out = Vec::with_capacity(edge_capacity);
+    let mut edge_endpoints = Vec::with_capacity(edge_capacity);
+    for (row, edge) in edges.enumerate() {
+        let (id, src_external, dest_external) = edge?;
         let id = Arc::<str>::from(id);
         if !edge_lookup.insert(id.clone()) {
             bail!("duplicate edge id {id:?}");
@@ -780,7 +880,7 @@ mod tests {
         assert!(interrupted.is_err());
         assert!(repo.incoming.get().is_none());
         repo.try_prepare_incoming(|_| Ok(()))?;
-        assert_eq!(GraphRepo::incoming(&repo, 2).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(repo.incoming(2).collect::<Vec<_>>(), [0, 1]);
         repo.try_prepare_incoming(|_| panic!("expected cached index"))
     }
 

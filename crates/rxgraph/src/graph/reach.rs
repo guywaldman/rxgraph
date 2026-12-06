@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Result, bail};
 
-use super::{EdgeId, Graph, GraphRepo, NodeId};
+use super::{EdgeId, Graph, NodeId};
 
 /// Groups of possible ending nodes and an optional topology-only edge filter.
 ///
@@ -213,7 +213,7 @@ mod tests {
             ],
         )
         .unwrap();
-        Graph::new(nodes, edges).unwrap()
+        Graph::from_arrow(nodes, edges).unwrap()
     }
 
     #[test]

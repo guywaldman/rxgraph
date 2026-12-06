@@ -2,7 +2,7 @@
 use anyhow::Result;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, Graph, GraphId, GraphPath, Kernel, NodeId, RunOptions, SearchStats, Transition,
+    EdgeCtx, Graph, GraphId, GraphPath, Kernel, NodeId, SearchOptions, SearchStats, Transition,
     TraversalStrategy,
 };
 use serde_json::json;
@@ -60,7 +60,7 @@ impl Fixture {
             ("dest", col(dest)),
         ])?;
         Ok(Self {
-            graph: Graph::new(nodes, edges)?,
+            graph: Graph::from_arrow(nodes, edges)?,
             target_base: base,
             gate,
         })
@@ -225,7 +225,7 @@ struct Outcome {
     candidates: usize,
 }
 fn run<const COUNT: bool>(f: &Fixture, strategy: TraversalStrategy, arm: usize) -> Result<Outcome> {
-    let cfg = RunOptions {
+    let cfg = SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy,
         parallel: false,
@@ -237,7 +237,7 @@ fn run<const COUNT: bool>(f: &Fixture, strategy: TraversalStrategy, arm: usize) 
     let mut candidates = 0;
     let stats;
     if arm < 3 {
-        let mut stream = f.graph.search_batches_with(
+        let mut stream = f.graph.search_batches(
             Eager::<COUNT> {
                 f,
                 keep: keep.as_deref(),
@@ -253,7 +253,7 @@ fn run<const COUNT: bool>(f: &Fixture, strategy: TraversalStrategy, arm: usize) 
         stats = stream.stats();
         candidates = rows.len();
     } else {
-        let mut stream = f.graph.search_batches_with(
+        let mut stream = f.graph.search_batches(
             Lazy {
                 f,
                 keep: keep.as_deref().unwrap(),

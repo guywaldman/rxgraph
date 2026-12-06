@@ -2,9 +2,10 @@
 #![allow(unexpected_cfgs)]
 use anyhow::Result;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
+use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    Graph, RunOptions, Transition, TraversalStrategy, TypedKernel, TypedPayloadCache,
-    boxed_typed_run, traversal::native,
+    Graph, SearchOptions, Transition, TraversalStrategy, native,
+    plugin::{TypedKernel, TypedPayloadCache, boxed_typed_run},
 };
 #[cfg(reach_new)]
 use rxgraph::{NodeId, ReachIndex, ReachSpec, TargetOptions};
@@ -157,7 +158,7 @@ impl Fixture {
                 .collect(),
         );
         Ok(Self {
-            graph: Graph::new(nodes, edges)?,
+            graph: Graph::from_arrow(nodes, edges)?,
             #[cfg(reach_new)]
             all,
         })
@@ -205,7 +206,7 @@ fn main() -> Result<()> {
     let build_ms = prep.elapsed().as_secs_f64() * 1000.0;
     let counter = Arc::new(AtomicUsize::new(0));
     let cache = TypedPayloadCache::default();
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy,
         parallel: false,
@@ -229,20 +230,19 @@ fn main() -> Result<()> {
         let runner = boxed_typed_run(machine);
         #[cfg(reach_new)]
         let result = if arm == "baseline" {
-            runner.run_eager_cached(&fixture.graph, &cache, run.clone())?
+            runner.run(&fixture.graph, TypedSource::Cached(&cache), run.clone())?
         } else {
-            runner.run_eager_cached_optimized(
+            runner.run(
                 &fixture.graph,
-                &cache,
-                run.clone(),
-                TargetOptions {
+                TypedSource::Cached(&cache),
+                run.clone().with_optimizations(TargetOptions {
                     reverse: arm == "control",
                     ..Default::default()
-                },
+                }),
             )?
         };
         #[cfg(not(reach_new))]
-        let result = runner.run_eager_cached(&fixture.graph, &cache, run.clone())?;
+        let result = runner.run(&fixture.graph, TypedSource::Cached(&cache), run.clone())?;
         let mut digest = 0xcbf29ce484222325u64;
         for path in &result.paths {
             if audit {

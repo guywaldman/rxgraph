@@ -1,4 +1,4 @@
 from . import _rxgraph
-from .plugin import export_api
+from .plugin import export_api as _export_api
 
-export_api(globals(), _rxgraph)
+_export_api(globals(), _rxgraph)

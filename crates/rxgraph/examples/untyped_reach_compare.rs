@@ -2,7 +2,7 @@
 use anyhow::Result;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphId, Kernel, NodeId, ReachIndex, ReachSpec, RunOptions,
+    EdgeCtx, Evaluation, Graph, GraphId, Kernel, NodeId, ReachIndex, ReachSpec, SearchOptions,
     TargetCtx, TargetOptions, Transition, TraversalStrategy,
 };
 use serde_json::json;
@@ -61,7 +61,7 @@ impl Fixture {
             ("dest", a(dst)),
         ])?;
         Ok(Self {
-            graph: Graph::new(nodes, edges)?,
+            graph: Graph::from_arrow(nodes, edges)?,
             targets,
             hub,
         })
@@ -155,7 +155,7 @@ fn search(
     index: Option<&ReachIndex>,
     strategy: TraversalStrategy,
 ) -> Result<(usize, u64, u64)> {
-    let run = RunOptions {
+    let run = SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy,
         parallel: false,
@@ -168,7 +168,7 @@ fn search(
     };
     let result = f
         .graph
-        .search_paths_with(BenchKernel { f, index }, run.with_optimizations(options))?;
+        .search(BenchKernel { f, index }, run.with_optimizations(options))?;
     let count = result.paths.len();
     let digest = result.paths.into_iter().fold(0u64, |acc, p| {
         let mut hash = DefaultHasher::new();

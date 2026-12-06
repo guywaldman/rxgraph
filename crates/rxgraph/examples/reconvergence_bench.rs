@@ -24,8 +24,8 @@ use std::{
 use anyhow::Result;
 use arrow::array::{ArrayRef, BooleanArray, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, EdgeField, EdgeId, Graph, GraphId, GraphPath, Kernel, NodeId, RunOptions, SearchStats,
-    Transition, TraversalStrategy,
+    EdgeCtx, EdgeField, EdgeId, Graph, GraphId, GraphPath, Kernel, NodeId, SearchOptions,
+    SearchStats, Transition, TraversalStrategy,
 };
 use serde_json::{Value as Json, json};
 
@@ -75,7 +75,7 @@ fn case(
     paths: usize,
 ) -> Result<Case> {
     let column = |v: Vec<u64>| Arc::new(UInt64Array::from(v)) as ArrayRef;
-    let graph = Graph::new(
+    let graph = Graph::from_arrow(
         RecordBatch::try_from_iter([("id", column((0..nodes).collect()))])?,
         RecordBatch::try_from_iter([
             ("id", column((0..edges.len() as u64).collect())),
@@ -310,7 +310,7 @@ fn normalize<const W: usize>(paths: Vec<GraphPath<'_, State<W>>>) -> Vec<Row<W>>
 fn execute<const W: usize, const COUNT: bool>(
     case: &Case,
     payload: &[u64],
-    run: &RunOptions,
+    run: &SearchOptions,
     mode: CacheMode,
     stream: bool,
     reject_depth: Option<u64>,
@@ -332,14 +332,14 @@ fn execute<const W: usize, const COUNT: bool>(
     macro_rules! search {
         ($kernel:expr) => {{
             if stream {
-                let mut cursor = case.graph.search_batches_with($kernel, run.clone(), 1)?;
+                let mut cursor = case.graph.search_batches($kernel, run.clone(), 1)?;
                 let mut paths = Vec::new();
                 for batch in cursor.by_ref() {
                     paths.extend(batch?);
                 }
                 (paths, cursor.stats())
             } else {
-                let result = case.graph.search_with($kernel, run.clone())?;
+                let result = case.graph.search($kernel, run.clone())?;
                 (result.paths, result.stats)
             }
         }};
@@ -384,8 +384,8 @@ fn execute<const W: usize, const COUNT: bool>(
     Ok(audit)
 }
 
-fn options(strategy: TraversalStrategy, parallel: bool, limit: Option<usize>) -> RunOptions {
-    RunOptions {
+fn options(strategy: TraversalStrategy, parallel: bool, limit: Option<usize>) -> SearchOptions {
+    SearchOptions {
         start_nodes: vec![0_u64.into()],
         strategy,
         parallel,
@@ -466,7 +466,7 @@ fn bench<const W: usize>(
     name: &str,
     case: &Case,
     work: usize,
-    run: RunOptions,
+    run: SearchOptions,
     samples: usize,
     mode: CacheMode,
 ) -> Result<Json> {

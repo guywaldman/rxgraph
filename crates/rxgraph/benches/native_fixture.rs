@@ -6,7 +6,10 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use rxgraph::{
-    traversal::{RunTypedKernel, native},
+    native,
+    plugin::{
+        ParquetPaths, PayloadField, RunTypedKernel, TypedKernel, TypedPayloadCache, boxed_typed_run,
+    },
     *,
 };
 use std::sync::Arc;
@@ -105,7 +108,7 @@ pub(crate) struct Case<'a> {
     pub typed: &'a dyn RunTypedKernel,
     pub cache: &'a TypedPayloadCache,
     pub paths: &'a ParquetPaths,
-    pub run: RunOptions,
+    pub run: SearchOptions,
 }
 pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> Result<()>) -> Result<()> {
     let cases = [
@@ -151,7 +154,7 @@ pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> Result<()>) -> Res
             &["id", "src", "dest", "cost"],
             vec![(0..src.len() as u64).collect(), src, dest, costs],
         );
-        let graph = Arc::new(Graph::new(nodes.clone(), edges.clone())?);
+        let graph = Arc::new(Graph::from_arrow(nodes.clone(), edges.clone())?);
         let kernel = Budget {
             budget: if name == "reject" { 0 } else { depth },
             target: if name == "no_match" {
@@ -188,7 +191,7 @@ pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> Result<()>) -> Res
                 "typed-warm",
                 "typed-lazy",
             ] {
-                let run = RunOptions {
+                let run = SearchOptions {
                     start_nodes: (0..starts).map(|i| (i * depth).into()).collect(),
                     max_depth: Some(depth as usize),
                     max_paths: if name == "first" { Some(1) } else { None },

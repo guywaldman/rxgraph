@@ -8,8 +8,9 @@ use std::{
 
 use anyhow::Result;
 use rxgraph::{
-    EdgeId, Evaluation, GraphId, NodeId, RunOptions, TargetOptions, Transition, TraversalStrategy,
-    traversal::native::{self, GraphStore, OutgoingEdge},
+    EdgeId, Evaluation, GraphId, NodeId, SearchOptions, TargetOptions, Transition,
+    TraversalStrategy,
+    native::{self, GraphStore, OutgoingEdge},
 };
 
 struct Store {
@@ -139,8 +140,8 @@ impl native::Kernel for StateRefines {
     }
 }
 
-fn run() -> RunOptions {
-    RunOptions {
+fn run() -> SearchOptions {
+    SearchOptions {
         start_nodes: vec![0u64.into()],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
@@ -167,8 +168,8 @@ fn native_target_modes_match_search_and_stream() -> Result<()> {
                 stateful: true,
                 post: post.clone(),
             };
-            let baseline = native::search_paths(&store, kernel.clone(), run())?;
-            let optimized = native::search_paths(
+            let baseline = native::search(&store, kernel.clone(), run())?;
+            let optimized = native::search(
                 &store,
                 kernel.clone(),
                 run().with_optimizations(opts(evaluation, reverse)),
@@ -197,12 +198,12 @@ fn native_timeout_covers_reverse_preparation_and_fuses_the_stream() -> Result<()
     // Reverse preparation would reject this non-enumerable store if it ran.
     let store = Store::new(false);
     let kernel = StateRefines;
-    let run = RunOptions {
+    let run = SearchOptions {
         timeout: Some(std::time::Duration::ZERO),
         ..run()
     }
     .with_optimizations(opts(Evaluation::Lazy, true));
-    let err = native::search_paths(&store, kernel, run.clone()).unwrap_err();
+    let err = native::search(&store, kernel, run.clone()).unwrap_err();
     assert!(err.is::<rxgraph::SearchTimeout>());
     let mut stream = native::search_batches(&store, StateRefines, run, 1)?;
     assert!(
@@ -226,7 +227,7 @@ fn native_post_transition_hook_is_optional() -> Result<()> {
             stateful,
             post: post.clone(),
         };
-        let result = native::search_paths(
+        let result = native::search(
             &store,
             kernel,
             run().with_optimizations(opts(Evaluation::Incremental, false)),
@@ -245,7 +246,7 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> Result<()> {
         stateful: false,
         post: post.clone(),
     };
-    let err = native::search_paths(
+    let err = native::search(
         &Store::new(true),
         unknown,
         run().with_optimizations(opts(Evaluation::Incremental, false)),
@@ -258,14 +259,14 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> Result<()> {
         post,
     };
     assert!(
-        native::search_paths(
+        native::search(
             &Store::new(false),
             kernel.clone(),
             run().with_optimizations(opts(Evaluation::Incremental, false))
         )
         .is_ok()
     );
-    let err = native::search_paths(
+    let err = native::search(
         &Store::new(false),
         kernel,
         run().with_optimizations(opts(Evaluation::Incremental, true)),
@@ -283,9 +284,9 @@ fn native_unknown_bounds_preserve_paths() -> Result<()> {
         stateful: false,
         post: Arc::new(AtomicUsize::new(0)),
     };
-    let expected = native::search_paths(&store, Unbounded(kernel.clone()), run())?;
+    let expected = native::search(&store, Unbounded(kernel.clone()), run())?;
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let actual = native::search_paths(
+        let actual = native::search(
             &store,
             Unbounded(kernel.clone()),
             run().with_optimizations(opts(evaluation, true)),
@@ -298,9 +299,9 @@ fn native_unknown_bounds_preserve_paths() -> Result<()> {
 #[test]
 fn child_state_refinement_preserves_native_results() -> Result<()> {
     let store = Store::new(true);
-    let expected = native::search_paths(&store, StateRefines, run())?;
+    let expected = native::search(&store, StateRefines, run())?;
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let actual = native::search_paths(
+        let actual = native::search(
             &store,
             StateRefines,
             run().with_optimizations(opts(evaluation, false)),

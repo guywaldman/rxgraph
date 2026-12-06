@@ -21,7 +21,7 @@ def test_bfs_dfs_and_reachable_nodes() -> None:
     assert g.bfs(10) == [10, 20, 30, 40]
     assert g.bfs(10, max_depth=1) == [10, 20, 30]
     assert g.dfs(10) == [10, 20, 40, 30]
-    assert g.reachable_nodes(50) == [50]
+    assert g.bfs(50) == [50]
 
 
 def test_shortest_path() -> None:
