@@ -16,9 +16,10 @@ pub(super) fn find_path(
     if start == goal {
         return Ok(Some(vec![start]));
     }
-    let graph = ImplicitGraph::new(start, |point| neighbors(*point));
+    let graph = ImplicitGraph::new(|point| neighbors(*point));
     let result = graph
         .search_first(
+            [start],
             Goal(goal),
             SearchOptions {
                 max_depth: Some(max_depth),

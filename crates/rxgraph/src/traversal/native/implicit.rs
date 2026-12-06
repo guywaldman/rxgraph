@@ -21,9 +21,10 @@ use crate::{EdgeId, GraphError, GraphId, NodeId, SearchError, SearchOptions};
 /// valid while the graph is alive. Use a depth or time limit if a search may
 /// otherwise explore an unbounded graph without finding a result.
 ///
-/// Searches start at the supplied initial node when `start_nodes` is empty.
-/// Explicit start IDs, if used, are graph-local IDs of already generated nodes.
-/// This graph uses serial traversal and is not `Sync`.
+/// Each search takes its starting node payloads directly, including nodes not
+/// yet encountered. Leave `SearchOptions::start_nodes` empty for these searches;
+/// implicit graphs assign their own graph-local IDs. Searches are serial and
+/// the graph is not `Sync`.
 pub struct ImplicitGraph<N, E, F> {
     nodes: StableRows<Node<N>>,
     edges: StableRows<E>,
@@ -38,13 +39,12 @@ where
     /// Create a graph with unit edge payloads from a neighbor function.
     #[allow(clippy::type_complexity)]
     pub fn new<F>(
-        start: N,
         neighbors: F,
     ) -> ImplicitGraph<N, (), impl Fn(&N) -> Result<Vec<(N, ())>, GraphError>>
     where
         F: Fn(&N) -> Result<Vec<N>, GraphError>,
     {
-        ImplicitGraph::with_edges(start, move |node| {
+        ImplicitGraph::with_edges(move |node| {
             Ok(neighbors(node)?
                 .into_iter()
                 .map(|node| (node, ()))
@@ -64,28 +64,31 @@ where
     F: Fn(&N) -> Result<Vec<(N, E)>, GraphError>,
 {
     /// Create a graph from a function returning `(destination, edge_payload)` pairs.
-    pub fn with_edges(start: N, neighbors: F) -> Self {
-        let mut ids = HashMap::new();
-        ids.insert(start.clone(), 0);
-        let nodes = StableRows::default();
-        nodes.push(Node {
-            payload: start,
-            outgoing: OnceCell::new(),
-        });
+    pub fn with_edges(neighbors: F) -> Self {
         Self {
-            nodes,
+            nodes: StableRows::default(),
             edges: StableRows::default(),
-            ids: RefCell::new(ids),
+            ids: RefCell::new(HashMap::new()),
             neighbors,
         }
     }
 
-    fn options(&self, mut options: SearchOptions) -> SearchOptions {
-        if options.start_nodes.is_empty() {
-            options.start_nodes.push(0_u64.into());
+    fn options(
+        &self,
+        starts: impl IntoIterator<Item = N>,
+        mut options: SearchOptions,
+    ) -> Result<SearchOptions, GraphError> {
+        if !options.start_nodes.is_empty() {
+            return Err(GraphError::message(
+                "pass implicit graph start nodes directly to the search, not through SearchOptions",
+            ));
         }
+        options.start_nodes = starts
+            .into_iter()
+            .map(|node| self.intern(node).map(|id| u64::from(id).into()))
+            .collect::<Result<_, _>>()?;
         options.parallel = false;
-        options
+        Ok(options)
     }
 
     fn intern(&self, payload: N) -> Result<NodeId, GraphError> {
@@ -102,35 +105,46 @@ where
         Ok(id)
     }
 
-    /// Search the generated graph; an empty start list uses the initial node.
+    /// Search from the supplied starting node payloads.
     #[allow(clippy::type_complexity)]
     pub fn search<K>(
         &self,
+        starts: impl IntoIterator<Item = N>,
         kernel: K,
         options: SearchOptions,
     ) -> Result<SearchResult<'_, N, E, K::State>, SearchError<K::Error>>
     where
         K: Kernel<Node = N, Edge = E>,
     {
-        super::search(self, kernel, self.options(options))
+        super::search(
+            self,
+            kernel,
+            self.options(starts, options).map_err(SearchError::Graph)?,
+        )
     }
 
     /// Find the first path in breadth-first order.
     #[allow(clippy::type_complexity)]
     pub fn search_first<K>(
         &self,
+        starts: impl IntoIterator<Item = N>,
         kernel: K,
         options: SearchOptions,
     ) -> Result<FirstResult<'_, N, E, K::State>, SearchError<K::Error>>
     where
         K: Kernel<Node = N, Edge = E>,
     {
-        super::search_first(self, kernel, self.options(options))
+        super::search_first(
+            self,
+            kernel,
+            self.options(starts, options).map_err(SearchError::Graph)?,
+        )
     }
 
     /// Pull batches lazily; closing a stream does not clear generated rows.
     pub fn search_batches<K>(
         &self,
+        starts: impl IntoIterator<Item = N>,
         kernel: K,
         options: SearchOptions,
         batch_size: usize,
@@ -138,7 +152,7 @@ where
     where
         K: Kernel<Node = N, Edge = E>,
     {
-        super::search_batches(self, kernel, self.options(options), batch_size)
+        super::search_batches(self, kernel, self.options(starts, options)?, batch_size)
     }
 }
 

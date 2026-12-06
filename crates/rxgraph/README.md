@@ -77,8 +77,9 @@ payload reads in serial searches. Payload types implement
 `TryFrom<ArrowRow<'_>>`, and decoded rows stay cached for the graph's
 lifetime. Searches over in-memory rows can run in parallel.
 
-For graphs generated on demand, `ImplicitGraph::new(start, neighbors)`
-assigns IDs and caches generated nodes and edges. The
+For graphs generated on demand, `ImplicitGraph::new(neighbors)` assigns IDs
+and caches generated nodes and edges. Pass starting node payloads directly to
+each search, for example `graph.search_first([start], kernel, options)`. The
 [infinite grid example](examples/infinite_graph.rs) searches such a graph
 with a depth limit. Use `ImplicitGraph::with_edges` for edge payloads.
 Implicit searches run serially.
