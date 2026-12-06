@@ -174,7 +174,7 @@ impl PyGraph {
         })
     }
 
-    #[pyo3(signature = (kernel, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, timeout = None))]
+    #[pyo3(signature = (kernel, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, timeout = None, max_visits_per_cycle = None))]
     #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
@@ -189,6 +189,7 @@ impl PyGraph {
         progress: bool,
         max_visits_per_node: usize,
         timeout: Option<f64>,
+        max_visits_per_cycle: Option<usize>,
     ) -> PyResult<PySearchResult> {
         let options = SearchOptions {
             start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
@@ -197,6 +198,7 @@ impl PyGraph {
             timeout: parse_timeout(timeout)?,
             strategy: parse_strategy(strategy)?,
             max_visits_per_node,
+            max_visits_per_cycle,
             parallel,
             intermediate_states,
             progress,
@@ -219,7 +221,7 @@ impl PyGraph {
     /// calling this; no ID remapping happens here.
     ///
     /// Result marshalling is identical to the DSL `search` path.
-    #[pyo3(signature = (name, params, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, optimizations = None, timeout = None))]
+    #[pyo3(signature = (name, params, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, optimizations = None, timeout = None, max_visits_per_cycle = None))]
     #[allow(clippy::too_many_arguments)]
     fn search_kernel(
         &self,
@@ -236,6 +238,7 @@ impl PyGraph {
         max_visits_per_node: usize,
         optimizations: Option<&Bound<'_, PyAny>>,
         timeout: Option<f64>,
+        max_visits_per_cycle: Option<usize>,
     ) -> PyResult<PySearchResult> {
         let optimizations = parse_optimizations(optimizations)?;
         let params_json = py_dict_to_json(params)?;
@@ -246,6 +249,7 @@ impl PyGraph {
             timeout: parse_timeout(timeout)?,
             strategy: parse_strategy(strategy)?,
             max_visits_per_node,
+            max_visits_per_cycle,
             parallel,
             intermediate_states,
             progress,
@@ -284,7 +288,7 @@ impl PyGraph {
         )))
     }
 
-    #[pyo3(signature = (name, params, start_nodes, max_depth=None, max_paths=None, strategy="dfs", parallel=true, intermediate_states=false, progress=false, max_visits_per_node=1, batch_size=1024, optimizations=None, timeout=None))]
+    #[pyo3(signature = (name, params, start_nodes, max_depth=None, max_paths=None, strategy="dfs", parallel=true, intermediate_states=false, progress=false, max_visits_per_node=1, batch_size=1024, optimizations=None, timeout=None, max_visits_per_cycle=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_kernel_batches(
         &self,
@@ -301,6 +305,7 @@ impl PyGraph {
         batch_size: usize,
         optimizations: Option<&Bound<'_, PyAny>>,
         timeout: Option<f64>,
+        max_visits_per_cycle: Option<usize>,
     ) -> PyResult<PySearchStream> {
         let optimizations = parse_optimizations(optimizations)?;
         if batch_size == 0 {
@@ -322,6 +327,7 @@ impl PyGraph {
             intermediate_states,
             progress,
             max_visits_per_node,
+            max_visits_per_cycle,
             optimizations: None,
         };
         let graph = Arc::clone(&self.inner);

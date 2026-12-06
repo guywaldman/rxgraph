@@ -126,6 +126,7 @@ pub(crate) struct RunConfig {
     pub(super) deadline: Deadline,
     strategy: TraversalStrategy,
     max_visits_per_node: usize,
+    max_visits_per_cycle: Option<usize>,
     pub(super) intermediate_states: bool,
     pub(super) parallel: bool,
     progress: bool,
@@ -140,6 +141,7 @@ impl From<SearchOptions> for RunConfig {
             deadline: Deadline::start(run.timeout),
             strategy: run.strategy,
             max_visits_per_node: run.max_visits_per_node,
+            max_visits_per_cycle: run.max_visits_per_cycle,
             intermediate_states: run.intermediate_states,
             parallel: run.parallel,
             progress: run.progress,
@@ -257,7 +259,7 @@ fn eval_arena_edge<A>(
     arena: &[PathEntry<A::State>],
     parent: usize,
     candidate: (EdgeId, NodeId),
-    max_visits_per_node: usize,
+    cfg: &RunConfig,
     stats: &mut SearchStats,
     cache: &A::Cache,
 ) -> Result<Option<EdgeEval<A::State>>>
@@ -265,7 +267,12 @@ where
     A: SearchAdapter,
 {
     let (edge, dest) = candidate;
-    if !can_visit_arena(arena, parent, dest, max_visits_per_node) {
+    if !can_visit_arena(arena, parent, dest, cfg.max_visits_per_node)
+        || match cfg.max_visits_per_cycle {
+            Some(limit) => exceeds_cycle_limit(arena, parent, edge, dest, limit, cfg.deadline)?,
+            None => false,
+        }
+    {
         stats.skipped_revisits += 1;
         return Ok(None);
     }
@@ -350,6 +357,100 @@ fn can_visit_arena<S>(
             None => return true,
         }
     }
+}
+
+/// Test the newly closed simple cycle without storing per-path cycle state.
+/// The disabled path does not call this function or allocate extra memory.
+#[cold]
+#[inline(never)]
+fn exceeds_cycle_limit<S>(
+    arena: &[PathEntry<S>],
+    parent: usize,
+    edge: EdgeId,
+    destination: NodeId,
+    limit: usize,
+    deadline: Deadline,
+) -> Result<bool> {
+    if !arena[parent].visits.might_contain(destination) {
+        return Ok(false);
+    }
+
+    // The nearest earlier destination defines the closed walk. If an interior
+    // node repeats, the walk is not a simple cycle and is not counted.
+    let mut cursor = parent;
+    let mut nodes = std::collections::HashSet::new();
+    let mut cycle = Vec::new();
+    loop {
+        deadline.check_every(cycle.len())?;
+        let entry = &arena[cursor];
+        if entry.node == destination {
+            break;
+        }
+        if !nodes.insert(entry.node) {
+            return Ok(false);
+        }
+        let Some(previous) = entry.parent else {
+            return Ok(false);
+        };
+        cycle.push(
+            entry
+                .incoming_edge
+                .expect("non-root path entry has an edge"),
+        );
+        cursor = previous;
+    }
+    if limit == 0 {
+        return Ok(true);
+    }
+    cycle.reverse();
+    cycle.push(edge);
+
+    let mut history = Vec::with_capacity(arena[parent].depth + 1);
+    let mut cursor = parent;
+    loop {
+        deadline.check_every(history.len())?;
+        let entry = &arena[cursor];
+        let Some(previous) = entry.parent else { break };
+        history.push(
+            entry
+                .incoming_edge
+                .expect("non-root path entry has an edge"),
+        );
+        cursor = previous;
+    }
+    history.reverse();
+    history.push(edge);
+
+    // Count matching rotations greedily from the start of the path. Overlapping
+    // rotations of a single traversal do not count as additional completions.
+    let mut count = 0;
+    let mut previous_end = 0;
+    for start in 0..=history.len() - cycle.len() {
+        deadline.check_every(start)?;
+        if start < previous_end {
+            continue;
+        }
+        let candidate = &history[start..start + cycle.len()];
+        let Some(offset) = cycle.iter().position(|&id| id == candidate[0]) else {
+            continue;
+        };
+        let mut same_cycle = true;
+        for (i, &id) in candidate.iter().enumerate() {
+            deadline.check_every(i)?;
+            if id != cycle[(offset + i) % cycle.len()] {
+                same_cycle = false;
+                break;
+            }
+        }
+        if same_cycle {
+            count += 1;
+            if count > limit {
+                return Ok(true);
+            }
+            previous_end = start + cycle.len();
+        }
+    }
+    Ok(false)
 }
 
 fn merge_stats(into: &mut SearchStats, from: SearchStats) {

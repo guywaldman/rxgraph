@@ -336,7 +336,6 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                 c.bfs_edge = end;
             }
             let parallel = edge_total >= MIN_PAR_EDGES || frontier_count >= MIN_PAR_FRONTIER;
-            let max_visits_per_node = c.cfg.max_visits_per_node;
             let evaluate = |jobs: &[(usize, usize, usize)],
                             cache: &C|
              -> Result<EvaluatedChunk<S>> {
@@ -357,7 +356,7 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                             &c.arena,
                             parent,
                             (edge, dest),
-                            max_visits_per_node,
+                            &c.cfg,
                             &mut stats,
                             cache,
                         )? {

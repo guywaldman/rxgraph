@@ -394,6 +394,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             intermediate_states: bool = False,
             progress: bool = False,
             max_visits_per_node: int = 1,
+            max_visits_per_cycle: int | None = None,
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
         ) -> "SearchResult":
@@ -428,6 +429,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             :param intermediate_states: Whether to include per-node state history on returned paths (false by default).
             :param progress: Whether to report running counters on stderr (live spinner on a terminal/TTY, plain log lines otherwise).
             :param max_visits_per_node: Maximum occurrences of a node within one path (1 by default, i.e. no revisits).
+            :param max_visits_per_cycle: Maximum non-overlapping completions of each directed simple cycle per path; raise the per-node limit to allow cycles.
             :param optimizations: Native kernel options: ``evaluation`` (``"incremental"`` or ``"lazy"``), ``reverse`` and ``release_expanded`` (booleans), and ``memo_capacity`` (nonnegative integer). Any mapping enables target bounds; ``memo_capacity=0`` disables caching. Positive capacity requires an in-memory graph kernel registered through ``boxed_memoizable_run``. DSL searches do not support these options.
 
             >>> import rxgraph as rxg
@@ -453,6 +455,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                     intermediate_states=intermediate_states,
                     progress=progress,
                     max_visits_per_node=max_visits_per_node,
+                    max_visits_per_cycle=max_visits_per_cycle,
                     optimizations=optimizations,
                     timeout=timeout,
                 )
@@ -483,7 +486,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 intermediate_states,
                 progress,
                 max_visits_per_node,
-                timeout=timeout,
+                **_search_kwargs(timeout, max_visits_per_cycle=max_visits_per_cycle),
             )
             return SearchResult._from_inner(
                 inner, self._id_to_label, self._edge_id_to_label
@@ -503,6 +506,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             intermediate_states: bool = False,
             progress: bool = False,
             max_visits_per_node: int = 1,
+            max_visits_per_cycle: int | None = None,
             batch_size: int = 1024,
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
@@ -540,7 +544,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 progress,
                 max_visits_per_node,
                 batch_size,
-                **_search_kwargs(timeout, optimizations),
+                **_search_kwargs(timeout, optimizations, max_visits_per_cycle),
             )
             return SearchStream(inner, self._id_to_label, self._edge_id_to_label)
 
@@ -559,6 +563,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             intermediate_states: bool = False,
             progress: bool = False,
             max_visits_per_node: int = 1,
+            max_visits_per_cycle: int | None = None,
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
         ) -> "SearchPath | None":
@@ -579,6 +584,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 intermediate_states=intermediate_states,
                 progress=progress,
                 max_visits_per_node=max_visits_per_node,
+                max_visits_per_cycle=max_visits_per_cycle,
                 optimizations=optimizations,
                 timeout=timeout,
             )
@@ -601,6 +607,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             intermediate_states: bool,
             progress: bool,
             max_visits_per_node: int = 1,
+            max_visits_per_cycle: int | None = None,
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
         ) -> "SearchResult":
@@ -619,7 +626,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 intermediate_states,
                 progress,
                 max_visits_per_node,
-                **_search_kwargs(timeout, optimizations),
+                **_search_kwargs(timeout, optimizations, max_visits_per_cycle),
             )
             return SearchResult._from_inner(
                 inner, self._id_to_label, self._edge_id_to_label
@@ -895,9 +902,12 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         return [edge_id_to_label[edge] for edge in edges]
 
     def _search_kwargs(
-        timeout: float | None, optimizations: Mapping[str, Any] | None = None
+        timeout: float | None, optimizations: Mapping[str, Any] | None = None,
+        max_visits_per_cycle: int | None = None,
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
+        if max_visits_per_cycle is not None:
+            kwargs["max_visits_per_cycle"] = max_visits_per_cycle
         if optimizations is not None:
             if not isinstance(optimizations, Mapping):
                 raise TypeError("optimizations must be a mapping")

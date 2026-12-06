@@ -31,6 +31,13 @@ pub struct SearchOptions {
     pub strategy: TraversalStrategy,
     /// Maximum occurrences of any node within one path. Defaults to one.
     pub max_visits_per_node: usize,
+    /// Maximum non-overlapping completions of each distinct directed simple
+    /// cycle within a path. `None` disables this additional limit.
+    ///
+    /// Cycle identity uses edge IDs, so parallel edges form different cycles;
+    /// rotations of the same directed cycle are equivalent. The per-node limit
+    /// also applies, so raise it when allowing cycles.
+    pub max_visits_per_cycle: Option<usize>,
     /// Enable parallel traversal where supported. Enabled by default.
     pub parallel: bool,
     /// Include per-node state history in returned paths. Disabled by default.
@@ -50,6 +57,7 @@ impl Default for SearchOptions {
             timeout: None,
             strategy: TraversalStrategy::default(),
             max_visits_per_node: 1,
+            max_visits_per_cycle: None,
             parallel: true,
             intermediate_states: false,
             progress: false,

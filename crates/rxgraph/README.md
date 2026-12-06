@@ -42,6 +42,16 @@ other limits through `SearchOptions`. `search_first` returns the shallowest
 matching path in stable order. For topology queries use `bfs`, `dfs`,
 `shortest_path`, degree methods, and `weakly_connected_components`.
 
+To limit how often each distinct cycle completes within a path, set
+`max_visits_per_cycle: Some(n)` in `SearchOptions`. A cycle is a directed
+simple cycle identified by its edge IDs; rotations are equivalent, parallel
+edges distinguish cycles, and overlapping rotations of one traversal are
+counted once. `Some(0)` disallows completing any simple cycle. The separate
+`max_visits_per_node` limit still applies and defaults to 1, so raise it to
+allow cycles. The cycle limit defaults to `None` and adds no per-path storage
+when disabled. When enabled, checking a completed cycle scans its path and may
+allocate temporary memory proportional to path depth.
+
 A Rust `Kernel` chooses its own `Error` type; use `std::convert::Infallible`
 when it cannot fail. Typed searches return `SearchError::Kernel(error)` for
 that error and `SearchError::Graph(error)` for graph or storage failures.

@@ -271,7 +271,19 @@ impl<S: Clone, C> Cursor<S, C> {
                         can_visit_arena(&self.arena, parent, dest, self.cfg.max_visits_per_node)
                     }
                 };
-                if !can_visit {
+                if !can_visit
+                    || match self.cfg.max_visits_per_cycle {
+                        Some(limit) => exceeds_cycle_limit(
+                            &self.arena,
+                            parent,
+                            edge,
+                            dest,
+                            limit,
+                            self.cfg.deadline,
+                        )?,
+                        None => false,
+                    }
+                {
                     self.stats.skipped_revisits += 1;
                     return Ok(true);
                 }
@@ -392,7 +404,7 @@ impl<S: Clone, C> Cursor<S, C> {
                     &self.arena,
                     parent,
                     (edge, dest),
-                    self.cfg.max_visits_per_node,
+                    &self.cfg,
                     &mut self.stats,
                     self.cache.as_ref().expect("initialized cache"),
                 )?;

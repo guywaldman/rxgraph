@@ -96,6 +96,7 @@ class Graph:
         intermediate_states: bool = False,
         progress: bool = False,
         max_visits_per_node: int = 1,
+        max_visits_per_cycle: int | None = None,
         optimizations: Mapping[str, Any] | None = None,
         timeout: float | None = None,
     ) -> SearchResult:
@@ -112,6 +113,10 @@ class Graph:
         the value is a known node label; other values pass through unchanged.
 
         ``timeout`` limits traversal time in seconds. Expiry raises ``TimeoutError``.
+
+        ``max_visits_per_cycle`` limits non-overlapping completions of each
+        directed simple edge cycle per path. Raise ``max_visits_per_node`` to
+        allow cycles; it defaults to one.
 
         ``columns`` lists payload columns to load for ``from_lazy`` before a
         legacy named kernel runs. File-backed ``from_parquet`` graphs use typed
@@ -136,6 +141,7 @@ class Graph:
         intermediate_states: bool = False,
         progress: bool = False,
         max_visits_per_node: int = 1,
+        max_visits_per_cycle: int | None = None,
         batch_size: int = 1024,
         optimizations: Mapping[str, Any] | None = None,
         timeout: float | None = None,
@@ -155,6 +161,7 @@ class Graph:
         intermediate_states: bool = False,
         progress: bool = False,
         max_visits_per_node: int = 1,
+        max_visits_per_cycle: int | None = None,
         optimizations: Mapping[str, Any] | None = None,
         timeout: float | None = None,
     ) -> SearchPath | None: ...
