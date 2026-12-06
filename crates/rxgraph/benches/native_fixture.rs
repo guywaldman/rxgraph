@@ -5,6 +5,8 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
+use rxgraph::plugin::{ColumnarKernel as Kernel, EdgeField};
 use rxgraph::{
     native,
     plugin::{
@@ -68,12 +70,15 @@ impl TryFrom<ArrowRow<'_>> for Cost {
     }
 }
 impl TypedKernel for Budget {
-    type Node = ();
-    type Edge = Cost;
-    type State = State;
     fn edge_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::new("cost")]
     }
+}
+
+impl native::Kernel for Budget {
+    type Node = ();
+    type Edge = Cost;
+    type State = State;
     fn initial_state(&self, _: &native::StartCtx<'_, (), Cost>) -> Result<State> {
         Ok(self.initial())
     }

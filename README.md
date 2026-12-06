@@ -68,7 +68,8 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-Use `graph.search(kernel, options)` with a Rust `Kernel` or a `DslKernel`.
+Use `graph.search(kernel, options)` with a Rust `Kernel` on typed graphs
+or a `DslKernel` on columnar graphs.
 For a custom parallel BFS over Rust structs, the runnable example builds a
 graph with `Graph::from_parts`. The kernel reads station and route payloads
 from its context. `Graph::from_parquet_lazy` supplies typed payloads from files
@@ -85,4 +86,4 @@ cargo run -p rxgraph --example parallel_bfs
 - [Rust API, target-aware search, and streaming](crates/rxgraph/README.md)
 - [Expose a Rust kernel to Python](examples/rust-kernel-plugin/README.md)
 - [Python search with list and struct state](examples/nyc_taxi_zone_search.py)
-- [Native performance benchmarks](benches/NATIVE_PERFORMANCE.md)
+- [Native performance benchmarks](benches/native_acceptance.py)

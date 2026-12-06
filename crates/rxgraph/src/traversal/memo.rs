@@ -14,14 +14,12 @@ use std::{
 use ahash::RandomState;
 use anyhow::{Result, anyhow, bail};
 
-use crate::{
-    EdgeId, Graph, GraphId, GraphPath, Kernel, NodeId, SearchOptions, SearchResult, SearchStats,
-};
+use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchResult, SearchStats};
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
     engine::{self, PathEntry, SearchAdapter, cursor::GraphCursor},
-    kernel::PayloadCache,
+    kernel::{EdgeCtx, Kernel, PayloadCache},
 };
 
 /// A kernel whose transitions can be reused within a search.
@@ -89,10 +87,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
         self.kernel.initial_state(graph, start)
     }
 
-    fn transition(
-        &self,
-        cx: &crate::EdgeCtx<'_, Self::State>,
-    ) -> Result<crate::Transition<Self::State>> {
+    fn transition(&self, cx: &EdgeCtx<'_, Self::State>) -> Result<crate::Transition<Self::State>> {
         if self.capacity == 0 {
             return self.kernel.transition(cx);
         }

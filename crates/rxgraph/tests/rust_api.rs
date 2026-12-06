@@ -42,7 +42,7 @@ fn from_edges_validates_ids_and_references() -> Result<()> {
 struct Weight(u64);
 struct Cost;
 
-impl native::Kernel for Cost {
+impl rxgraph::Kernel for Cost {
     type Node = ();
     type Edge = Weight;
     type State = u64;
@@ -60,8 +60,12 @@ impl native::Kernel for Cost {
 fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> Result<()> {
     let graph = Graph::from_topology([10_u64, 20, 30], [(7, 20, 30), (8, 10, 20)])?;
     let weights = [Weight(5), Weight(9)];
-    assert!(graph.with_payloads(&[(), (), ()], &weights[..1]).is_err());
-    let view = graph.with_payloads(&[(), (), ()], &weights)?;
+    assert!(
+        graph
+            .with_store((&[(), (), ()][..], &weights[..1]))
+            .is_err()
+    );
+    let view = graph.with_store((&[(), (), ()][..], &weights[..]))?;
     let options = SearchOptions::new([10_u64]);
     let result = view.search(Cost, options.clone())?;
     let first = view.search_first(Cost, options.clone())?.path.unwrap();
@@ -80,11 +84,14 @@ fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> Result<()> {
 
 #[test]
 fn custom_graph_store_can_supply_and_prefetch_payloads() -> Result<()> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     struct Store {
         weight: Weight,
-        prefetches: AtomicUsize,
+        prefetches: Arc<AtomicUsize>,
     }
     impl native::GraphStore for Store {
         type Node = ();
@@ -109,13 +116,14 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> Result<()> {
     }
 
     let topology = Graph::from_topology([1_u64, 2], [(10, 1, 2)])?;
+    let prefetches = Arc::new(AtomicUsize::new(0));
     let graph = topology.with_store(Store {
         weight: Weight(12),
-        prefetches: AtomicUsize::new(0),
-    });
+        prefetches: Arc::clone(&prefetches),
+    })?;
     let result = graph.search(Cost, SearchOptions::new([1_u64]))?;
     assert_eq!(result.paths[0].state, 12);
-    assert!(graph.payloads().prefetches.load(Ordering::Relaxed) > 0);
+    assert!(prefetches.load(Ordering::Relaxed) > 0);
     Ok(())
 }
 
@@ -131,6 +139,10 @@ fn row_graph_owns_ids_and_payloads_in_input_order() -> Result<()> {
     };
 
     let result = graph.search(Cost, SearchOptions::new(["source"]))?;
+    assert_eq!(
+        graph.bfs("source", None)?,
+        [GraphId::Str("source"), GraphId::Str("target")]
+    );
     let path = &result.paths[0];
     assert_eq!(path.state, 9);
     assert_eq!(path.nodes[1].external_id, Some(GraphId::Str("target")));
@@ -159,7 +171,28 @@ fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> Result<()> {
         graph.search(Cost, SearchOptions::new([20_u64]))?.paths[0].state,
         11
     );
-    assert_eq!(graph.topology().edge_count(), 1);
+    assert_eq!(graph.edge_count(), 1);
+    Ok(())
+}
+
+#[test]
+fn empty_typed_graph_accepts_string_ids() -> Result<()> {
+    let mut graph = Graph::new::<(), Weight>()?;
+    graph.add_node("start", ())?;
+    graph.add_node("end", ())?;
+    graph.add_edge("route", "start", "end", Weight(7))?;
+    assert_eq!(
+        graph.search(Cost, SearchOptions::new(["start"]))?.paths[0].state,
+        7
+    );
+    let destination = graph.internal_node_id("end").unwrap();
+    let index = graph.reach_index(rxgraph::ReachSpec {
+        sets: vec![(1, vec![destination])],
+        skip_edge: None,
+    })?;
+    assert!(index.reaches(&graph, 1, graph.internal_node_id("start").unwrap())?);
+    graph.add_node("other", ())?;
+    assert!(index.reaches(&graph, 1, 0).is_err());
     Ok(())
 }
 

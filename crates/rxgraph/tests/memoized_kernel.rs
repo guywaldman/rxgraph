@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Result, bail};
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Graph, GraphId, GraphPath, Kernel, MemoizableKernel, NodeId, SearchOptions,
-    Transition, TraversalStrategy,
+    Graph, GraphId, GraphPath, NodeId, SearchOptions, Transition, TraversalStrategy,
+    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::MemoizableKernel,
 };
 
 #[derive(Clone, Eq, PartialEq)]
@@ -321,7 +321,7 @@ fn expanded_state_release_is_independent_of_cache_capacity() -> Result<()> {
             parallel: false,
             ..Default::default()
         };
-        let options = rxgraph::MemoOptions {
+        let options = rxgraph::plugin::MemoOptions {
             capacity: 0,
             release_expanded,
         };

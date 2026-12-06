@@ -4,9 +4,9 @@ use std::{borrow::Cow, sync::Arc};
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
     engine::{self, PathEntry, RunConfig, SearchAdapter, SearchOutput},
-    kernel::PayloadCache,
+    kernel::{EdgeCtx, Kernel, PayloadCache},
 };
-use crate::{EdgeCtx, EdgeId, Graph, GraphId, Kernel, NodeId};
+use crate::{EdgeId, Graph, GraphId, NodeId};
 use anyhow::{Context, Result, bail};
 
 /// Context for an optional conservative bound on possible completion nodes.

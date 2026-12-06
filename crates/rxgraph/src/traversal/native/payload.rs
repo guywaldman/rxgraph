@@ -7,54 +7,55 @@ use anyhow::{Context, Result, ensure};
 use super::{FirstResult, GraphStore, Kernel, OutgoingEdge, SearchResult};
 use crate::{
     EdgeId, Graph, GraphId, NodeId, OwnedGraphId, SearchOptions,
-    traversal::{ownership::Owner, stream::PayloadSearchStream},
+    traversal::{ownership::Owner, stream::TypedSearchStream},
 };
 
 type OutgoingRows = OnceLock<Vec<OnceLock<Vec<OutgoingEdge>>>>;
 
-/// A graph with typed node and edge payloads.
-///
-/// Construct one with [`Graph::from_parts`], [`Graph::from_parquet_lazy`], or
-/// attach a [`GraphStore`] to existing topology with [`Graph::with_store`].
-pub struct PayloadGraph<'a, P> {
+#[doc(hidden)]
+pub struct Native<'a, P> {
     graph: Owner<'a, Graph>,
     payloads: P,
     pub(super) outgoing: OutgoingRows,
     parallel: bool,
 }
 
-impl<P> PayloadGraph<'_, P> {
-    /// The graph's topology, including ID lookups and topology algorithms.
-    pub fn topology(&self) -> &Graph {
-        &self.graph
+impl<P> Graph<Native<'_, P>> {
+    pub(crate) fn payloads(&self) -> &P {
+        &self.data.payloads
     }
 
-    /// The payload provider, for direct row access.
-    pub fn payloads(&self) -> &P {
-        &self.payloads
-    }
-
-    pub(crate) fn new(graph: Owner<'_, Graph>, payloads: P) -> PayloadGraph<'_, P> {
-        PayloadGraph {
-            graph,
-            payloads,
-            outgoing: OnceLock::new(),
-            parallel: true,
+    pub(crate) fn with_native(graph: Owner<'_, Graph>, payloads: P) -> Graph<Native<'_, P>> {
+        Graph {
+            repo: Arc::clone(&graph.repo),
+            data: Native {
+                graph,
+                payloads,
+                outgoing: OnceLock::new(),
+                parallel: true,
+            },
         }
     }
 
     pub(crate) fn serial(mut self) -> Self {
-        self.parallel = false;
+        self.data.parallel = false;
         self
     }
 
     fn options(&self, mut options: SearchOptions) -> SearchOptions {
-        options.parallel &= self.parallel;
+        options.parallel &= self.data.parallel;
         options
     }
 }
 
 impl Graph {
+    /// Creates an empty graph for typed node and edge payloads.
+    ///
+    /// IDs may be integers or strings. The first node establishes the ID type.
+    pub fn new<N, E>() -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>> {
+        Self::from_parts::<u64, N, E>([], [])
+    }
+
     /// Builds topology and typed payload storage from node and edge rows.
     ///
     /// Nodes are `(id, payload)`; edges are `(id, source, destination, payload)`.
@@ -63,7 +64,7 @@ impl Graph {
     pub fn from_parts<'id, I: Into<GraphId<'id>>, N, E>(
         nodes: impl IntoIterator<Item = (I, N)>,
         edges: impl IntoIterator<Item = (I, I, I, E)>,
-    ) -> Result<PayloadGraph<'static, InMemoryPayloads<N, E>>> {
+    ) -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>> {
         let nodes = nodes.into_iter();
         let edges = edges.into_iter();
         let mut payloads = InMemoryPayloads {
@@ -80,43 +81,23 @@ impl Graph {
                 (id, src, dest)
             }),
         )?;
-        Ok(PayloadGraph::new(Owner::Shared(Arc::new(graph)), payloads))
+        Ok(Graph::with_native(Owner::Shared(Arc::new(graph)), payloads))
     }
 
     /// Attaches a provider indexed by this graph's internal node and edge IDs.
-    pub fn with_store<P: GraphStore>(&self, payloads: P) -> PayloadGraph<'_, P> {
-        PayloadGraph::new(Owner::Borrowed(self), payloads)
-    }
-
-    /// Borrows node and edge payload slices in the graph's input row order.
-    pub fn with_payloads<'a, N, E>(
-        &'a self,
-        nodes: &'a [N],
-        edges: &'a [E],
-    ) -> Result<PayloadGraph<'a, (&'a [N], &'a [E])>> {
-        ensure!(
-            nodes.len() == self.node_count(),
-            "native node payload length {} does not match graph node count {}",
-            nodes.len(),
-            self.node_count()
-        );
-        ensure!(
-            edges.len() == self.edge_count(),
-            "native edge payload length {} does not match graph edge count {}",
-            edges.len(),
-            self.edge_count()
-        );
-        Ok(self.with_store((nodes, edges)))
+    pub fn with_store<P: GraphStore>(&self, payloads: P) -> Result<Graph<Native<'_, P>>> {
+        payloads.validate(self)?;
+        Ok(Graph::with_native(Owner::Borrowed(self), payloads))
     }
 }
 
-impl<N, E> PayloadGraph<'static, InMemoryPayloads<N, E>> {
+impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
     /// Add a node with a unique external ID.
     pub fn add_node(&mut self, id: impl Into<OwnedGraphId>, payload: N) -> Result<()> {
         let (mut nodes, edges) = self.identities();
         nodes.push(id.into());
         let graph = rebuild(&nodes, &edges)?;
-        self.payloads.nodes.push(payload);
+        self.data.payloads.nodes.push(payload);
         self.replace_topology(graph);
         Ok(())
     }
@@ -132,7 +113,7 @@ impl<N, E> PayloadGraph<'static, InMemoryPayloads<N, E>> {
         let (nodes, mut edges) = self.identities();
         edges.push((id.into(), source.into(), destination.into()));
         let graph = rebuild(&nodes, &edges)?;
-        self.payloads.edges.push(payload);
+        self.data.payloads.edges.push(payload);
         self.replace_topology(graph);
         Ok(())
     }
@@ -146,7 +127,7 @@ impl<N, E> PayloadGraph<'static, InMemoryPayloads<N, E>> {
         };
         edges.remove(index);
         let graph = rebuild(&nodes, &edges)?;
-        let payload = self.payloads.edges.remove(index);
+        let payload = self.data.payloads.edges.remove(index);
         self.replace_topology(graph);
         Ok(Some(payload))
     }
@@ -167,12 +148,12 @@ impl<N, E> PayloadGraph<'static, InMemoryPayloads<N, E>> {
         });
         let graph = rebuild(&nodes, &edges)?;
         let mut index = 0;
-        self.payloads.edges.retain(|_| {
+        self.data.payloads.edges.retain(|_| {
             let retained = keep[index];
             index += 1;
             retained
         });
-        let payload = self.payloads.nodes.remove(node_index);
+        let payload = self.data.payloads.nodes.remove(node_index);
         self.replace_topology(graph);
         Ok(Some(payload))
     }
@@ -183,7 +164,7 @@ impl<N, E> PayloadGraph<'static, InMemoryPayloads<N, E>> {
         Vec<OwnedGraphId>,
         Vec<(OwnedGraphId, OwnedGraphId, OwnedGraphId)>,
     ) {
-        let repo = &self.graph.repo;
+        let repo = &self.repo;
         let nodes: Vec<_> = (0..repo.node_count())
             .map(|id| repo.external_node(id as NodeId).unwrap().into_owned())
             .collect();
@@ -208,8 +189,9 @@ impl<N, E> PayloadGraph<'static, InMemoryPayloads<N, E>> {
     }
 
     fn replace_topology(&mut self, graph: Graph) {
-        self.graph = Owner::Shared(Arc::new(graph));
-        self.outgoing = OnceLock::new();
+        self.repo = Arc::clone(&graph.repo);
+        self.data.graph = Owner::Shared(Arc::new(graph));
+        self.data.outgoing = OnceLock::new();
     }
 }
 
@@ -225,7 +207,7 @@ fn rebuild(
     )
 }
 
-impl<P: GraphStore + Sync> PayloadGraph<'_, P>
+impl<P: GraphStore + Sync> Graph<Native<'_, P>>
 where
     P::Node: Sync,
     P::Edge: Sync,
@@ -253,7 +235,7 @@ where
             optimizations,
         )?;
         let mut stats = result.stats;
-        self.payloads.update_stats(&mut stats);
+        self.data.payloads.update_stats(&mut stats);
         Ok(SearchResult {
             paths: result.paths,
             stats,
@@ -283,37 +265,37 @@ where
         kernel: K,
         options: SearchOptions,
         batch_size: usize,
-    ) -> Result<PayloadSearchStream<'_, '_, P, K>>
+    ) -> Result<TypedSearchStream<'_, '_, P, K>>
     where
         K: Kernel<Node = P::Node, Edge = P::Edge> + Sync,
         K::State: Send + Sync,
     {
-        PayloadSearchStream::new(self, kernel, self.options(options), batch_size)
+        TypedSearchStream::new(self, kernel, self.options(options), batch_size)
     }
 }
 
-impl<P: GraphStore> GraphStore for PayloadGraph<'_, P> {
+impl<P: GraphStore> GraphStore for Graph<Native<'_, P>> {
     type Node = P::Node;
     type Edge = P::Edge;
 
     fn dense_node_count(&self) -> Option<usize> {
-        Some(self.graph.node_count())
+        Some(self.node_count())
     }
 
     fn graph(&self) -> Option<&Graph> {
-        Some(&self.graph)
+        Some(&self.data.graph)
     }
 
     fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>> {
-        Ok(self.graph.repo.internal_node(external))
+        Ok(self.repo.internal_node(external))
     }
 
     fn external_node(&self, internal: NodeId) -> Result<Option<GraphId<'_>>> {
-        Ok(self.graph.repo.external_node(internal))
+        Ok(self.repo.external_node(internal))
     }
 
     fn external_edge(&self, internal: EdgeId) -> Result<Option<GraphId<'_>>> {
-        Ok(self.graph.repo.external_edge(internal))
+        Ok(self.repo.external_edge(internal))
     }
 
     fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge]> {
@@ -321,11 +303,10 @@ impl<P: GraphStore> GraphStore for PayloadGraph<'_, P> {
             .outgoing_columns(src)
             .context("source node is out of range")?;
         // Only callers explicitly requesting row-shaped adjacency allocate this cache.
-        let slots = self.outgoing.get_or_init(|| {
-            (0..self.graph.node_count())
-                .map(|_| OnceLock::new())
-                .collect()
-        });
+        let slots = self
+            .data
+            .outgoing
+            .get_or_init(|| (0..self.node_count()).map(|_| OnceLock::new()).collect());
         Ok(slots[src as usize].get_or_init(|| {
             edges
                 .iter()
@@ -336,36 +317,36 @@ impl<P: GraphStore> GraphStore for PayloadGraph<'_, P> {
     }
 
     fn outgoing_columns(&self, src: NodeId) -> Option<(&[EdgeId], &[NodeId])> {
-        ((src as usize) < self.graph.node_count()).then(|| self.graph.repo.outgoing_slice(src))
+        ((src as usize) < self.node_count()).then(|| self.repo.outgoing_slice(src))
     }
 
     fn prefetch_outgoing(&self, sources: &[NodeId]) -> Result<()> {
-        if self.payloads.prefetches_outgoing() {
+        if self.data.payloads.prefetches_outgoing() {
             ensure!(
-                sources
-                    .iter()
-                    .all(|&id| (id as usize) < self.graph.node_count()),
+                sources.iter().all(|&id| (id as usize) < self.node_count()),
                 "prefetch source node is out of range"
             );
-            self.payloads.prefetch_payloads(&self.graph, sources)?;
+            self.data
+                .payloads
+                .prefetch_payloads(&self.data.graph, sources)?;
         }
         Ok(())
     }
 
     fn prefetches_outgoing(&self) -> bool {
-        self.payloads.prefetches_outgoing()
+        self.data.payloads.prefetches_outgoing()
     }
 
     fn update_stats(&self, stats: &mut crate::SearchStats) {
-        self.payloads.update_stats(stats);
+        self.data.payloads.update_stats(stats);
     }
 
     fn node(&self, id: NodeId) -> Result<&Self::Node> {
-        self.payloads.node(id)
+        self.data.payloads.node(id)
     }
 
     fn edge(&self, id: EdgeId) -> Result<&Self::Edge> {
-        self.payloads.edge(id)
+        self.data.payloads.edge(id)
     }
 }
 
@@ -404,6 +385,22 @@ impl<N, E> GraphStore for Arc<InMemoryPayloads<N, E>> {
 impl<N, E> GraphStore for (&[N], &[E]) {
     type Node = N;
     type Edge = E;
+
+    fn validate(&self, graph: &Graph) -> Result<()> {
+        ensure!(
+            self.0.len() == graph.node_count(),
+            "native node payload length {} does not match graph node count {}",
+            self.0.len(),
+            graph.node_count()
+        );
+        ensure!(
+            self.1.len() == graph.edge_count(),
+            "native edge payload length {} does not match graph edge count {}",
+            self.1.len(),
+            graph.edge_count()
+        );
+        Ok(())
+    }
 
     fn node(&self, id: NodeId) -> Result<&N> {
         payload_row(self.0, id, "node")

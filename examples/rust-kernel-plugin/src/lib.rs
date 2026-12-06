@@ -140,10 +140,6 @@ impl HopBudget {
 }
 
 impl TypedKernel for HopBudget {
-    type Node = HopNode;
-    type Edge = HopEdge;
-    type State = HopState;
-
     fn node_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::aliased(self.profile_col.clone(), "profile")]
     }
@@ -151,7 +147,12 @@ impl TypedKernel for HopBudget {
     fn edge_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::aliased(self.policy_col.clone(), "policy")]
     }
+}
 
+impl native::Kernel for HopBudget {
+    type Node = HopNode;
+    type Edge = HopEdge;
+    type State = HopState;
     fn initial_state(
         &self,
         _cx: &native::StartCtx<'_, Self::Node, Self::Edge>,

@@ -3,8 +3,9 @@ use std::borrow::Cow;
 use anyhow::{Context, Result, ensure};
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, EdgeId, Evaluation, Graph, GraphId, Kernel, NodeId, SearchOptions, TargetCtx,
-    TargetOptions, Transition, native,
+    EdgeId, Evaluation, Graph, GraphId, NodeId, SearchOptions, TargetOptions, Transition, native,
+    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::ColumnarTargetCtx as TargetCtx,
 };
 
 fn graph() -> Result<Graph> {
@@ -176,7 +177,7 @@ fn native_contexts_access_arbitrary_rows_in_graph_and_standalone_stores() -> Res
     let graph = graph()?;
     let nodes = [10, 20, 30];
     let edges = [4, 7];
-    let store = graph.with_payloads(&nodes, &edges)?;
+    let store = graph.with_store((nodes.as_slice(), edges.as_slice()))?;
     check_native(&store, true)?;
     let store = Standalone {
         nodes,

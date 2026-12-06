@@ -15,7 +15,7 @@ The example implements `hop_budget`:
 
 ## Rust shape
 
-Implement `rxgraph::TypedKernel`, declare the payload columns it needs, decode
+Implement `rxgraph::Kernel`, declare its payload columns with `rxgraph::plugin::TypedKernel`, decode
 those projected Arrow rows into native structs with `TryFrom<ArrowRow<'_>>`, then call
 `rxgraph::typed_plugin!` once:
 
@@ -115,10 +115,6 @@ impl HopBudget {
 }
 
 impl TypedKernel for HopBudget {
-    type Node = HopNode;
-    type Edge = HopEdge;
-    type State = HopState;
-
     fn node_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::aliased(self.profile_col.clone(), "profile")]
     }
@@ -127,6 +123,12 @@ impl TypedKernel for HopBudget {
         vec![PayloadField::aliased(self.policy_col.clone(), "policy")]
     }
 
+}
+
+impl native::Kernel for HopBudget {
+    type Node = HopNode;
+    type Edge = HopEdge;
+    type State = HopState;
     fn initial_state(
         &self,
         _cx: &native::StartCtx<'_, Self::Node, Self::Edge>,

@@ -4,9 +4,9 @@
 
 mod payload;
 
-pub use super::stream::{NativeSearchStream, PayloadSearchStream};
+pub use super::stream::{NativeSearchStream, TypedSearchStream};
 pub use super::typed::ParquetPayloads;
-pub use payload::{InMemoryPayloads, PayloadGraph};
+pub use payload::{InMemoryPayloads, Native};
 use std::borrow::Cow;
 
 use anyhow::{Context, Result};
@@ -55,6 +55,11 @@ pub trait GraphStore {
     type Node;
     /// Native edge payload.
     type Edge;
+
+    /// Validate a store before attaching it to an existing graph.
+    fn validate(&self, _graph: &Graph) -> Result<()> {
+        Ok(())
+    }
 
     /// Resolve a start ID. The default accepts numeric row IDs and checks the dense
     /// node count when available. Override this for labels or sparse ID validation.
@@ -1218,7 +1223,9 @@ mod tests {
                 allowed: true,
             },
         ];
-        let store = graph.with_payloads(&nodes, &edges).unwrap();
+        let store = graph
+            .with_store((nodes.as_slice(), edges.as_slice()))
+            .unwrap();
 
         let result = search(
             &store,
@@ -1231,7 +1238,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(store.outgoing.get().is_none());
+        assert!(store.data.outgoing.get().is_none());
         assert_eq!(
             store.outgoing(0).unwrap(),
             [OutgoingEdge { edge: 0, dest: 1 }]

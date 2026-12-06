@@ -171,10 +171,6 @@ struct ProjectionState {
 }
 
 impl TypedKernel for ProjectionKernel {
-    type Node = ProjectedNode;
-    type Edge = ();
-    type State = ProjectionState;
-
     fn node_fields(&self) -> Vec<PayloadField> {
         if self.include_alias {
             vec![PayloadField::aliased("original", "alias")]
@@ -182,7 +178,12 @@ impl TypedKernel for ProjectionKernel {
             Vec::new()
         }
     }
+}
 
+impl native::Kernel for ProjectionKernel {
+    type Node = ProjectedNode;
+    type Edge = ();
+    type State = ProjectionState;
     fn initial_state(
         &self,
         _: &native::StartCtx<'_, Self::Node, Self::Edge>,

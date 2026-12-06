@@ -6,11 +6,11 @@ use super::{
         RunConfig,
         cursor::{Cursor, GraphCursor},
     },
-    kernel::PayloadCache,
+    kernel::{Kernel, PayloadCache},
     native::{self, NativeSearchAdapter},
     targets::TargetBackend,
 };
-use crate::{Graph, GraphPath, Kernel, SearchOptions, SearchStats, StateRow};
+use crate::{Graph, GraphPath, SearchOptions, SearchStats, StateRow};
 use anyhow::{Result, bail};
 use std::{marker::PhantomData, sync::Arc};
 
@@ -95,20 +95,20 @@ impl<K: Kernel> Drop for GraphSearchStream<'_, K> {
 }
 
 /// A pull search over a typed payload graph. Paths borrow the graph's payloads.
-pub struct PayloadSearchStream<'s, 'g, P, K: native::Kernel> {
-    graph: &'s native::PayloadGraph<'g, P>,
+pub struct TypedSearchStream<'s, 'g, P, K: native::Kernel> {
+    graph: &'s Graph<native::Native<'g, P>>,
     kernel: Option<K>,
     cursor: SearchCursor<K::State, ()>,
     batch_size: usize,
 }
 
-impl<'s, 'g, P, K> PayloadSearchStream<'s, 'g, P, K>
+impl<'s, 'g, P, K> TypedSearchStream<'s, 'g, P, K>
 where
     P: native::GraphStore<Node = K::Node, Edge = K::Edge>,
     K: native::Kernel,
 {
     pub(crate) fn new(
-        graph: &'s native::PayloadGraph<'g, P>,
+        graph: &'s Graph<native::Native<'g, P>>,
         kernel: K,
         options: SearchOptions,
         batch_size: usize,
@@ -137,7 +137,7 @@ where
     }
 }
 
-impl<'s, P, K> Iterator for PayloadSearchStream<'s, '_, P, K>
+impl<'s, P, K> Iterator for TypedSearchStream<'s, '_, P, K>
 where
     P: native::GraphStore<Node = K::Node, Edge = K::Edge> + Sync,
     K: native::Kernel + Sync,

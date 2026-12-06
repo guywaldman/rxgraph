@@ -36,7 +36,7 @@ struct WeightedBudget {
     target: OwnedGraphId,
 }
 
-impl rxgraph::Kernel for WeightedBudget {
+impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
     type State = BudgetState;
 
     fn initial_state(&self, _graph: &Graph, _start: rxgraph::NodeId) -> Result<Self::State> {
@@ -45,7 +45,7 @@ impl rxgraph::Kernel for WeightedBudget {
 
     fn transition(
         &self,
-        cx: &rxgraph::EdgeCtx<'_, Self::State>,
+        cx: &rxgraph::plugin::ColumnarEdgeCtx<'_, Self::State>,
     ) -> Result<rxgraph::Transition<Self::State>> {
         use rxgraph::Transition;
         let Some(weight) = cx.edge_u64(&self.weight_col)? else {
@@ -186,7 +186,7 @@ fn static_kernel_initial_state_is_zero() -> Result<()> {
         target: 3_u64.into(),
     };
     // initial_state ignores graph/start and starts at 0.
-    use rxgraph::Kernel;
+    use rxgraph::plugin::ColumnarKernel;
     assert_eq!(kernel.initial_state(&graph, 0)?, BudgetState { spent: 0 });
     Ok(())
 }
@@ -447,14 +447,15 @@ impl TryFrom<ArrowRow<'_>> for CompoundEdge {
 struct CompoundBudget;
 
 impl TypedKernel for CompoundBudget {
-    type Node = ();
-    type Edge = CompoundEdge;
-    type State = CompoundState;
-
     fn edge_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::new("charges"), PayloadField::new("policy")]
     }
+}
 
+impl native::Kernel for CompoundBudget {
+    type Node = ();
+    type Edge = CompoundEdge;
+    type State = CompoundState;
     fn initial_state(
         &self,
         _cx: &native::StartCtx<'_, Self::Node, Self::Edge>,

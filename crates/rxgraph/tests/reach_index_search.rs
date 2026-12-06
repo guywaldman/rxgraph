@@ -6,8 +6,9 @@ use std::{
 use anyhow::Result;
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Graph, Kernel, NodeId, ReachIndex, ReachSpec, SearchOptions, TargetCtx, TargetOptions,
-    Transition, TraversalStrategy,
+    Graph, NodeId, ReachIndex, ReachSpec, SearchOptions, TargetOptions, Transition,
+    TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::ColumnarTargetCtx as TargetCtx,
 };
 
 fn graph() -> Result<Graph> {

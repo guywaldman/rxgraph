@@ -3,36 +3,6 @@ use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as Json};
 
-/// Scalar value used by DSL expressions and traversal state.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Scalar {
-    /// Null value.
-    Null,
-    /// Boolean value.
-    Bool(bool),
-    /// Signed integer value.
-    I64(i64),
-    /// Unsigned integer value.
-    U64(u64),
-    /// Floating point value.
-    F64(f64),
-    /// Shared string value.
-    Str(Arc<str>),
-}
-
-impl From<Scalar> for Value {
-    fn from(value: Scalar) -> Self {
-        match value {
-            Scalar::Null => Self::Null,
-            Scalar::Bool(value) => Self::Bool(value),
-            Scalar::I64(value) => Self::I64(value),
-            Scalar::U64(value) => Self::U64(value),
-            Scalar::F64(value) => Self::F64(value),
-            Scalar::Str(value) => Self::Str(value),
-        }
-    }
-}
-
 /// Runtime value used by DSL expressions and traversal state.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {

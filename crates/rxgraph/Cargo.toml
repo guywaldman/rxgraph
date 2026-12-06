@@ -30,13 +30,10 @@ parquet.workspace = true
 # crate (cdylib) enables it, so this stays linkable/testable as an rlib.
 pyo3 = { workspace = true, optional = true }
 pyo3-arrow = { workspace = true, optional = true }
-rand.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true
-sprs.workspace = true
-stats_alloc.workspace = true
 
 [features]
 # Exposes the PyO3 binding layer (`register`, the `plugin!` macro, and pyclasses)
@@ -48,6 +45,7 @@ python = ["dep:pyo3", "dep:pyo3-arrow"]
 bumpalo = "3"
 criterion.workspace = true
 pretty_assertions.workspace = true
+stats_alloc.workspace = true
 
 [[bench]]
 name = "payment_risk"

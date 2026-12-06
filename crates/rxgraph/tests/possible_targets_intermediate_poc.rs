@@ -3,7 +3,8 @@
 use anyhow::Result;
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Graph, GraphId, Kernel, NodeId, SearchOptions, Transition, TraversalStrategy,
+    Graph, GraphId, NodeId, SearchOptions, Transition, TraversalStrategy,
+    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
 };
 use std::collections::VecDeque;
 

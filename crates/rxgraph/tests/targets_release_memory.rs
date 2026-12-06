@@ -5,8 +5,9 @@ use std::{alloc::System, sync::Arc};
 use anyhow::Result;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, Kernel, NodeId, SearchOptions, TargetCtx, TargetOptions,
-    Transition, TraversalStrategy,
+    Evaluation, Graph, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::ColumnarTargetCtx as TargetCtx,
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 

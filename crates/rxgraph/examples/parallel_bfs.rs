@@ -1,5 +1,7 @@
 use anyhow::Result;
-use rxgraph::{Graph, GraphId, SearchOptions, Transition, TraversalStrategy, native};
+use rxgraph::{
+    EdgeCtx, Graph, GraphId, Kernel, SearchOptions, StartCtx, Transition, TraversalStrategy,
+};
 
 struct Station {
     metadata: StationMetadata,
@@ -31,22 +33,19 @@ struct TripKernel {
     limit: Cost,
 }
 
-impl native::Kernel for TripKernel {
+impl Kernel for TripKernel {
     type Node = Station;
     type Edge = Route;
     type State = Cost;
 
-    fn initial_state(&self, _: &native::StartCtx<'_, Station, Route>) -> Result<Cost> {
+    fn initial_state(&self, _: &StartCtx<'_, Station, Route>) -> Result<Cost> {
         Ok(Cost {
             minutes: 0,
             fare_cents: 0,
         })
     }
 
-    fn transition(
-        &self,
-        cx: &native::EdgeCtx<'_, '_, Station, Route, Cost>,
-    ) -> Result<Transition<Cost>> {
+    fn transition(&self, cx: &EdgeCtx<'_, '_, Station, Route, Cost>) -> Result<Transition<Cost>> {
         let station = &cx.dest()?.metadata;
         let route = cx.edge()?;
         let spent = Cost {

@@ -133,14 +133,15 @@ impl TryFrom<ArrowRow<'_>> for BudgetEdge {
 }
 
 impl TypedKernel for WeightedBudgetTyped {
-    type Node = ();
-    type Edge = BudgetEdge;
-    type State = BudgetState;
-
     fn edge_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::aliased(self.weight_col.clone(), "weight")]
     }
+}
 
+impl native::Kernel for WeightedBudgetTyped {
+    type Node = ();
+    type Edge = BudgetEdge;
+    type State = BudgetState;
     fn initial_state(
         &self,
         _cx: &native::StartCtx<'_, Self::Node, Self::Edge>,

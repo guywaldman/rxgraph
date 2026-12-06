@@ -260,7 +260,9 @@ mod tests {
                 )
                 .unwrap(),
             )
-            .unwrap(),
+            .unwrap()
+            .into(),
+            data: (),
         }
     }
 
@@ -300,7 +302,9 @@ mod tests {
                 )
                 .unwrap(),
             )
-            .unwrap(),
+            .unwrap()
+            .into(),
+            data: (),
         }
     }
 
@@ -315,7 +319,9 @@ mod tests {
                 )
                 .unwrap(),
             )
-            .unwrap(),
+            .unwrap()
+            .into(),
+            data: (),
         }
     }
 

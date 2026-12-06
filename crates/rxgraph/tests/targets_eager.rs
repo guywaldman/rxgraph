@@ -1,8 +1,9 @@
 use anyhow::Result;
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Graph, Kernel, MemoizableKernel, NodeId, SearchOptions, TargetCtx, TargetOptions,
-    Transition, TraversalStrategy,
+    Graph, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::ColumnarTargetCtx as TargetCtx, plugin::MemoizableKernel,
 };
 use std::borrow::Cow;
 use std::sync::{

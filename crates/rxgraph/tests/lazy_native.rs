@@ -7,8 +7,9 @@ use std::sync::{
 use anyhow::{Result, bail};
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphId, GraphPath, Kernel, NodeId, SearchOptions, TargetCtx,
-    TargetOptions, Transition, TraversalStrategy,
+    Evaluation, Graph, GraphId, GraphPath, NodeId, SearchOptions, TargetOptions, Transition,
+    TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::ColumnarTargetCtx as TargetCtx,
 };
 
 fn optimized(run: SearchOptions, options: TargetOptions) -> SearchOptions {

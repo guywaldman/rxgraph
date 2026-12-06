@@ -1,9 +1,9 @@
 //! High-performance directed graphs and stateful traversal.
 //!
-//! Build a graph with [`Graph::from_topology`], [`Graph::from_arrow`], or
-//! [`Graph::from_parquet`]. Use [`Graph::search`] with a Rust [`Kernel`] or
-//! [`DslKernel`] and [`SearchOptions`]. [`Graph::from_parts`] and
-//! [`Graph::from_parquet_lazy`] build typed payload graphs for [`native::Kernel`].
+//! Build a typed graph with [`Graph::from_parts`] or
+//! [`Graph::from_parquet_lazy`] and search it with a [`Kernel`].
+//! Columnar graphs built with [`Graph::from_arrow`] or [`Graph::from_parquet`]
+//! support [`DslKernel`] searches.
 
 mod arrow;
 mod dsl;
@@ -13,13 +13,13 @@ mod graph;
 mod python;
 mod traversal;
 
-pub use dsl::{DslExpr, DslKernel, Scalar, StateRow, Value};
+pub use dsl::{DslExpr, DslKernel, StateRow, Value};
 pub use graph::{EdgeId, Graph, GraphId, NodeId, OwnedGraphId, ReachIndex, ReachSpec};
+pub use traversal::native::{EdgeCtx, Kernel, StartCtx, TargetCtx};
 pub use traversal::{
-    ArrowList, ArrowRow, ArrowStruct, EdgeCtx, EdgeField, Evaluation, FieldValue, FirstResult,
-    GraphPath, GraphSearchStream, Kernel, MemoOptions, MemoizableKernel, MemoizedGraphSearchStream,
-    MemoizedKernel, NodeField, SearchKernel, SearchOptions, SearchResult, SearchStats,
-    SearchTimeout, TargetCtx, TargetOptions, Transition, TraversalStrategy, native,
+    ArrowList, ArrowRow, ArrowStruct, Evaluation, FirstResult, GraphPath, SearchKernel,
+    SearchOptions, SearchResult, SearchStats, SearchTimeout, TargetOptions, Transition,
+    TraversalStrategy, native,
 };
 
 /// Registration and columnar payload decoding for Rust kernels exposed to Python.
@@ -27,9 +27,12 @@ pub mod plugin {
     #[cfg(feature = "python")]
     pub use crate::python::register;
     pub use crate::traversal::{
-        BoxedRun, BoxedTypedRun, KernelEntry, NativeBatchStream, OwnedGraphPath, OwnedSearchResult,
-        ParquetPaths, PayloadField, RunKernel, RunTypedKernel, TypedKernel, TypedKernelEntry,
-        TypedPayloadCache, TypedSource, boxed_memoizable_run, boxed_run, boxed_typed_run,
-        build_kernel, build_typed_kernel, inventory,
+        BoxedRun, BoxedTypedRun, EdgeCtx as ColumnarEdgeCtx, EdgeField, FieldValue,
+        GraphSearchStream, Kernel as ColumnarKernel, KernelEntry, MemoOptions, MemoizableKernel,
+        MemoizedGraphSearchStream, MemoizedKernel, NativeBatchStream, NodeField, OwnedGraphPath,
+        OwnedSearchResult, ParquetPaths, PayloadField, RunKernel, RunTypedKernel,
+        TargetCtx as ColumnarTargetCtx, TypedKernel, TypedKernelEntry, TypedPayloadCache,
+        TypedSource, boxed_memoizable_run, boxed_run, boxed_typed_run, build_kernel,
+        build_typed_kernel, inventory,
     };
 }

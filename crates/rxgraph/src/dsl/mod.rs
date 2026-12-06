@@ -25,7 +25,7 @@ use smallvec::SmallVec;
 
 pub use expr::DslExpr;
 use expr::{ColumnRef, Expr};
-pub use value::{Scalar, Value};
+pub use value::Value;
 
 use crate::graph::Graph;
 

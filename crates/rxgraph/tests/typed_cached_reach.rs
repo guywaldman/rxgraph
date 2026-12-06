@@ -79,17 +79,18 @@ impl Kernel {
 }
 
 impl TypedKernel for Kernel {
-    type Node = Node;
-    type Edge = Edge;
-    type State = State;
-
     fn node_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::new("target")]
     }
     fn edge_fields(&self) -> Vec<PayloadField> {
         vec![PayloadField::new("cost")]
     }
+}
 
+impl native::Kernel for Kernel {
+    type Node = Node;
+    type Edge = Edge;
+    type State = State;
     fn initial_state(&self, cx: &native::StartCtx<'_, Node, Edge>) -> Result<State> {
         let graph = cx.graph().context("graph-backed store required")?;
         let prepared = graph.cached("typed-cached-reach-test", || {

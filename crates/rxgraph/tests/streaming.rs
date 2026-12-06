@@ -1,5 +1,7 @@
 use anyhow::{Result, bail};
 use arrow::array::record_batch;
+use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
+use rxgraph::plugin::ColumnarKernel as Kernel;
 use rxgraph::plugin::TypedSource;
 use rxgraph::{
     plugin::{RunKernel, TypedKernel, TypedPayloadCache, boxed_run, boxed_typed_run},
@@ -240,7 +242,7 @@ fn native_store_cursor_retains_borrowed_payloads() -> Result<()> {
     let graph = graph();
     let nodes = vec![(); 4];
     let edges = vec![(); 3];
-    let store = graph.with_payloads(&nodes, &edges)?;
+    let store = graph.with_store((nodes.as_slice(), edges.as_slice()))?;
     let mut stream =
         native::search_batches(&store, Native, run(TraversalStrategy::DepthFirst, false), 2)?;
     let first = stream.next().unwrap()?;
@@ -300,7 +302,9 @@ fn typed_plugin_encoding_does_not_clone_result_states() -> Result<()> {
     }
     #[derive(Clone)]
     struct Typed(Arc<AtomicUsize>);
-    impl TypedKernel for Typed {
+    impl TypedKernel for Typed {}
+
+    impl native::Kernel for Typed {
         type Node = ();
         type Edge = ();
         type State = State;

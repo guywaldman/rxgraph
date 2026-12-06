@@ -35,11 +35,11 @@ For columnar data, use `Graph::from_arrow` or `Graph::from_parquet`. Nodes
 need `id` and edges need `id`, `src`, and `dest`. Parquet also accepts
 `src_id` and `dest_id`. Extra columns are available to kernels.
 
-Use `graph.search(kernel, options)` with either a Rust `Kernel` or a
-`DslKernel`. Set depth, path count, timeout, and other limits through
-`SearchOptions`. `search_first` returns the shallowest matching path in
-stable order. For topology queries use `bfs`, `dfs`, `shortest_path`, degree
-methods, and `weakly_connected_components`.
+Use `graph.search(kernel, options)` with a `DslKernel` for columnar graphs
+and a Rust `Kernel` for typed graphs. Set depth, path count, timeout, and
+other limits through `SearchOptions`. `search_first` returns the shallowest
+matching path in stable order. For topology queries use `bfs`, `dfs`,
+`shortest_path`, degree methods, and `weakly_connected_components`.
 
 ## Typed payloads
 
@@ -53,10 +53,11 @@ let graph = Graph::from_parts(
 let result = graph.search(TripKernel { destination: 2, limit }, options)?;
 ```
 
-`Graph::from_parts` stores the payloads in memory. A `native::Kernel` reads
+`Graph::from_parts` stores the payloads in memory. A `Kernel` reads
 them through its context. The [parallel BFS example](examples/parallel_bfs.rs)
 uses station and route metadata to track travel time and fare.
-The resulting graph supports `add_node`, `add_edge`, `remove_node`, and
+Use `Graph::new::<Node, Edge>()?` to start with an empty typed graph. The
+resulting graph supports `add_node`, `add_edge`, `remove_node`, and
 `remove_edge`. Each edit rebuilds its compact topology, and node removal also
 removes incident edges.
 
@@ -71,14 +72,15 @@ payload reads in serial searches. Payload types implement
 lifetime. Searches over in-memory rows can run in parallel.
 
 For custom storage, implement `native::GraphStore` and attach it with
-`graph.with_store(store)`. The store supplies rows by internal ID and can
-implement batched prefetch. `graph.topology()` on a typed graph gives
-access to topology algorithms. When a backend also owns adjacency, it can
-implement `native::GraphStore`. The [infinite grid example](examples/infinite_graph.rs)
+`graph.with_store(store)?`. The store supplies rows by internal ID and can
+implement batched prefetch. Topology algorithms are available directly on
+the graph. A backend can also provide adjacency. The
+[infinite grid example](examples/infinite_graph.rs)
 generates neighbors on demand and searches with a depth limit.
 
-For Rust kernels over Arrow columns, bind primitive fields once with
-`graph.node_field` or `graph.edge_field` and read them through `EdgeCtx`.
+For columnar plugin kernels, bind primitive fields once with
+`graph.node_field` or `graph.edge_field` and read them through
+`plugin::ColumnarEdgeCtx`.
 
 ## Native result streams
 
@@ -104,8 +106,9 @@ Use `options.with_optimizations(TargetOptions { ... })` to opt in.
 
 Use `Graph::reach_index` to reuse named target sets across searches on the same
 graph. `Graph::cached` shares derived data per graph, type, and key. Include
-every dependency in the key. Implement `MemoizableKernel` to cache transitions
-whose state keys imply identical transition behavior.
+every dependency in the key. Columnar kernels can implement
+`plugin::MemoizableKernel` to cache transitions whose state keys imply
+identical transition behavior.
 
 ## Python
 

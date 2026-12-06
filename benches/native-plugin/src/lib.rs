@@ -1,4 +1,6 @@
 //! Benchmark-only kernels: compare Arrow access, typed access and compound state.
+use rxgraph::plugin::{ColumnarKernel as Kernel, ColumnarTargetCtx as TargetCtx, MemoizableKernel};
+use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
 use anyhow::{Context, Result};
 use pyo3::prelude::*;
 use rxgraph::{
@@ -102,13 +104,15 @@ impl TryFrom<ArrowRow<'_>> for Cost {
         Ok(Self(row.u64("cost")?.context("cost")?))
     }
 }
-impl TypedKernel for Budget {
+impl TypedKernel for Budget {    fn edge_fields(&self) -> Vec<PayloadField> {
+        vec![PayloadField::new("cost")]
+    }
+}
+
+impl native::Kernel for Budget {
     type Node = ();
     type Edge = Cost;
     type State = State;
-    fn edge_fields(&self) -> Vec<PayloadField> {
-        vec![PayloadField::new("cost")]
-    }
     fn initial_state(&self, _: &native::StartCtx<'_, (), Cost>) -> Result<State> {
         Ok(self.initial())
     }

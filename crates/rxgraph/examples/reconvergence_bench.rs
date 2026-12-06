@@ -24,8 +24,9 @@ use std::{
 use anyhow::Result;
 use arrow::array::{ArrayRef, BooleanArray, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeCtx, EdgeField, EdgeId, Graph, GraphId, GraphPath, Kernel, NodeId, SearchOptions,
-    SearchStats, Transition, TraversalStrategy,
+    EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchStats, Transition,
+    TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::EdgeField,
 };
 use serde_json::{Value as Json, json};
 

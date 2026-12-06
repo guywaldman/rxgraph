@@ -38,7 +38,7 @@ use crate::{
     traversal::{
         SearchOptions, SearchStats, TargetOptions,
         engine::RunConfig,
-        native::{self, GraphStore, InMemoryPayloads, PayloadGraph},
+        native::{self, GraphStore, InMemoryPayloads, Native},
         ownership::Owner,
         stream::SearchCursor,
         timeout::Deadline,
@@ -358,59 +358,29 @@ impl ArrowList {
     }
 }
 
+macro_rules! numeric_value {
+    ($array:expr, $row:expr, $type:ty) => {
+        $array
+            .as_any()
+            .downcast_ref::<$type>()
+            .context(concat!(stringify!($type), " column downcast failed"))?
+            .value($row)
+    };
+}
+
 fn read_u64(array: &dyn Array, row: usize, label: &str) -> Result<Option<u64>> {
     if array.is_null(row) {
         return Ok(None);
     }
     let value = match array.data_type() {
-        DataType::UInt8 => array
-            .as_any()
-            .downcast_ref::<UInt8Array>()
-            .context("UInt8 column downcast failed")?
-            .value(row) as u64,
-        DataType::UInt16 => array
-            .as_any()
-            .downcast_ref::<UInt16Array>()
-            .context("UInt16 column downcast failed")?
-            .value(row) as u64,
-        DataType::UInt32 => array
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .context("UInt32 column downcast failed")?
-            .value(row) as u64,
-        DataType::UInt64 => array
-            .as_any()
-            .downcast_ref::<UInt64Array>()
-            .context("UInt64 column downcast failed")?
-            .value(row),
-        DataType::Int8 => non_negative_i64(
-            array
-                .as_any()
-                .downcast_ref::<Int8Array>()
-                .context("Int8 column downcast failed")?
-                .value(row) as i64,
-        )?,
-        DataType::Int16 => non_negative_i64(
-            array
-                .as_any()
-                .downcast_ref::<Int16Array>()
-                .context("Int16 column downcast failed")?
-                .value(row) as i64,
-        )?,
-        DataType::Int32 => non_negative_i64(
-            array
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .context("Int32 column downcast failed")?
-                .value(row) as i64,
-        )?,
-        DataType::Int64 => non_negative_i64(
-            array
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .context("Int64 column downcast failed")?
-                .value(row),
-        )?,
+        DataType::UInt8 => numeric_value!(array, row, UInt8Array) as u64,
+        DataType::UInt16 => numeric_value!(array, row, UInt16Array) as u64,
+        DataType::UInt32 => numeric_value!(array, row, UInt32Array) as u64,
+        DataType::UInt64 => numeric_value!(array, row, UInt64Array),
+        DataType::Int8 => non_negative_i64(numeric_value!(array, row, Int8Array) as i64)?,
+        DataType::Int16 => non_negative_i64(numeric_value!(array, row, Int16Array) as i64)?,
+        DataType::Int32 => non_negative_i64(numeric_value!(array, row, Int32Array) as i64)?,
+        DataType::Int64 => non_negative_i64(numeric_value!(array, row, Int64Array))?,
         other => bail!("{label:?} must be an integer column, got {other:?}"),
     };
     Ok(Some(value))
@@ -428,47 +398,15 @@ fn read_i64(array: &dyn Array, row: usize, label: &str) -> Result<Option<i64>> {
         return Ok(None);
     }
     let value = match array.data_type() {
-        DataType::Int8 => array
-            .as_any()
-            .downcast_ref::<Int8Array>()
-            .context("Int8 column downcast failed")?
-            .value(row) as i64,
-        DataType::Int16 => array
-            .as_any()
-            .downcast_ref::<Int16Array>()
-            .context("Int16 column downcast failed")?
-            .value(row) as i64,
-        DataType::Int32 => array
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .context("Int32 column downcast failed")?
-            .value(row) as i64,
-        DataType::Int64 => array
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .context("Int64 column downcast failed")?
-            .value(row),
-        DataType::UInt8 => array
-            .as_any()
-            .downcast_ref::<UInt8Array>()
-            .context("UInt8 column downcast failed")?
-            .value(row) as i64,
-        DataType::UInt16 => array
-            .as_any()
-            .downcast_ref::<UInt16Array>()
-            .context("UInt16 column downcast failed")?
-            .value(row) as i64,
-        DataType::UInt32 => array
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .context("UInt32 column downcast failed")?
-            .value(row) as i64,
+        DataType::Int8 => numeric_value!(array, row, Int8Array) as i64,
+        DataType::Int16 => numeric_value!(array, row, Int16Array) as i64,
+        DataType::Int32 => numeric_value!(array, row, Int32Array) as i64,
+        DataType::Int64 => numeric_value!(array, row, Int64Array),
+        DataType::UInt8 => numeric_value!(array, row, UInt8Array) as i64,
+        DataType::UInt16 => numeric_value!(array, row, UInt16Array) as i64,
+        DataType::UInt32 => numeric_value!(array, row, UInt32Array) as i64,
         DataType::UInt64 => {
-            let value = array
-                .as_any()
-                .downcast_ref::<UInt64Array>()
-                .context("UInt64 column downcast failed")?
-                .value(row);
+            let value = numeric_value!(array, row, UInt64Array);
             if value > i64::MAX as u64 {
                 bail!("cannot read u64 {value} as i64");
             }
@@ -484,56 +422,16 @@ fn read_f64(array: &dyn Array, row: usize, label: &str) -> Result<Option<f64>> {
         return Ok(None);
     }
     let value = match array.data_type() {
-        DataType::Float32 => array
-            .as_any()
-            .downcast_ref::<Float32Array>()
-            .context("Float32 column downcast failed")?
-            .value(row) as f64,
-        DataType::Float64 => array
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .context("Float64 column downcast failed")?
-            .value(row),
-        DataType::Int8 => array
-            .as_any()
-            .downcast_ref::<Int8Array>()
-            .context("Int8 column downcast failed")?
-            .value(row) as f64,
-        DataType::Int16 => array
-            .as_any()
-            .downcast_ref::<Int16Array>()
-            .context("Int16 column downcast failed")?
-            .value(row) as f64,
-        DataType::Int32 => array
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .context("Int32 column downcast failed")?
-            .value(row) as f64,
-        DataType::Int64 => array
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .context("Int64 column downcast failed")?
-            .value(row) as f64,
-        DataType::UInt8 => array
-            .as_any()
-            .downcast_ref::<UInt8Array>()
-            .context("UInt8 column downcast failed")?
-            .value(row) as f64,
-        DataType::UInt16 => array
-            .as_any()
-            .downcast_ref::<UInt16Array>()
-            .context("UInt16 column downcast failed")?
-            .value(row) as f64,
-        DataType::UInt32 => array
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .context("UInt32 column downcast failed")?
-            .value(row) as f64,
-        DataType::UInt64 => array
-            .as_any()
-            .downcast_ref::<UInt64Array>()
-            .context("UInt64 column downcast failed")?
-            .value(row) as f64,
+        DataType::Float32 => numeric_value!(array, row, Float32Array) as f64,
+        DataType::Float64 => numeric_value!(array, row, Float64Array),
+        DataType::Int8 => numeric_value!(array, row, Int8Array) as f64,
+        DataType::Int16 => numeric_value!(array, row, Int16Array) as f64,
+        DataType::Int32 => numeric_value!(array, row, Int32Array) as f64,
+        DataType::Int64 => numeric_value!(array, row, Int64Array) as f64,
+        DataType::UInt8 => numeric_value!(array, row, UInt8Array) as f64,
+        DataType::UInt16 => numeric_value!(array, row, UInt16Array) as f64,
+        DataType::UInt32 => numeric_value!(array, row, UInt32Array) as f64,
+        DataType::UInt64 => numeric_value!(array, row, UInt64Array) as f64,
         other => bail!("{label:?} must be numeric, got {other:?}"),
     };
     Ok(Some(value))
@@ -654,12 +552,13 @@ impl PayloadField {
     }
 }
 
-/// Native Rust traversal kernel over typed node and edge payloads.
-pub trait TypedKernel: Clone {
-    type Node: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>;
-    type Edge: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>;
-    type State: Clone;
-
+/// Payload columns decoded for a native kernel exposed to Python.
+pub trait TypedKernel:
+    native::Kernel<
+        Node: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
+        Edge: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
+    > + Clone
+{
     fn node_fields(&self) -> Vec<PayloadField> {
         Vec::new()
     }
@@ -667,46 +566,12 @@ pub trait TypedKernel: Clone {
     fn edge_fields(&self) -> Vec<PayloadField> {
         Vec::new()
     }
-
-    fn initial_state(
-        &self,
-        cx: &native::StartCtx<'_, Self::Node, Self::Edge>,
-    ) -> Result<Self::State>;
-
-    fn transition(
-        &self,
-        cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<crate::Transition<Self::State>>;
-
-    /// Return a conservative set of possible ending node IDs, or `None` if unknown.
-    fn possible_targets<'a>(
-        &'a self,
-        _cx: &native::TargetCtx<'a, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>> {
-        Ok(None)
-    }
-
-    /// Whether the target bound may change after the transition computes child state.
-    fn targets_depend_on_child_state(&self) -> bool {
-        true
-    }
 }
 
 #[derive(Clone)]
-pub(crate) struct TypedKernelAdapter<K> {
-    kernel: K,
-}
+struct KernelAdapter<K>(K);
 
-impl<K> TypedKernelAdapter<K> {
-    pub(crate) fn new(kernel: K) -> Self {
-        Self { kernel }
-    }
-}
-
-impl<K> native::Kernel for TypedKernelAdapter<K>
-where
-    K: TypedKernel,
-{
+impl<K: TypedKernel> native::Kernel for KernelAdapter<K> {
     type Node = K::Node;
     type Edge = K::Edge;
     type State = K::State;
@@ -715,25 +580,25 @@ where
         &self,
         cx: &native::StartCtx<'_, Self::Node, Self::Edge>,
     ) -> Result<Self::State> {
-        self.kernel.initial_state(cx)
+        self.0.initial_state(cx)
     }
 
     fn transition(
         &self,
         cx: &native::EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
     ) -> Result<crate::Transition<Self::State>> {
-        self.kernel.transition(cx)
+        self.0.transition(cx)
     }
 
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, Self::Node, Self::Edge, Self::State>,
     ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>> {
-        self.kernel.possible_targets(cx)
+        self.0.possible_targets(cx)
     }
 
     fn targets_depend_on_child_state(&self) -> bool {
-        self.kernel.targets_depend_on_child_state()
+        self.0.targets_depend_on_child_state()
     }
 }
 
@@ -895,9 +760,8 @@ where
     K::Edge: Send + Sync,
     K::State: serde::Serialize + Send + Sync,
 {
-    let store = graph.with_store((nodes, edges));
-    let adapter = TypedKernelAdapter::new(kernel);
-    search_owned(&store, &adapter, run, optimizations)
+    let store = graph.with_store((nodes, edges))?;
+    search_owned(&store, &KernelAdapter(kernel), run, optimizations)
 }
 
 pub(crate) fn run_typed_parquet_lazy<K>(
@@ -922,9 +786,8 @@ where
         kernel.node_fields(),
         kernel.edge_fields(),
     )?;
-    let store = graph.with_store(payloads);
-    let adapter = TypedKernelAdapter::new(kernel);
-    search_owned(&store, &adapter, run, optimizations)
+    let store = graph.with_store(payloads)?;
+    search_owned(&store, &KernelAdapter(kernel), run, optimizations)
 }
 
 fn search_owned<K, G>(
@@ -973,7 +836,7 @@ where
     const LOAD_PATH_PAYLOADS: bool = true;
 }
 
-impl<P: PluginPayloads> TypedStore for PayloadGraph<'_, P> {
+impl<P: PluginPayloads> TypedStore for Graph<Native<'_, P>> {
     const LOAD_PATH_PAYLOADS: bool = P::LOAD_PATH_PAYLOADS;
 }
 
@@ -1588,7 +1451,7 @@ impl Graph {
     pub fn from_parquet_lazy<N, E>(
         nodes: impl Into<PathBuf>,
         edges: impl Into<PathBuf>,
-    ) -> Result<PayloadGraph<'static, ParquetPayloads<N, E>>>
+    ) -> Result<Graph<Native<'static, ParquetPayloads<N, E>>>>
     where
         N: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
         E: for<'row> TryFrom<ArrowRow<'row>, Error = anyhow::Error>,
@@ -1602,7 +1465,7 @@ impl Graph {
         let node_fields = nodes.payload_fields(&["id"]);
         let edge_fields = edges.payload_fields(&["id", "src", "src_id", "dest", "dest_id"]);
         let payloads = ParquetPayloads::new(nodes, edges, node_fields, edge_fields);
-        Ok(PayloadGraph::new(Owner::Shared(Arc::new(graph)), payloads).serial())
+        Ok(Graph::with_native(Owner::Shared(Arc::new(graph)), payloads).serial())
     }
 }
 
@@ -1787,7 +1650,7 @@ where
 
 struct TypedStream<K: TypedKernel, G> {
     store: G,
-    kernel: TypedKernelAdapter<K>,
+    kernel: KernelAdapter<K>,
     cursor: SearchCursor<K::State, ()>,
 }
 
@@ -1844,10 +1707,10 @@ where
     let cursor = SearchCursor::new(run, optimizations)?;
     Ok(super::stream::deferred(move || {
         let payloads = cached_payloads(&slot, &graph, &kernel, deadline, parallel)?;
-        let store = PayloadGraph::new(Owner::Shared(graph), payloads);
+        let store = Graph::with_native(Owner::Shared(graph), payloads);
         Ok(super::stream::managed(TypedStream {
             store,
-            kernel: TypedKernelAdapter::new(kernel),
+            kernel: KernelAdapter(kernel),
             cursor,
         }))
     }))
@@ -1878,8 +1741,8 @@ where
             kernel.edge_fields(),
         )?;
         Ok(super::stream::managed(TypedStream {
-            store: PayloadGraph::new(Owner::Shared(graph), payloads),
-            kernel: TypedKernelAdapter::new(kernel),
+            store: Graph::with_native(Owner::Shared(graph), payloads),
+            kernel: KernelAdapter(kernel),
             cursor,
         }))
     }))

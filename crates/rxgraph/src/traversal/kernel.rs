@@ -351,103 +351,12 @@ impl<'a, S> EdgeCtx<'a, S> {
             .edge_value(self.graph.repo.edge_batch(), col, self.edge as usize)
     }
 
-    /// Source node payload `col` as `u64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// negative or non-integral values.
-    pub fn src_u64(&self, col: &str) -> Result<Option<u64>> {
-        as_u64(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `u64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// negative or non-integral values.
-    pub fn dest_u64(&self, col: &str) -> Result<Option<u64>> {
-        as_u64(self.dest_value(col)?)
-    }
-
     /// Edge payload `col` as `u64`.
     ///
     /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
     /// negative or non-integral values.
     pub fn edge_u64(&self, col: &str) -> Result<Option<u64>> {
         as_u64(self.edge_value(col)?)
-    }
-
-    /// Source node payload `col` as `i64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// out-of-range or non-integral values.
-    pub fn src_i64(&self, col: &str) -> Result<Option<i64>> {
-        as_i64(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `i64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// out-of-range or non-integral values.
-    pub fn dest_i64(&self, col: &str) -> Result<Option<i64>> {
-        as_i64(self.dest_value(col)?)
-    }
-
-    /// Edge payload `col` as `i64`.
-    ///
-    /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
-    /// out-of-range or non-integral values.
-    pub fn edge_i64(&self, col: &str) -> Result<Option<i64>> {
-        as_i64(self.edge_value(col)?)
-    }
-
-    /// Source node payload `col` as `f64`.
-    ///
-    /// Coerces from any numeric type; `Ok(None)` if null.
-    pub fn src_f64(&self, col: &str) -> Result<Option<f64>> {
-        as_f64(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `f64`.
-    ///
-    /// Coerces from any numeric type; `Ok(None)` if null.
-    pub fn dest_f64(&self, col: &str) -> Result<Option<f64>> {
-        as_f64(self.dest_value(col)?)
-    }
-
-    /// Edge payload `col` as `f64`.
-    ///
-    /// Coerces from any numeric type; `Ok(None)` if null.
-    pub fn edge_f64(&self, col: &str) -> Result<Option<f64>> {
-        as_f64(self.edge_value(col)?)
-    }
-
-    /// Source node payload `col` as `bool`. `Ok(None)` if null.
-    pub fn src_bool(&self, col: &str) -> Result<Option<bool>> {
-        as_bool(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `bool`. `Ok(None)` if null.
-    pub fn dest_bool(&self, col: &str) -> Result<Option<bool>> {
-        as_bool(self.dest_value(col)?)
-    }
-
-    /// Edge payload `col` as `bool`. `Ok(None)` if null.
-    pub fn edge_bool(&self, col: &str) -> Result<Option<bool>> {
-        as_bool(self.edge_value(col)?)
-    }
-
-    /// Source node payload `col` as `String`. `Ok(None)` if null.
-    pub fn src_str(&self, col: &str) -> Result<Option<String>> {
-        as_str(self.src_value(col)?)
-    }
-
-    /// Destination node payload `col` as `String`. `Ok(None)` if null.
-    pub fn dest_str(&self, col: &str) -> Result<Option<String>> {
-        as_str(self.dest_value(col)?)
-    }
-
-    /// Edge payload `col` as `String`. `Ok(None)` if null.
-    pub fn edge_str(&self, col: &str) -> Result<Option<String>> {
-        as_str(self.edge_value(col)?)
     }
 }
 
@@ -479,65 +388,6 @@ fn as_u64(value: Value) -> Result<Option<u64>> {
     }
 }
 
-/// Coerces a [`Value`] to `i64` with SAFE (error-on-loss) semantics.
-///
-/// Accepts `I64` directly, `U64` within `i64` range, and integral `F64` within
-/// `i64` range. `Null` yields `Ok(None)`. The `fract() == 0.0` integral check is
-/// an intentional exact float comparison (guarded by `is_finite`).
-#[allow(clippy::float_cmp)]
-fn as_i64(value: Value) -> Result<Option<i64>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::I64(v) => Ok(Some(v)),
-        Value::U64(v) => {
-            if v <= i64::MAX as u64 {
-                Ok(Some(v as i64))
-            } else {
-                anyhow::bail!("cannot read u64 {v} as i64 (out of range)")
-            }
-        }
-        Value::F64(v) => {
-            if v.is_finite() && v.fract() == 0.0 && v >= i64::MIN as f64 && v <= i64::MAX as f64 {
-                Ok(Some(v as i64))
-            } else {
-                anyhow::bail!("cannot read f64 {v} as i64 without loss")
-            }
-        }
-        other => anyhow::bail!("expected an integer value, got {other:?}"),
-    }
-}
-
-/// Coerces a [`Value`] to `f64`, widening any numeric type.
-///
-/// `I64`/`U64` are widened to `f64`; very large integers may lose precision,
-/// which is acceptable and matches the DSL (which widens everything to `f64`).
-/// `Null` yields `Ok(None)`.
-fn as_f64(value: Value) -> Result<Option<f64>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::F64(v) => Ok(Some(v)),
-        Value::I64(v) => Ok(Some(v as f64)),
-        Value::U64(v) => Ok(Some(v as f64)),
-        other => anyhow::bail!("expected a numeric value, got {other:?}"),
-    }
-}
-
-fn as_bool(value: Value) -> Result<Option<bool>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::Bool(v) => Ok(Some(v)),
-        other => anyhow::bail!("expected bool value, got {other:?}"),
-    }
-}
-
-fn as_str(value: Value) -> Result<Option<String>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::Str(v) => Ok(Some(v.to_string())),
-        other => anyhow::bail!("expected string value, got {other:?}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -547,7 +397,7 @@ mod tests {
         datatypes::{DataType, Field, Schema},
     };
 
-    use super::{as_f64, as_i64, as_u64};
+    use super::as_u64;
     use crate::{Graph, dsl::Value};
 
     fn field_graph() -> Graph {
@@ -590,25 +440,6 @@ mod tests {
         assert!(as_u64(Value::F64(-1.0)).is_err());
         assert_eq!(as_u64(Value::Null).unwrap(), None);
         assert!(as_u64(Value::Bool(true)).is_err());
-    }
-
-    #[test]
-    fn as_i64_coercion() {
-        assert_eq!(as_i64(Value::I64(-3)).unwrap(), Some(-3));
-        assert_eq!(as_i64(Value::U64(7)).unwrap(), Some(7));
-        assert!(as_i64(Value::U64(u64::MAX)).is_err());
-        assert_eq!(as_i64(Value::F64(4.0)).unwrap(), Some(4));
-        assert!(as_i64(Value::F64(4.5)).is_err());
-        assert_eq!(as_i64(Value::Null).unwrap(), None);
-    }
-
-    #[test]
-    fn as_f64_coercion() {
-        assert_eq!(as_f64(Value::F64(1.5)).unwrap(), Some(1.5));
-        assert_eq!(as_f64(Value::I64(-2)).unwrap(), Some(-2.0));
-        assert_eq!(as_f64(Value::U64(9)).unwrap(), Some(9.0));
-        assert_eq!(as_f64(Value::Null).unwrap(), None);
-        assert!(as_f64(Value::Bool(true)).is_err());
     }
 
     #[test]
