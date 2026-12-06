@@ -446,7 +446,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             ['a', 'b']
             """
             if kernel is not None and any(
-                arg is not None for arg in (visit, next_state, stop, emit, initial_state)
+                arg is not None
+                for arg in (visit, next_state, stop, emit, initial_state)
             ):
                 raise ValueError("pass either kernel or inline DSL arguments")
             if isinstance(kernel, str):
@@ -912,7 +913,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         return [edge_id_to_label[edge] for edge in edges]
 
     def _search_kwargs(
-        timeout: float | None, optimizations: Mapping[str, Any] | None = None,
+        timeout: float | None,
+        optimizations: Mapping[str, Any] | None = None,
         max_visits_per_cycle: int | None = None,
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
@@ -925,7 +927,9 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         return kwargs
 
     def _default_stop(
-        stop: Any | None, max_paths: int | None, timeout: float | None,
+        stop: Any | None,
+        max_paths: int | None,
+        timeout: float | None,
         emit: Any | None = None,
     ) -> Any:
         if stop is not None:
@@ -933,7 +937,9 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         if emit is not None:
             return DEFAULT_KERNEL_STOP
         if max_paths is None and timeout is None:
-            raise TypeError("search() requires 'stop', 'max_paths', or 'timeout' (or an 'emit' predicate)")
+            raise TypeError(
+                "search() requires 'stop', 'max_paths', or 'timeout' (or an 'emit' predicate)"
+            )
         return DEFAULT_SEARCH_STOP
 
     def _referenced_payload_columns(

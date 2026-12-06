@@ -603,11 +603,13 @@ def test_max_visits_per_node_counts_total_occurrences() -> None:
 @pytest.mark.parametrize("strategy", ["bfs", "dfs"])
 @pytest.mark.parametrize("limit", [0, 1, 2])
 def test_max_visits_per_cycle_for_dsl_and_native_streams(strategy, limit) -> None:
-    graph = rxg.Graph.from_edges([
-        ("a", "b", {"weight": 1}),
-        ("b", "a", {"weight": 1}),
-        ("a", "goal", {"weight": 1}),
-    ])
+    graph = rxg.Graph.from_edges(
+        [
+            ("a", "b", {"weight": 1}),
+            ("b", "a", {"weight": 1}),
+            ("a", "goal", {"weight": 1}),
+        ]
+    )
     options = dict(
         start_nodes=["a"],
         max_depth=7,
@@ -617,8 +619,7 @@ def test_max_visits_per_cycle_for_dsl_and_native_streams(strategy, limit) -> Non
         parallel=False,
     )
     expected = {
-        tuple(["a"] + ["b", "a"] * cycles + ["goal"])
-        for cycles in range(limit + 1)
+        tuple(["a"] + ["b", "a"] * cycles + ["goal"]) for cycles in range(limit + 1)
     }
     result = graph.search(stop=pl.col("dest.id") == graph.node_id("goal"), **options)
     assert {tuple(path.nodes) for path in result.paths} == expected
