@@ -3,7 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
-    engine::{self, Action, PathEntry, RunConfig, SearchAdapter, SearchOutput},
+    engine::{self, Action, Candidate, PathEntry, RunConfig, SearchAdapter, SearchOutput},
     kernel::{EdgeCtx, Kernel, PayloadCache},
 };
 use crate::{EdgeId, Graph, GraphId, NodeId};
@@ -136,15 +136,14 @@ pub(crate) fn initial_bound<K: Kernel>(
 fn edge_update<K: Kernel>(
     graph: &Graph,
     kernel: &K,
-    candidate: (NodeId, EdgeId, NodeId),
+    candidate: Candidate,
     states: (Option<&K::State>, Option<&K::State>),
     cache: &PayloadCache,
     current: &TargetBound,
 ) -> Result<TargetBound> {
-    let (src, edge, dest) = candidate;
     let (parent, child) = states;
     let unit = ();
-    let edge = EdgeCtx::new(graph, src, dest, edge, &unit, cache);
+    let edge = EdgeCtx::new(graph, candidate, &unit, cache);
     normalize_refinement(
         kernel.possible_targets(&TargetCtx::Edge {
             edge,
@@ -322,7 +321,7 @@ pub(crate) trait TargetBackend: SearchAdapter {
     fn possible_start(&self, node: NodeId, state: Option<&Self::State>) -> Result<TargetBound>;
     fn possible_edge(
         &self,
-        edge: (NodeId, EdgeId, NodeId),
+        edge: Candidate,
         states: (Option<&Self::State>, Option<&Self::State>),
         cache: &Self::Cache,
         current: &TargetBound,
@@ -351,7 +350,7 @@ impl<K: Kernel, P: Fn(&K::State) -> Result<O>, O> TargetBackend
     }
     fn possible_edge(
         &self,
-        edge: (NodeId, EdgeId, NodeId),
+        edge: Candidate,
         states: (Option<&Self::State>, Option<&Self::State>),
         cache: &Self::Cache,
         current: &TargetBound,
@@ -438,22 +437,18 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
     }
     fn eval_edge(
         &self,
-        src: NodeId,
-        edge: EdgeId,
-        dest: NodeId,
+        candidate: Candidate,
         state: &Self::State,
         cache: &Self::Cache,
     ) -> Result<Option<(Self::State, Action)>> {
+        let dest = candidate.dest;
         if state.targets.as_ref().is_some_and(|nodes| nodes.is_empty()) {
             return Ok(None);
         }
         let parent = state.state.as_ref().expect("unexpanded path state");
-        let update = self.inner.possible_edge(
-            (src, edge, dest),
-            (Some(parent), None),
-            cache,
-            &state.targets,
-        )?;
+        let update =
+            self.inner
+                .possible_edge(candidate, (Some(parent), None), cache, &state.targets)?;
         let bound = match update {
             None => Cow::Borrowed(&state.targets),
             Some(update) => Cow::Owned(intersect(&state.targets, Some(update))),
@@ -468,12 +463,12 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
         {
             return Ok(None);
         }
-        let Some((child, stop)) = self.inner.eval_edge(src, edge, dest, parent, cache)? else {
+        let Some((child, stop)) = self.inner.eval_edge(candidate, parent, cache)? else {
             return Ok(None);
         };
         let update = if self.inner.target_needs_post() {
             self.inner.possible_edge(
-                (src, edge, dest),
+                candidate,
                 (Some(parent), Some(&child)),
                 cache,
                 bound.as_ref(),

@@ -8,7 +8,7 @@ use crate::{
     graph::{EdgeId, Graph, NodeId},
     traversal::{
         EdgeCtx, FirstResult, GraphPath, Kernel, SearchOptions, SearchResult, Transition,
-        engine::{self, PathEntry, SearchAdapter},
+        engine::{self, Candidate, PathEntry, SearchAdapter},
         kernel::PayloadCache,
     },
 };
@@ -33,6 +33,36 @@ pub trait SearchKernel: sealed::Sealed {
 }
 
 impl Graph {
+    /// Breadth-first traversal with a callback for each newly discovered node.
+    /// The context is the same as in `search_with`, with unit state. Nodes are
+    /// visited once globally; the starting node has no incoming callback.
+    pub fn bfs_with(
+        &self,
+        start: impl Into<crate::OwnedGraphId>,
+        max_depth: Option<usize>,
+        mut visit: impl FnMut(&EdgeCtx<'_, ()>),
+    ) -> Result<Vec<crate::GraphId<'_>>, crate::GraphError> {
+        let cache = PayloadCache::new();
+        self.bfs_observe(start, max_depth, |candidate| {
+            visit(&EdgeCtx::new(self, candidate, &(), &cache));
+        })
+    }
+
+    /// Depth-first traversal with a callback for each newly discovered node.
+    /// The context is the same as in `search_with`, with unit state. Nodes are
+    /// visited once globally; the starting node has no incoming callback.
+    pub fn dfs_with(
+        &self,
+        start: impl Into<crate::OwnedGraphId>,
+        max_depth: Option<usize>,
+        mut visit: impl FnMut(&EdgeCtx<'_, ()>),
+    ) -> Result<Vec<crate::GraphId<'_>>, crate::GraphError> {
+        let cache = PayloadCache::new();
+        self.dfs_observe(start, max_depth, |candidate| {
+            visit(&EdgeCtx::new(self, candidate, &(), &cache));
+        })
+    }
+
     /// Search using an initial state and transition function instead of a kernel type.
     /// Each start receives a clone of `initial`; `options` selects BFS or DFS.
     pub fn search_with<S, F>(
@@ -216,13 +246,11 @@ where
 
     fn eval_edge(
         &self,
-        src: NodeId,
-        edge: EdgeId,
-        dest: NodeId,
+        candidate: Candidate,
         state: &Self::State,
         cache: &Self::Cache,
     ) -> AnyResult<Option<(Self::State, super::engine::Action)>> {
-        let cx = EdgeCtx::new(self.graph, src, dest, edge, state, cache);
+        let cx = EdgeCtx::new(self.graph, candidate, state, cache);
         Ok(match self.kernel.transition(&cx)? {
             Transition::Reject => None,
             Transition::Continue(state) => Some((state, super::engine::Action::Continue)),

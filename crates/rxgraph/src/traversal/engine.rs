@@ -49,9 +49,7 @@ pub(crate) trait SearchAdapter {
     }
     fn eval_edge(
         &self,
-        src: NodeId,
-        edge: EdgeId,
-        dest: NodeId,
+        candidate: Candidate,
         state: &Self::State,
         cache: &Self::Cache,
     ) -> Result<Option<(Self::State, Action)>>;
@@ -61,6 +59,15 @@ pub(crate) trait SearchAdapter {
         path: usize,
         intermediate_states: bool,
     ) -> Result<Self::Path>;
+}
+
+/// Path-relative metadata for one candidate transition.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Candidate {
+    pub(crate) src: NodeId,
+    pub(crate) edge: EdgeId,
+    pub(crate) dest: NodeId,
+    pub(crate) depth: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -292,8 +299,13 @@ where
 
     stats.evaluated_edges += 1;
     let src = arena[parent].node;
-    let Some((state, action)) = adapter.eval_edge(src, edge, dest, arena[parent].state(), cache)?
-    else {
+    let candidate = Candidate {
+        src,
+        edge,
+        dest,
+        depth: arena[parent].depth + 1,
+    };
+    let Some((state, action)) = adapter.eval_edge(candidate, arena[parent].state(), cache)? else {
         stats.rejected_edges += 1;
         return Ok(None);
     };

@@ -171,14 +171,13 @@ impl<T> Graph<T> {
     }
 
     /// Breadth-first traversal, calling `visit` for each newly discovered node.
-    /// The callback receives the external source node, edge, destination IDs,
-    /// and the destination's depth (the starting node is at depth zero).
+    /// The callback receives the edge's external IDs and destination depth.
     /// Nodes are visited once globally; the starting node has no incoming callback.
-    pub fn bfs_with<'graph>(
+    pub(crate) fn bfs_observe<'graph>(
         &'graph self,
         start: impl Into<OwnedGraphId>,
         max_depth: Option<usize>,
-        mut visit: impl FnMut(GraphId<'graph>, GraphId<'graph>, GraphId<'graph>, usize),
+        mut visit: impl FnMut(crate::traversal::Candidate),
     ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
         let start = start.into();
         let start = self.required_internal_node(start.as_ref())?;
@@ -194,12 +193,12 @@ impl<T> Graph<T> {
             for (edge, dest) in self.repo.outgoing(node) {
                 if !seen[dest as usize] {
                     seen[dest as usize] = true;
-                    visit(
-                        self.external_node(node),
-                        self.external_edge(edge),
-                        self.external_node(dest),
-                        depth + 1,
-                    );
+                    visit(crate::traversal::Candidate {
+                        src: node,
+                        edge,
+                        dest,
+                        depth: depth + 1,
+                    });
                     queue.push((dest, depth + 1));
                 }
             }
@@ -241,14 +240,13 @@ impl<T> Graph<T> {
     }
 
     /// Depth-first traversal, calling `visit` for each newly discovered node.
-    /// The callback receives the external source node, edge, destination IDs,
-    /// and the destination's depth (the starting node is at depth zero).
+    /// The callback receives the edge's external IDs and destination depth.
     /// Nodes are visited once globally; the starting node has no incoming callback.
-    pub fn dfs_with<'graph>(
+    pub(crate) fn dfs_observe<'graph>(
         &'graph self,
         start: impl Into<OwnedGraphId>,
         max_depth: Option<usize>,
-        mut visit: impl FnMut(GraphId<'graph>, GraphId<'graph>, GraphId<'graph>, usize),
+        mut visit: impl FnMut(crate::traversal::Candidate),
     ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
         let start = start.into();
         let start = self.required_internal_node(start.as_ref())?;
@@ -261,12 +259,12 @@ impl<T> Graph<T> {
             }
             seen[node as usize] = true;
             if let Some((src, edge)) = incoming {
-                visit(
-                    self.external_node(src),
-                    self.external_edge(edge),
-                    self.external_node(node),
+                visit(crate::traversal::Candidate {
+                    src,
+                    edge,
+                    dest: node,
                     depth,
-                );
+                });
             }
             order.push(self.external_node(node));
             if max_depth.is_some_and(|limit| depth >= limit) {
@@ -589,12 +587,6 @@ impl<T> Graph<T> {
         self.repo
             .external_node(node)
             .expect("internal node must map to external id")
-    }
-
-    fn external_edge(&self, edge: crate::EdgeId) -> GraphId<'_> {
-        self.repo
-            .external_edge(edge)
-            .expect("internal edge must map to external id")
     }
 
     #[cfg(any(feature = "python", test))]

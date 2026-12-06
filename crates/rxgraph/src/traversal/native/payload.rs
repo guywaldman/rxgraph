@@ -264,6 +264,34 @@ where
     P::Node: Sync,
     P::Edge: Sync,
 {
+    /// Breadth-first traversal with a callback for each newly discovered node.
+    /// The context is the same as in `search_with`, with unit state. Nodes are
+    /// visited once globally; the starting node has no incoming callback.
+    pub fn bfs_with(
+        &self,
+        start: impl Into<OwnedGraphId>,
+        max_depth: Option<usize>,
+        mut visit: impl FnMut(&EdgeCtx<'_, '_, P::Node, P::Edge, ()>),
+    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
+        self.bfs_observe(start, max_depth, |candidate| {
+            visit(&EdgeCtx::new(self, candidate, &()));
+        })
+    }
+
+    /// Depth-first traversal with a callback for each newly discovered node.
+    /// The context is the same as in `search_with`, with unit state. Nodes are
+    /// visited once globally; the starting node has no incoming callback.
+    pub fn dfs_with(
+        &self,
+        start: impl Into<OwnedGraphId>,
+        max_depth: Option<usize>,
+        mut visit: impl FnMut(&EdgeCtx<'_, '_, P::Node, P::Edge, ()>),
+    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
+        self.dfs_observe(start, max_depth, |candidate| {
+            visit(&EdgeCtx::new(self, candidate, &()));
+        })
+    }
+
     /// Search using an initial state and transition function instead of a kernel type.
     /// Each start receives a clone of `initial`; use [`Kernel`] when its initial
     /// state depends on the starting node. `options` selects BFS or DFS.

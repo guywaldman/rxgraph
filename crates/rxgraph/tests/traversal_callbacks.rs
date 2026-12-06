@@ -1,6 +1,8 @@
 use std::result::Result;
 
-use rxgraph::{Graph, GraphError, GraphId, SearchOptions, Transition, TraversalStrategy};
+use rxgraph::{
+    Graph, GraphError, GraphId, OwnedGraphId, SearchOptions, Transition, TraversalStrategy,
+};
 
 #[test]
 fn traversal_observers_follow_global_bfs_and_dfs_order() -> Result<(), GraphError> {
@@ -15,32 +17,72 @@ fn traversal_observers_follow_global_bfs_and_dfs_order() -> Result<(), GraphErro
         ],
     )?;
     let mut edges = Vec::new();
-    let nodes = graph.bfs_with("a", None, |src, edge, dest, depth| {
-        edges.push((src, edge, dest, depth))
+    let nodes = graph.bfs_with("a", None, |step| {
+        edges.push((
+            OwnedGraphId::from(step.src_id().unwrap()),
+            OwnedGraphId::from(step.edge_id().unwrap()),
+            OwnedGraphId::from(step.dest_id().unwrap()),
+            step.depth(),
+        ))
     })?;
     assert_eq!(nodes, graph.bfs("a", None)?);
     assert_eq!(
         edges,
         [
-            (GraphId::Str("a"), GraphId::Str("ab"), GraphId::Str("b"), 1),
-            (GraphId::Str("a"), GraphId::Str("ac"), GraphId::Str("c"), 1),
-            (GraphId::Str("b"), GraphId::Str("bd"), GraphId::Str("d"), 2)
+            (
+                OwnedGraphId::from("a"),
+                OwnedGraphId::from("ab"),
+                OwnedGraphId::from("b"),
+                1
+            ),
+            (
+                OwnedGraphId::from("a"),
+                OwnedGraphId::from("ac"),
+                OwnedGraphId::from("c"),
+                1
+            ),
+            (
+                OwnedGraphId::from("b"),
+                OwnedGraphId::from("bd"),
+                OwnedGraphId::from("d"),
+                2
+            )
         ]
     );
     edges.clear();
-    let nodes = graph.dfs_with("a", Some(2), |src, edge, dest, depth| {
-        edges.push((src, edge, dest, depth))
+    let nodes = graph.dfs_with("a", Some(2), |step| {
+        edges.push((
+            OwnedGraphId::from(step.src_id().unwrap()),
+            OwnedGraphId::from(step.edge_id().unwrap()),
+            OwnedGraphId::from(step.dest_id().unwrap()),
+            step.depth(),
+        ))
     })?;
     assert_eq!(nodes, graph.dfs("a", Some(2))?);
     assert_eq!(
         edges,
         [
-            (GraphId::Str("a"), GraphId::Str("ab"), GraphId::Str("b"), 1),
-            (GraphId::Str("b"), GraphId::Str("bc"), GraphId::Str("c"), 2),
-            (GraphId::Str("b"), GraphId::Str("bd"), GraphId::Str("d"), 2)
+            (
+                OwnedGraphId::from("a"),
+                OwnedGraphId::from("ab"),
+                OwnedGraphId::from("b"),
+                1
+            ),
+            (
+                OwnedGraphId::from("b"),
+                OwnedGraphId::from("bc"),
+                OwnedGraphId::from("c"),
+                2
+            ),
+            (
+                OwnedGraphId::from("b"),
+                OwnedGraphId::from("bd"),
+                OwnedGraphId::from("d"),
+                2
+            )
         ]
     );
-    assert!(graph.bfs_with("unknown", None, |_, _, _, _| {}).is_err());
+    assert!(graph.bfs_with("unknown", None, |_| {}).is_err());
     Ok(())
 }
 
@@ -61,6 +103,11 @@ fn transition_closure_can_filter_payloads_and_carry_path_state()
             ("expensive", "start", "goal", 20),
         ],
     )?;
+    let mut observed = Vec::new();
+    graph.bfs_with("start", None, |cx| {
+        observed.push((*cx.dest().unwrap(), *cx.edge().unwrap(), cx.depth()));
+    })?;
+    assert_eq!(observed, [(false, 1, 1), (true, 5, 1), (true, 20, 1)]);
     for strategy in [
         TraversalStrategy::BreadthFirst,
         TraversalStrategy::DepthFirst,
@@ -68,6 +115,14 @@ fn transition_closure_can_filter_payloads_and_carry_path_state()
         let result = graph.search_with(
             0_u32,
             |cx| -> Result<Transition<u32>, GraphError> {
+                assert_eq!(
+                    cx.depth(),
+                    if cx.src_external_id()? == Some(GraphId::Str("middle")) {
+                        2
+                    } else {
+                        1
+                    }
+                );
                 let total = cx.state() + cx.edge()?;
                 if !*cx.dest()? || total > 15 {
                     return Ok(Transition::Reject);
@@ -126,6 +181,7 @@ fn transition_closure_works_with_topology_graphs() -> Result<(), GraphError> {
         0_u32,
         |cx| {
             let next = cx.state() + 1;
+            assert_eq!(cx.depth(), next as usize);
             Ok(if cx.dest_id() == Some(GraphId::Str("c")) {
                 Transition::Complete(next)
             } else {
@@ -155,6 +211,7 @@ fn transition_closure_works_with_implicit_graphs() -> Result<(), Box<dyn std::er
         0_u32,
         |cx| -> Result<_, GraphError> {
             let next = cx.state() + 1;
+            assert_eq!(cx.depth(), next as usize);
             Ok(if *cx.dest()? == 2 {
                 Transition::Complete(next)
             } else {

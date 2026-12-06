@@ -305,9 +305,12 @@ impl<S: Clone, C> Cursor<S, C> {
                 }
                 self.stats.evaluated_edges += 1;
                 let Some((state, action)) = adapter.eval_edge(
-                    node,
-                    edge,
-                    dest,
+                    Candidate {
+                        src: node,
+                        edge,
+                        dest,
+                        depth: self.arena[parent].depth + 1,
+                    },
                     self.arena[parent].state(),
                     self.cache.as_ref().expect("initialized cache"),
                 )?

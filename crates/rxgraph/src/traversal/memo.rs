@@ -19,13 +19,13 @@ use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchResu
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
-    engine::{self, Action, PathEntry, SearchAdapter, cursor::GraphCursor},
+    engine::{self, Action, Candidate, PathEntry, SearchAdapter, cursor::GraphCursor},
     kernel::{EdgeCtx, Kernel, PayloadCache},
 };
 
 /// A kernel whose transitions can be reused within a search.
 ///
-/// For a fixed graph, kernel and edge, equal keys must imply identical
+/// For a fixed graph, kernel, edge and path depth, equal keys must imply identical
 /// transition behavior, including rejection, errors, completion, and the entire
 /// child state. Transitions must not rely on side effects or other mutable
 /// context. Keys must remain stable while their states are used. Hash collisions
@@ -101,6 +101,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
         }
         let key = MemoKey::new(
             cx.edge(),
+            cx.depth(),
             self.kernel.state_key(cx.state()),
             &self.hash_builder,
         );
@@ -212,14 +213,16 @@ impl Budget {
 struct MemoKey<K> {
     hash: u64,
     edge: EdgeId,
+    depth: usize,
     state: K,
 }
 
 impl<K: Hash> MemoKey<K> {
-    fn new(edge: EdgeId, state: K, hash_builder: &RandomState) -> Self {
+    fn new(edge: EdgeId, depth: usize, state: K, hash_builder: &RandomState) -> Self {
         Self {
-            hash: hash_builder.hash_one((edge, &state)),
+            hash: hash_builder.hash_one((edge, depth, &state)),
             edge,
+            depth,
             state,
         }
     }
@@ -323,9 +326,7 @@ where
     }
     fn eval_edge(
         &self,
-        src: NodeId,
-        edge: EdgeId,
-        dest: NodeId,
+        candidate: Candidate,
         state: &Self::State,
         cache: &Self::Cache,
     ) -> AnyResult<Option<(Self::State, Action)>> {
@@ -333,14 +334,19 @@ where
         if cache.budget.capacity == 0 {
             return self
                 .inner
-                .eval_edge(src, edge, dest, state, &cache.inner)
+                .eval_edge(candidate, state, &cache.inner)
                 .map(|result| result.map(|(state, stop)| (Some(state), stop)));
         }
-        let key = MemoKey::new(edge, self.kernel.state_key(state), &cache.hash_builder);
+        let key = MemoKey::new(
+            candidate.edge,
+            candidate.depth,
+            self.kernel.state_key(state),
+            &cache.hash_builder,
+        );
         if let Some(result) = cache.entries.borrow().values.get(&key) {
             return Ok(result.clone().map(|(state, stop)| (Some(state), stop)));
         }
-        let result = self.inner.eval_edge(src, edge, dest, state, &cache.inner)?;
+        let result = self.inner.eval_edge(candidate, state, &cache.inner)?;
         let mut entries = cache.entries.borrow_mut();
         if !cache.budget.reserve() {
             if let Some(old) = entries.order.pop_front() {

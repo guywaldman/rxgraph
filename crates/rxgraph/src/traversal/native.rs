@@ -18,7 +18,7 @@ use crate::{
     graph::{EdgeId, Graph, GraphId, NodeId},
     traversal::{
         SearchOptions, SearchStats, Transition,
-        engine::{self, PathEntry, SearchAdapter},
+        engine::{self, Candidate, PathEntry, SearchAdapter},
     },
 };
 
@@ -250,22 +250,18 @@ pub struct EdgeCtx<'store, 'state, N, E, S> {
     src: NodeId,
     dest: NodeId,
     edge: EdgeId,
+    depth: usize,
     state: &'state S,
 }
 
 impl<'store, 'state, N, E, S> EdgeCtx<'store, 'state, N, E, S> {
-    fn new(
-        store: StoreRef<'store, N, E>,
-        src: NodeId,
-        dest: NodeId,
-        edge: EdgeId,
-        state: &'state S,
-    ) -> Self {
+    fn new(store: StoreRef<'store, N, E>, candidate: Candidate, state: &'state S) -> Self {
         Self {
             store,
-            src,
-            dest,
-            edge,
+            src: candidate.src,
+            dest: candidate.dest,
+            edge: candidate.edge,
+            depth: candidate.depth,
             state,
         }
     }
@@ -341,6 +337,11 @@ impl<'store, 'state, N, E, S> EdgeCtx<'store, 'state, N, E, S> {
     /// Native edge payload.
     pub fn edge(&self) -> Result<&'store E, crate::GraphError> {
         self.store.edge(self.edge)
+    }
+
+    /// Depth of the destination in this candidate path; the start is depth zero.
+    pub fn depth(&self) -> usize {
+        self.depth
     }
 
     /// Per-path parent or child state, depending on the callback.
@@ -649,14 +650,12 @@ where
 
     fn eval_edge(
         &self,
-        src: NodeId,
-        edge: EdgeId,
-        dest: NodeId,
+        candidate: Candidate,
         state: &Self::State,
         _cache: &Self::Cache,
     ) -> AnyResult<Option<(Self::State, super::engine::Action)>> {
         let store: StoreRef<'store, K::Node, K::Edge> = self.store;
-        let cx = EdgeCtx::new(store, src, dest, edge, state);
+        let cx = EdgeCtx::new(store, candidate, state);
         Ok(
             match self
                 .kernel
@@ -708,14 +707,14 @@ where
     }
     fn possible_edge(
         &self,
-        (src, edge, dest): (NodeId, EdgeId, NodeId),
+        candidate: Candidate,
         (parent, child): (Option<&Self::State>, Option<&Self::State>),
         _: &Self::Cache,
         current: &super::targets::TargetBound,
     ) -> AnyResult<super::targets::TargetBound> {
         let unit = ();
         let cx = TargetCtx::Edge {
-            edge: EdgeCtx::new(self.store, src, dest, edge, &unit),
+            edge: EdgeCtx::new(self.store, candidate, &unit),
             parent,
             child,
         };

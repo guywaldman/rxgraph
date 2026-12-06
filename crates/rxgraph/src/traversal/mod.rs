@@ -22,6 +22,7 @@ use crate::{dsl::StateRow, graph::GraphId};
 
 pub use algo::SearchKernel;
 pub use config::{SearchOptions, TraversalStrategy};
+pub(crate) use engine::Candidate;
 pub use kernel::{EdgeCtx, EdgeField, FieldValue, Kernel, NodeField};
 pub use memo::{MemoOptions, MemoizableKernel, MemoizedGraphSearchStream, MemoizedKernel};
 pub use registry::{

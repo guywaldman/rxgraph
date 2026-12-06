@@ -237,6 +237,7 @@ pub struct EdgeCtx<'a, S> {
     src: NodeId,
     dest: NodeId,
     edge: EdgeId,
+    depth: usize,
     state: &'a S,
     cache: &'a PayloadCache,
 }
@@ -248,17 +249,16 @@ impl<'a, S> EdgeCtx<'a, S> {
     /// edges of a search rather than being rebuilt per [`EdgeCtx`].
     pub(crate) fn new(
         graph: &'a Graph,
-        src: NodeId,
-        dest: NodeId,
-        edge: EdgeId,
+        candidate: super::engine::Candidate,
         state: &'a S,
         cache: &'a PayloadCache,
     ) -> Self {
         Self {
             graph,
-            src,
-            dest,
-            edge,
+            src: candidate.src,
+            dest: candidate.dest,
+            edge: candidate.edge,
+            depth: candidate.depth,
             state,
             cache,
         }
@@ -292,6 +292,11 @@ impl<'a, S> EdgeCtx<'a, S> {
     /// Internal id of the current edge.
     pub fn edge(&self) -> EdgeId {
         self.edge
+    }
+
+    /// Depth of the destination in this candidate path; the start is depth zero.
+    pub fn depth(&self) -> usize {
+        self.depth
     }
 
     /// The per-path state.

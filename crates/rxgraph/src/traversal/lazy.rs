@@ -5,7 +5,7 @@ use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId};
 use anyhow::{Result, bail};
 
 use super::{
-    engine::{Action, PathEntry, SearchAdapter},
+    engine::{Action, Candidate, PathEntry, SearchAdapter},
     targets::{Reverse, TargetBackend, TargetBound, intersect},
 };
 
@@ -92,19 +92,20 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
     }
     fn eval_edge(
         &self,
-        src: NodeId,
-        edge: EdgeId,
-        dest: NodeId,
+        candidate: Candidate,
         parent: &Self::State,
         cache: &Self::Cache,
     ) -> Result<Option<(Self::State, Action)>> {
+        let Candidate {
+            src, edge, dest, ..
+        } = candidate;
         let targets = parent.targets.clone();
         if targets.as_ref().is_some_and(|t| t.is_empty()) {
             return Ok(None);
         }
         let update = self
             .inner
-            .possible_edge((src, edge, dest), (None, None), cache, &targets)?;
+            .possible_edge(candidate, (None, None), cache, &targets)?;
         let targets = intersect(&targets, update);
         if targets.as_ref().is_some_and(|t| t.is_empty()) {
             return Ok(None);
@@ -146,25 +147,25 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
         );
         let mut history = self.retain_history.then(|| vec![exact.clone()]);
         for (index, frame) in edges.iter().enumerate() {
-            let update = self.inner.possible_edge(
-                (frame.src, frame.edge, frame.dest),
-                (Some(&exact), None),
-                cache,
-                &replay_targets,
-            )?;
+            let replay = Candidate {
+                src: frame.src,
+                edge: frame.edge,
+                dest: frame.dest,
+                depth: index + 1,
+            };
+            let update =
+                self.inner
+                    .possible_edge(replay, (Some(&exact), None), cache, &replay_targets)?;
             replay_targets = intersect(&replay_targets, update);
             if replay_targets.as_ref().is_some_and(|t| t.is_empty()) {
                 return Ok(None);
             }
-            let Some((child, complete)) = self
-                .inner
-                .eval_edge(frame.src, frame.edge, frame.dest, &exact, cache)?
-            else {
+            let Some((child, complete)) = self.inner.eval_edge(replay, &exact, cache)? else {
                 return Ok(None);
             };
             if self.inner.target_needs_post() {
                 let update = self.inner.possible_edge(
-                    (frame.src, frame.edge, frame.dest),
+                    replay,
                     (Some(&exact), Some(&child)),
                     cache,
                     &replay_targets,

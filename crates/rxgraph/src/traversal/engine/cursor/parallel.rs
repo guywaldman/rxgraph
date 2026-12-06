@@ -489,15 +489,13 @@ mod tests {
         fn make_cache(&self) {}
         fn eval_edge(
             &self,
-            _: NodeId,
-            _: EdgeId,
-            dest: NodeId,
+            candidate: Candidate,
             state: &usize,
             _: &(),
         ) -> Result<Option<(usize, Action)>> {
             Ok(Some((
                 state + 1,
-                if dest == self.stop_at {
+                if candidate.dest == self.stop_at {
                     Action::Complete
                 } else {
                     Action::Continue
