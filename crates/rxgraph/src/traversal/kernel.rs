@@ -207,7 +207,7 @@ pub trait Kernel {
 
     /// Conservatively narrows possible ending nodes for a path prefix.
     /// `None` supplies no additional bound; an empty slice rules out the prefix.
-    /// Every node at which this prefix or a continuation could complete must
+    /// Every node at which this prefix or a continuation could yield or complete must
     /// remain in the bound. Returned bounds are intersected per path. The hook
     /// must be deterministic and must not rely on its call count or side effects.
     /// The engine may skip transitions on ruled-out prefixes, including their errors.

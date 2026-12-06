@@ -71,13 +71,15 @@ pub enum Transition<S> {
     Reject,
     /// Accept the edge and continue traversal from the child state.
     Continue(S),
+    /// Accept the edge, emit the path, and continue expanding it.
+    Yield(S),
     /// Accept the edge and emit the completed path without expanding it.
     Complete(S),
 }
 
 /// Result of a graph traversal.
 ///
-/// `paths` contains only stopped paths, never intermediate frontier states.
+/// `paths` contains paths emitted by `Yield` or `Complete`, not other frontier states.
 /// Use `stats` to inspect how much work was evaluated.
 #[derive(Debug)]
 pub struct SearchResult<'a, S = StateRow> {
@@ -87,7 +89,7 @@ pub struct SearchResult<'a, S = StateRow> {
     pub stats: SearchStats,
 }
 
-/// Deterministic first completed path plus traversal counters.
+/// Deterministic first emitted path plus traversal counters.
 #[derive(Debug)]
 pub struct FirstResult<'a, S = StateRow> {
     pub path: Option<GraphPath<'a, S>>,
@@ -155,7 +157,7 @@ pub struct SearchStats {
     pub rejected_edges: usize,
     /// Candidate edges skipped before evaluation because of revisit limits.
     pub skipped_revisits: usize,
-    /// Accepted paths where `stop` evaluated to true.
+    /// Paths emitted by `Complete` (or the DSL `stop` predicate).
     pub stopped_paths: usize,
     /// Maximum accepted-edge depth reached by any completed path state.
     pub max_depth: usize,

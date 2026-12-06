@@ -34,7 +34,14 @@ fare and returns a route to `"airport"` within the budget.
 >>> result.paths[0].state
 {'fare': 5}
 
+>>> prefixes = graph.search(start_nodes=["home"], emit=rxg.lit(True))
+>>> [path.nodes for path in prefixes.paths]
+[['home', 'station'], ['home', 'station', 'airport'], ['home', 'airport']]
+
 ```
+
+`emit` returns a matching path and continues exploring from it. `stop` returns
+the path and stops that branch.
 
 Use `Graph()` with `add_node` and `add_edge` to build incrementally. Edge
 endpoints are added automatically. Graphs built with `from_edges` can also be

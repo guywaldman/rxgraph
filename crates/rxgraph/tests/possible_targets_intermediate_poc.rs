@@ -97,7 +97,7 @@ fn extend(parent: &Path, edge: usize, max_visits: usize) -> Option<(Path, bool)>
     for (i, &e) in child.edges.iter().enumerate() {
         match apply(e as usize, state) {
             Transition::Reject => return None,
-            Transition::Continue(next) => state = next,
+            Transition::Continue(next) | Transition::Yield(next) => state = next,
             Transition::Complete(next) => {
                 assert_eq!(
                     i + 1,

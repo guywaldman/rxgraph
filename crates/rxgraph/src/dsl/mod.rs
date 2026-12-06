@@ -5,7 +5,8 @@
 //!
 //! 1. `visit`: whether the edge may be accepted.
 //! 2. `next_state`: how named state changes after accepting the edge.
-//! 3. `stop`: whether the newly accepted path should be emitted.
+//! 3. `stop`: whether to emit the path and stop expanding it.
+//! 4. `emit`: whether to emit the path and continue expanding it.
 //!
 //! Prefer the method-based [`DslExpr`] API in Rust. [`DslKernel::from_polars_json`]
 //! exists for callers that already have Polars expression JSON.
@@ -31,7 +32,7 @@ use crate::graph::Graph;
 
 /// A traversal predicate/state kernel.
 ///
-/// -   `visit` and `stop` must evaluate to booleans.
+/// -   `visit`, `stop`, and `emit` must evaluate to booleans.
 /// -   `next_state` expressions run only after `visit` accepts an edge,
 ///     and each `(name, expr)` pair replaces that named state value for the child path.
 #[derive(Debug, Clone)]
@@ -39,6 +40,7 @@ pub struct DslKernel {
     pub(crate) visit: Expr<ColumnRef>,
     pub(crate) next_state: Vec<(String, Expr<ColumnRef>)>,
     pub(crate) stop: Expr<ColumnRef>,
+    pub(crate) emit: Option<Expr<ColumnRef>>,
     pub(crate) initial_state: StateRow,
 }
 
@@ -60,6 +62,7 @@ impl DslKernel {
                 .map(|(name, expr)| (name, expr.into_inner()))
                 .collect(),
             stop: stop.into_inner(),
+            emit: None,
             initial_state,
         }
     }
@@ -89,8 +92,16 @@ impl DslKernel {
             stop: DslExpr::from_polars_json(stop_json)
                 .context("invalid stop expression")?
                 .into_inner(),
+            emit: None,
             initial_state,
         })
+    }
+
+    /// Emit paths matching this expression while continuing traversal.
+    /// Paths matching `stop` are emitted once and are not expanded.
+    pub fn with_emit(mut self, emit: DslExpr) -> Self {
+        self.emit = Some(emit.into_inner());
+        self
     }
 
     pub(crate) fn bind(self, graph: &Graph) -> Result<bind::BoundKernel> {

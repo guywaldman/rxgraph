@@ -225,7 +225,8 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                     deadline.check_every(i)?;
                     if let Some(child) = c.accept::<_, true>(adapter, parent, edge, &mut paths)? {
                         c.frontier.push_back(child);
-                    } else if paths.len() >= size {
+                    }
+                    if paths.len() >= size {
                         break;
                     }
                 }
@@ -493,8 +494,15 @@ mod tests {
             dest: NodeId,
             state: &usize,
             _: &(),
-        ) -> Result<Option<(usize, bool)>> {
-            Ok(Some((state + 1, dest == self.stop_at)))
+        ) -> Result<Option<(usize, Action)>> {
+            Ok(Some((
+                state + 1,
+                if dest == self.stop_at {
+                    Action::Complete
+                } else {
+                    Action::Continue
+                },
+            )))
         }
         fn materialize(
             &self,

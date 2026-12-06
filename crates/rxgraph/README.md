@@ -42,6 +42,14 @@ other limits through `SearchOptions`. `search_first` returns the shallowest
 matching path in stable order. For topology queries use `bfs`, `dfs`,
 `shortest_path`, degree methods, and `weakly_connected_components`.
 
+A kernel can return `Transition::Yield(state)` to emit a path and continue
+expanding it, or `Transition::Complete(state)` to emit it and stop that
+branch. For DSL searches, `.with_emit(expression)` provides the same behavior;
+`stop` still emits and stops. In Python, pass `emit=expression` to `search`
+or `Kernel`. If both expressions match, the path is emitted once and stops.
+`max_paths` counts yielded and completed paths, while `stats.stopped_paths`
+counts only completed paths.
+
 To limit how often each distinct cycle completes within a path, set
 `max_visits_per_cycle: Some(n)` in `SearchOptions`. A cycle is a directed
 simple cycle identified by its edge IDs; rotations are equivalent, parallel

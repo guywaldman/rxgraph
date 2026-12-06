@@ -85,6 +85,7 @@ class Graph:
         visit: Expr | str | None = None,
         next_state: Mapping[str, Expr | str] | None = None,
         stop: Expr | str | None = None,
+        emit: Expr | str | None = None,
         initial_state: Mapping[str, Any] | None = None,
         kernel: Kernel | str | None = None,
         params: Mapping[str, Any] | None = None,
@@ -104,7 +105,7 @@ class Graph:
 
         Two mutually exclusive modes:
 
-        * DSL: pass a ``Kernel`` or supply ``visit``/``next_state``/``stop``/``initial_state`` inline.
+        * DSL: pass a ``Kernel`` or supply ``visit``/``next_state``/``stop``/``emit``/``initial_state`` inline.
         * Named native kernel: ``kernel`` (registered Rust kernel name) and ``params``.
           The DSL args must not be set in this mode.
 
@@ -113,6 +114,9 @@ class Graph:
         the value is a known node label; other values pass through unchanged.
 
         ``timeout`` limits traversal time in seconds. Expiry raises ``TimeoutError``.
+
+        ``emit`` returns a path and continues expanding it; ``stop`` returns
+        it and stops its branch. If both match, the path is returned once.
 
         ``max_visits_per_cycle`` limits non-overlapping completions of each
         directed simple edge cycle per path. Raise ``max_visits_per_node`` to
@@ -153,6 +157,7 @@ class Graph:
         visit: Expr | str | None = None,
         next_state: Mapping[str, Expr | str] | None = None,
         stop: Expr | str | None = None,
+        emit: Expr | str | None = None,
         initial_state: Mapping[str, Any] | None = None,
         kernel: Kernel | str | None = None,
         params: Mapping[str, Any] | None = None,
@@ -225,6 +230,7 @@ class Kernel:
     visit: Expr | str
     next_state: dict[str, Expr | str]
     stop: Expr | str
+    emit: Expr | str | None
     initial_state: dict[str, Any]
 
     def __init__(
@@ -233,13 +239,16 @@ class Kernel:
         next_state: Mapping[str, Expr | str] | None = None,
         stop: Expr | str | None = None,
         initial_state: Mapping[str, Any] | None = None,
+        *,
+        emit: Expr | str | None = None,
     ) -> None:
         """Create a kernel.
 
         ``visit`` decides whether an edge is accepted, ``next_state`` computes
         state updates for accepted edges, and ``stop`` decides whether an
-        accepted edge materializes a path. Defaults accept every edge, leave
-        state unchanged, never stop, and start with empty state.
+        accepted edge materializes a path and stops its branch. ``emit``
+        materializes a path and continues its branch. Defaults accept every
+        edge, leave state unchanged, never emit or stop, and start empty.
         """
         ...
 
@@ -271,7 +280,7 @@ class SearchStats:
 
 @dataclass(slots=True)
 class SearchPath:
-    """One stopped path returned by a traversal."""
+    """One yielded or completed path returned by a traversal."""
 
     nodes: list[Any]
     edges: list[Any]

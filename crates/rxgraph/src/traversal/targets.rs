@@ -1,15 +1,15 @@
-//! Conservative per-path bounds on possible ending nodes.
+//! Conservative per-path bounds on possible emitted-path nodes.
 use std::{borrow::Cow, sync::Arc};
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
-    engine::{self, PathEntry, RunConfig, SearchAdapter, SearchOutput},
+    engine::{self, Action, PathEntry, RunConfig, SearchAdapter, SearchOutput},
     kernel::{EdgeCtx, Kernel, PayloadCache},
 };
 use crate::{EdgeId, Graph, GraphId, NodeId};
 use anyhow::{Context, Result, bail};
 
-/// Context for an optional conservative bound on possible completion nodes.
+/// Context for an optional conservative bound on possible emitted-path nodes.
 /// Edge contexts use the original graph direction. A pre-transition call has
 /// no child state; a post-transition call has both parent and child state.
 /// Parent state is also absent when exact evaluation is deferred. A stateless
@@ -443,7 +443,7 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
         dest: NodeId,
         state: &Self::State,
         cache: &Self::Cache,
-    ) -> Result<Option<(Self::State, bool)>> {
+    ) -> Result<Option<(Self::State, Action)>> {
         if state.targets.as_ref().is_some_and(|nodes| nodes.is_empty()) {
             return Ok(None);
         }
@@ -485,7 +485,7 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
             None => bound.into_owned(),
             Some(update) => intersect(bound.as_ref(), Some(update)),
         };
-        if stop
+        if stop.emits()
             && bound
                 .as_ref()
                 .is_some_and(|ids| ids.binary_search(&dest).is_err())

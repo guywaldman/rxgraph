@@ -18,6 +18,7 @@ pub(crate) struct BoundKernel {
     visit: Expr<BoundColumn>,
     next_state: Vec<(usize, Expr<BoundColumn>)>,
     stop: Expr<BoundColumn>,
+    emit: Option<Expr<BoundColumn>>,
     names: Vec<String>,
     initial_state: StateValues,
 }
@@ -40,6 +41,10 @@ impl BoundKernel {
                 })
                 .collect::<AnyResult<_>>()?,
             stop: kernel.stop.try_map_column(&mut bind)?,
+            emit: kernel
+                .emit
+                .map(|expr| expr.try_map_column(&mut bind))
+                .transpose()?,
             names: names.clone(),
             initial_state: normalize_state(kernel.initial_state, &names),
         })
@@ -104,6 +109,10 @@ impl Kernel for BoundKernel {
         let child = EvalCtx::new(cx.graph(), cx.src(), cx.dest(), cx.edge(), &state);
         Ok(if BoundKernel::stop(self, &child)? {
             Transition::Complete(state)
+        } else if let Some(emit) = &self.emit
+            && emit.eval(&child)?.truthy()?
+        {
+            Transition::Yield(state)
         } else {
             Transition::Continue(state)
         })

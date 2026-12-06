@@ -54,7 +54,7 @@ pub(crate) trait SearchAdapter {
         dest: NodeId,
         state: &Self::State,
         cache: &Self::Cache,
-    ) -> Result<Option<(Self::State, bool)>>;
+    ) -> Result<Option<(Self::State, Action)>>;
     fn materialize(
         &self,
         arena: &[PathEntry<Self::State>],
@@ -185,7 +185,20 @@ struct EdgeEval<S> {
     edge: EdgeId,
     dest: NodeId,
     state: S,
-    stop: bool,
+    action: Action,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    Continue,
+    Yield,
+    Complete,
+}
+
+impl Action {
+    pub(crate) fn emits(self) -> bool {
+        self != Self::Continue
+    }
 }
 
 pub(crate) mod cursor;
@@ -279,7 +292,7 @@ where
 
     stats.evaluated_edges += 1;
     let src = arena[parent].node;
-    let Some((state, stop)) = adapter.eval_edge(src, edge, dest, arena[parent].state(), cache)?
+    let Some((state, action)) = adapter.eval_edge(src, edge, dest, arena[parent].state(), cache)?
     else {
         stats.rejected_edges += 1;
         return Ok(None);
@@ -289,7 +302,7 @@ where
         edge,
         dest,
         state,
-        stop,
+        action,
     }))
 }
 

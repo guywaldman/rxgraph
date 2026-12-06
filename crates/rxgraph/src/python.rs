@@ -538,12 +538,13 @@ struct PyKernel {
 #[pymethods]
 impl PyKernel {
     #[new]
-    #[pyo3(signature = (visit, next_state, stop, initial_state))]
+    #[pyo3(signature = (visit, next_state, stop, initial_state, emit = None))]
     fn new(
         visit: &Bound<'_, PyAny>,
         next_state: &Bound<'_, PyDict>,
         stop: &Bound<'_, PyAny>,
         initial_state: &Bound<'_, PyDict>,
+        emit: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let next_state = next_state
             .iter()
@@ -569,15 +570,19 @@ impl PyKernel {
             })
             .collect::<PyResult<Vec<_>>>()?;
 
-        Ok(Self {
-            inner: DslKernel::from_polars_json(
-                &serialize_polars_expr(visit)?,
-                next_state,
-                &serialize_polars_expr(stop)?,
-                initial_state,
-            )
-            .map_err(to_py_value_err)?,
-        })
+        let mut inner = DslKernel::from_polars_json(
+            &serialize_polars_expr(visit)?,
+            next_state,
+            &serialize_polars_expr(stop)?,
+            initial_state,
+        )
+        .map_err(to_py_value_err)?;
+        if let Some(emit) = emit {
+            let expr = crate::DslExpr::from_polars_json(&serialize_polars_expr(emit)?)
+                .map_err(to_py_value_err)?;
+            inner = inner.with_emit(expr);
+        }
+        Ok(Self { inner })
     }
 }
 

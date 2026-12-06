@@ -400,7 +400,8 @@ pub trait Kernel {
         cx: &EdgeCtx<'_, '_, Self::Node, Self::Edge, Self::State>,
     ) -> Result<Transition<Self::State>, Self::Error>;
 
-    /// Return a conservative set of possible ending node IDs, or `None` if unknown.
+    /// Return a conservative set of all nodes where this path or a continuation
+    /// may yield or complete, or `None` if unknown.
     fn possible_targets<'a>(
         &'a self,
         _cx: &TargetCtx<'a, Self::Node, Self::Edge, Self::State>,
@@ -452,7 +453,7 @@ pub struct Path<'a, N, E, S> {
 /// Native traversal result.
 #[derive(Debug)]
 pub struct SearchResult<'a, N, E, S> {
-    /// Materialized stopped paths.
+    /// Materialized yielded or completed paths.
     pub paths: Vec<Path<'a, N, E, S>>,
     /// Counters for completed work.
     pub stats: SearchStats,
@@ -653,7 +654,7 @@ where
         dest: NodeId,
         state: &Self::State,
         _cache: &Self::Cache,
-    ) -> AnyResult<Option<(Self::State, bool)>> {
+    ) -> AnyResult<Option<(Self::State, super::engine::Action)>> {
         let store: StoreRef<'store, K::Node, K::Edge> = self.store;
         let cx = EdgeCtx::new(store, src, dest, edge, state);
         Ok(
@@ -663,8 +664,9 @@ where
                 .map_err(crate::error::KernelError)?
             {
                 Transition::Reject => None,
-                Transition::Continue(state) => Some((state, false)),
-                Transition::Complete(state) => Some((state, true)),
+                Transition::Continue(state) => Some((state, super::engine::Action::Continue)),
+                Transition::Yield(state) => Some((state, super::engine::Action::Yield)),
+                Transition::Complete(state) => Some((state, super::engine::Action::Complete)),
             },
         )
     }

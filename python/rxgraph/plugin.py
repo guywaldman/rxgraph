@@ -46,7 +46,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
     class Kernel:
         """Traversal kernel built from Polars expressions."""
 
-        __slots__ = ("visit", "next_state", "stop", "initial_state")
+        __slots__ = ("visit", "next_state", "stop", "initial_state", "emit")
 
         def __init__(
             self,
@@ -54,19 +54,23 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             next_state: Mapping[str, Any] | None = None,
             stop: Any | None = None,
             initial_state: Mapping[str, Any] | None = None,
+            *,
+            emit: Any | None = None,
         ) -> None:
             """
             Create a traversal kernel (defines the logic for visiting and aggregating when traversing the graph).
 
             :param visit: Predicate per candidate edge. Defaults to true (accepting every edge).
             :param next_state: Returns the next state, with each field in the dict being a Polars expression. Evaluated after each accepted edge.
-            :param stop: Polars expression which is evaluated per node, and if it returns true, means to stop traversing and "bail out" on that node.
+            :param stop: Emit the accepted path and stop expanding it when this expression is true.
+            :param emit: Emit the accepted path and continue expanding it when this expression is true.
             :param initial_state: Dict with each field value (scalar/list/struct) being a Polars expression, representing the starting state values
             """
             self.visit = DEFAULT_KERNEL_VISIT if visit is None else visit
             self.next_state = dict(next_state or {})
             self.stop = DEFAULT_KERNEL_STOP if stop is None else stop
             self.initial_state = dict(initial_state or {})
+            self.emit = emit
 
         def _to_inner(self) -> _rxgraph.Kernel:
             return _rxgraph.Kernel(
@@ -74,6 +78,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 self.next_state,
                 self.stop,
                 self.initial_state,
+                **({"emit": self.emit} if self.emit is not None else {}),
             )
 
     class Graph:
@@ -383,6 +388,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             visit: Any | None = None,
             next_state: Mapping[str, Any] | None = None,
             stop: Any | None = None,
+            emit: Any | None = None,
             initial_state: Mapping[str, Any] | None = None,
             kernel: Kernel | str | None = None,
             params: Mapping[str, Any] | None = None,
@@ -403,15 +409,16 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             Two mutually exclusive modes are supported:
 
             * **DSL** (default): pass a reusable ``Kernel`` or supply
-              ``visit``/``next_state``/``stop``/``initial_state`` inline.
+              ``visit``/``next_state``/``stop``/``emit``/``initial_state`` inline.
             * **Named native kernel**: pass ``kernel`` (the name of a registered Rust
               kernel, e.g. ``"weighted_budget"``) and ``params``. In this mode the DSL
-              args (``visit``/``next_state``/``stop``/``initial_state``) must not be
+              args (``visit``/``next_state``/``stop``/``emit``/``initial_state``) must not be
               provided.
 
             :param visit: (DSL) Predicate per candidate edge. Defaults to true (accepting every edge).
             :param next_state: (DSL) Returns the next state, with each field in the dict being a Polars expression. Evaluated after each accepted edge.
-            :param stop: (DSL) Polars expression which is evaluated per node, and if it returns true, means to stop traversing and "bail out" on that node.
+            :param stop: (DSL) Emit the accepted path and stop expanding it when true.
+            :param emit: (DSL) Emit the accepted path and continue expanding it when true.
             :param initial_state: (DSL) Dict with each field value (scalar/list/struct) being a Polars expression, representing the starting state values
             :param kernel: A DSL Kernel or the name of a registered Rust kernel.
             :param params: Runtime parameters for the named kernel. Node-label-valued
@@ -439,7 +446,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             ['a', 'b']
             """
             if kernel is not None and any(
-                arg is not None for arg in (visit, next_state, stop, initial_state)
+                arg is not None for arg in (visit, next_state, stop, emit, initial_state)
             ):
                 raise ValueError("pass either kernel or inline DSL arguments")
             if isinstance(kernel, str):
@@ -472,8 +479,9 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 kernel = Kernel(
                     visit,
                     next_state,
-                    _default_stop(stop, max_paths, timeout),
+                    _default_stop(stop, max_paths, timeout, emit),
                     initial_state,
+                    emit=emit,
                 )
             self._ensure_payloads(kernel)
             inner = self._inner.search(
@@ -555,6 +563,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             visit: Any | None = None,
             next_state: Mapping[str, Any] | None = None,
             stop: Any | None = None,
+            emit: Any | None = None,
             initial_state: Mapping[str, Any] | None = None,
             kernel: Kernel | str | None = None,
             params: Mapping[str, Any] | None = None,
@@ -573,6 +582,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 visit=visit,
                 next_state=next_state,
                 stop=stop,
+                emit=emit,
                 initial_state=initial_state,
                 kernel=kernel,
                 params=params,
@@ -806,7 +816,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
     @dataclass(slots=True)
     class SearchPath:
-        """One stopped path returned by a traversal."""
+        """One yielded or completed path returned by a traversal."""
 
         nodes: list[Any]
         edges: list[Any]
@@ -915,12 +925,15 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         return kwargs
 
     def _default_stop(
-        stop: Any | None, max_paths: int | None, timeout: float | None
+        stop: Any | None, max_paths: int | None, timeout: float | None,
+        emit: Any | None = None,
     ) -> Any:
         if stop is not None:
             return stop
+        if emit is not None:
+            return DEFAULT_KERNEL_STOP
         if max_paths is None and timeout is None:
-            raise TypeError("search() requires 'stop', 'max_paths', or 'timeout'")
+            raise TypeError("search() requires 'stop', 'max_paths', or 'timeout' (or an 'emit' predicate)")
         return DEFAULT_SEARCH_STOP
 
     def _referenced_payload_columns(
@@ -936,6 +949,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         edge_cols: set[str] = set()
 
         exprs: list[Any] = [kernel.visit, kernel.stop]
+        if kernel.emit is not None:
+            exprs.append(kernel.emit)
         exprs.extend(kernel.next_state.values())
         exprs.extend(kernel.initial_state.values())
 

@@ -19,7 +19,7 @@ use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchResu
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
-    engine::{self, PathEntry, SearchAdapter, cursor::GraphCursor},
+    engine::{self, Action, PathEntry, SearchAdapter, cursor::GraphCursor},
     kernel::{EdgeCtx, Kernel, PayloadCache},
 };
 
@@ -114,16 +114,18 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
             if let Some(value) = entries.values.get(&key) {
                 return Ok(match value.clone() {
                     None => crate::Transition::Reject,
-                    Some((state, false)) => crate::Transition::Continue(state),
-                    Some((state, true)) => crate::Transition::Complete(state),
+                    Some((state, Action::Continue)) => crate::Transition::Continue(state),
+                    Some((state, Action::Yield)) => crate::Transition::Yield(state),
+                    Some((state, Action::Complete)) => crate::Transition::Complete(state),
                 });
             }
         }
         let result = self.kernel.transition(cx)?;
         let value = match &result {
             crate::Transition::Reject => None,
-            crate::Transition::Continue(state) => Some((state.clone(), false)),
-            crate::Transition::Complete(state) => Some((state.clone(), true)),
+            crate::Transition::Continue(state) => Some((state.clone(), Action::Continue)),
+            crate::Transition::Yield(state) => Some((state.clone(), Action::Yield)),
+            crate::Transition::Complete(state) => Some((state.clone(), Action::Complete)),
         };
         let mut entries = shard
             .entries
@@ -248,7 +250,7 @@ impl Hasher for Prehashed {
 }
 
 struct Entries<K, S> {
-    values: HashMap<MemoKey<K>, Option<(S, bool)>, BuildHasherDefault<Prehashed>>,
+    values: HashMap<MemoKey<K>, Option<(S, Action)>, BuildHasherDefault<Prehashed>>,
     order: VecDeque<MemoKey<K>>,
 }
 
@@ -326,7 +328,7 @@ where
         dest: NodeId,
         state: &Self::State,
         cache: &Self::Cache,
-    ) -> AnyResult<Option<(Self::State, bool)>> {
+    ) -> AnyResult<Option<(Self::State, Action)>> {
         let state = state.as_ref().expect("only unexpanded paths are evaluated");
         if cache.budget.capacity == 0 {
             return self

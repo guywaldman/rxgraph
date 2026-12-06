@@ -179,12 +179,13 @@ where
         dest: NodeId,
         state: &Self::State,
         cache: &Self::Cache,
-    ) -> AnyResult<Option<(Self::State, bool)>> {
+    ) -> AnyResult<Option<(Self::State, super::engine::Action)>> {
         let cx = EdgeCtx::new(self.graph, src, dest, edge, state, cache);
         Ok(match self.kernel.transition(&cx)? {
             Transition::Reject => None,
-            Transition::Continue(state) => Some((state, false)),
-            Transition::Complete(state) => Some((state, true)),
+            Transition::Continue(state) => Some((state, super::engine::Action::Continue)),
+            Transition::Yield(state) => Some((state, super::engine::Action::Yield)),
+            Transition::Complete(state) => Some((state, super::engine::Action::Complete)),
         })
     }
 

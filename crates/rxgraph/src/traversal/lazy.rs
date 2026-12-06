@@ -5,7 +5,7 @@ use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId};
 use anyhow::{Result, bail};
 
 use super::{
-    engine::{PathEntry, SearchAdapter},
+    engine::{Action, PathEntry, SearchAdapter},
     targets::{Reverse, TargetBackend, TargetBound, intersect},
 };
 
@@ -97,7 +97,7 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
         dest: NodeId,
         parent: &Self::State,
         cache: &Self::Cache,
-    ) -> Result<Option<(Self::State, bool)>> {
+    ) -> Result<Option<(Self::State, Action)>> {
         let targets = parent.targets.clone();
         if targets.as_ref().is_some_and(|t| t.is_empty()) {
             return Ok(None);
@@ -129,7 +129,7 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
             history: None,
         };
         if state.targets.as_ref().is_some_and(|t| !t.contains(&dest)) {
-            return Ok(Some((state, false)));
+            return Ok(Some((state, Action::Continue)));
         }
         let mut edges = Vec::new();
         let mut cursor = state.path.as_deref();
@@ -171,7 +171,7 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
                 )?;
                 replay_targets = intersect(&replay_targets, update);
             }
-            if complete
+            if complete.emits()
                 && replay_targets
                     .as_ref()
                     .is_some_and(|targets| !targets.contains(&frame.dest))
@@ -185,13 +185,18 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
                 history.push(child.clone());
             }
             exact = child;
-            if complete {
+            if complete == Action::Yield && index + 1 == edges.len() {
+                state.final_state = Some(exact);
+                state.history = history;
+                return Ok(Some((state, Action::Yield)));
+            }
+            if complete == Action::Complete {
                 if index + 1 != edges.len() {
                     bail!("possible_targets omitted an earlier completed path");
                 }
                 state.final_state = Some(exact);
                 state.history = history;
-                return Ok(Some((state, true)));
+                return Ok(Some((state, Action::Complete)));
             }
         }
         // The candidate may itself be an intermediate node. Preserve the exact
@@ -202,7 +207,7 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
         if state.targets.as_ref().is_some_and(|t| t.is_empty()) {
             return Ok(None);
         }
-        Ok(Some((state, false)))
+        Ok(Some((state, Action::Continue)))
     }
     fn materialize(
         &self,
