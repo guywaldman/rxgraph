@@ -15,30 +15,32 @@ fn traversal_observers_follow_global_bfs_and_dfs_order() -> Result<(), GraphErro
         ],
     )?;
     let mut edges = Vec::new();
-    let nodes = graph.bfs_with("a", None, |src, edge, dest| edges.push((src, edge, dest)))?;
+    let nodes = graph.bfs_with("a", None, |src, edge, dest, depth| {
+        edges.push((src, edge, dest, depth))
+    })?;
     assert_eq!(nodes, graph.bfs("a", None)?);
     assert_eq!(
         edges,
         [
-            (GraphId::Str("a"), GraphId::Str("ab"), GraphId::Str("b")),
-            (GraphId::Str("a"), GraphId::Str("ac"), GraphId::Str("c")),
-            (GraphId::Str("b"), GraphId::Str("bd"), GraphId::Str("d"))
+            (GraphId::Str("a"), GraphId::Str("ab"), GraphId::Str("b"), 1),
+            (GraphId::Str("a"), GraphId::Str("ac"), GraphId::Str("c"), 1),
+            (GraphId::Str("b"), GraphId::Str("bd"), GraphId::Str("d"), 2)
         ]
     );
     edges.clear();
-    let nodes = graph.dfs_with("a", Some(2), |src, edge, dest| {
-        edges.push((src, edge, dest))
+    let nodes = graph.dfs_with("a", Some(2), |src, edge, dest, depth| {
+        edges.push((src, edge, dest, depth))
     })?;
     assert_eq!(nodes, graph.dfs("a", Some(2))?);
     assert_eq!(
         edges,
         [
-            (GraphId::Str("a"), GraphId::Str("ab"), GraphId::Str("b")),
-            (GraphId::Str("b"), GraphId::Str("bc"), GraphId::Str("c")),
-            (GraphId::Str("b"), GraphId::Str("bd"), GraphId::Str("d"))
+            (GraphId::Str("a"), GraphId::Str("ab"), GraphId::Str("b"), 1),
+            (GraphId::Str("b"), GraphId::Str("bc"), GraphId::Str("c"), 2),
+            (GraphId::Str("b"), GraphId::Str("bd"), GraphId::Str("d"), 2)
         ]
     );
-    assert!(graph.bfs_with("unknown", None, |_, _, _| {}).is_err());
+    assert!(graph.bfs_with("unknown", None, |_, _, _, _| {}).is_err());
     Ok(())
 }
 

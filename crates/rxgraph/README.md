@@ -46,8 +46,8 @@ Use `bfs_with` or `dfs_with` to observe the edges that discover nodes. These
 are ordinary traversals: nodes are visited once globally.
 
 ```rust,ignore
-graph.bfs_with("home", None, |src, edge, dest| {
-    println!("{src} --{edge}--> {dest}");
+graph.bfs_with("home", None, |src, edge, dest, depth| {
+    println!("{src} --{edge}--> {dest} at depth {depth}");
 })?;
 ```
 
@@ -73,7 +73,8 @@ revisit and other limits apply per path. It uses the configured search strategy
 (breadth-first by default) and supports parallel execution. Each start receives
 a clone of the supplied initial state; implement `Kernel` when initial state
 must depend on the starting node. Columnar and implicit graphs also provide
-`search_with`, using their corresponding edge contexts.
+`search_with`, using their corresponding edge contexts. To track path depth in
+a transition, keep it in the state and increment it after each accepted edge.
 
 A kernel can return `Transition::Yield(state)` to emit a path and continue
 expanding it, or `Transition::Complete(state)` to emit it and stop that

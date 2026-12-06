@@ -171,13 +171,14 @@ impl<T> Graph<T> {
     }
 
     /// Breadth-first traversal, calling `visit` for each newly discovered node.
-    /// The callback receives the external source node, edge, and destination IDs.
+    /// The callback receives the external source node, edge, destination IDs,
+    /// and the destination's depth (the starting node is at depth zero).
     /// Nodes are visited once globally; the starting node has no incoming callback.
     pub fn bfs_with<'graph>(
         &'graph self,
         start: impl Into<OwnedGraphId>,
         max_depth: Option<usize>,
-        mut visit: impl FnMut(GraphId<'graph>, GraphId<'graph>, GraphId<'graph>),
+        mut visit: impl FnMut(GraphId<'graph>, GraphId<'graph>, GraphId<'graph>, usize),
     ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
         let start = start.into();
         let start = self.required_internal_node(start.as_ref())?;
@@ -197,6 +198,7 @@ impl<T> Graph<T> {
                         self.external_node(node),
                         self.external_edge(edge),
                         self.external_node(dest),
+                        depth + 1,
                     );
                     queue.push((dest, depth + 1));
                 }
@@ -239,13 +241,14 @@ impl<T> Graph<T> {
     }
 
     /// Depth-first traversal, calling `visit` for each newly discovered node.
-    /// The callback receives the external source node, edge, and destination IDs.
+    /// The callback receives the external source node, edge, destination IDs,
+    /// and the destination's depth (the starting node is at depth zero).
     /// Nodes are visited once globally; the starting node has no incoming callback.
     pub fn dfs_with<'graph>(
         &'graph self,
         start: impl Into<OwnedGraphId>,
         max_depth: Option<usize>,
-        mut visit: impl FnMut(GraphId<'graph>, GraphId<'graph>, GraphId<'graph>),
+        mut visit: impl FnMut(GraphId<'graph>, GraphId<'graph>, GraphId<'graph>, usize),
     ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
         let start = start.into();
         let start = self.required_internal_node(start.as_ref())?;
@@ -262,6 +265,7 @@ impl<T> Graph<T> {
                     self.external_node(src),
                     self.external_edge(edge),
                     self.external_node(node),
+                    depth,
                 );
             }
             order.push(self.external_node(node));
