@@ -1,3 +1,4 @@
+from array import array
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
@@ -76,7 +77,11 @@ class _LabeledTableBuilder:
         self.edge_dests = []
         self.edge_attrs = []
         self.edge_id_to_label = {} if track_edge_labels else None
+        # Directed edges keep their generated IDs across removals without a
+        # per-edge Python integer/dict; bidirectional edges use the label map.
+        self.edge_ids = None if track_edge_labels else array("Q")
         self.next_edge_label = 0
+        self.next_node_label = 0
         self.node_schema: dict[str, pl.DataType] = {}
         self.edge_schema: dict[str, pl.DataType] = {}
 
@@ -105,6 +110,16 @@ class _LabeledTableBuilder:
         self.edge_attrs.append(_attrs(attrs or {}, "edge"))
         if self.edge_id_to_label is not None:
             self.edge_id_to_label[edge_id] = label
+        else:
+            assert self.edge_ids is not None
+            self.edge_ids.append(cast(int, label))
+
+    def new_node_label(self) -> int:
+        while self.next_node_label in self.label_to_id:
+            self.next_node_label += 1
+        label = self.next_node_label
+        self.next_node_label += 1
+        return label
 
     def build(self) -> GraphTables:
         node_data = _rows_to_columns(self.node_attrs)
@@ -120,7 +135,11 @@ class _LabeledTableBuilder:
             if name not in edge_data:
                 edge_data[name] = [None] * len(self.edge_attrs)
                 edge_overrides[name] = dtype
-        edge_data[ID_COL] = list(range(len(self.edge_srcs)))
+        edge_data[ID_COL] = (
+            self.edge_ids
+            if self.edge_ids is not None
+            else list(range(len(self.edge_srcs)))
+        )
         edge_data[SRC_COL] = self.edge_srcs
         edge_data[DEST_COL] = self.edge_dests
         nodes = pl.DataFrame(node_data, schema_overrides=node_overrides)

@@ -25,6 +25,44 @@ use crate::{
 type StoreRef<'a, N, E> = &'a dyn GraphStore<Node = N, Edge = E>;
 
 impl Graph {
+    /// Iterate over node IDs and payloads in input order.
+    pub fn nodes(
+        &self,
+    ) -> impl Iterator<Item = Result<(GraphId<'_>, super::ArrowRow<'_>), crate::GraphError>> + '_
+    {
+        (0..self.node_count()).map(|id| {
+            Ok((
+                self.repo
+                    .external_node(id as NodeId)
+                    .expect("valid node ID"),
+                self.node_at(id as NodeId)?,
+            ))
+        })
+    }
+
+    /// Iterate over edge IDs, endpoints and payloads, grouped by source node.
+    pub fn edges(
+        &self,
+    ) -> impl Iterator<
+        Item = Result<
+            (GraphId<'_>, GraphId<'_>, GraphId<'_>, super::ArrowRow<'_>),
+            crate::GraphError,
+        >,
+    > + '_ {
+        (0..self.node_count()).flat_map(move |src| {
+            self.repo.outgoing(src as NodeId).map(move |(edge, dest)| {
+                Ok((
+                    self.repo.external_edge(edge).expect("valid edge ID"),
+                    self.repo
+                        .external_node(src as NodeId)
+                        .expect("valid source ID"),
+                    self.repo.external_node(dest).expect("valid destination ID"),
+                    self.edge_at(edge)?,
+                ))
+            })
+        })
+    }
+
     /// Read any in-memory node payload by internal ID.
     pub fn node_at(&self, id: NodeId) -> Result<super::ArrowRow<'_>, crate::GraphError> {
         if id as usize >= self.node_count() {

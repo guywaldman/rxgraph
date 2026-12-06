@@ -166,19 +166,19 @@ fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> AnyResult<()> {
         [(10_u64, ()), (20, ()), (30, ())],
         [(7, 20, 30, Weight(5)), (8, 10, 20, Weight(9))],
     )?;
-    graph.add_node(40_u64, ())?;
-    graph.add_edge(9_u64, 20_u64, 40_u64, Weight(11))?;
-    assert!(graph.add_edge(9_u64, 10_u64, 20_u64, Weight(99)).is_err());
-    assert!(graph.add_node(10_u64, ()).is_err());
+    graph.add_node(Some(40_u64.into()), ());
+    graph.add_edge(Some(9_u64.into()), 20_u64, 40_u64, Weight(11))?;
+    graph.add_edge(Some(9_u64.into()), 20_u64, 40_u64, Weight(12))?;
+    graph.add_node(Some(10_u64.into()), ());
     assert_eq!(graph.remove_edge(7_u64)?.unwrap().0, 5);
     assert_eq!(
         graph.search(Cost, SearchOptions::new([20_u64]))?.paths[0].state,
-        11
+        12
     );
     graph.remove_node(10_u64)?;
     assert_eq!(
         graph.search(Cost, SearchOptions::new([20_u64]))?.paths[0].state,
-        11
+        12
     );
     assert_eq!(graph.edge_count(), 1);
     Ok(())
@@ -187,9 +187,9 @@ fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> AnyResult<()> {
 #[test]
 fn empty_typed_graph_accepts_string_ids() -> AnyResult<()> {
     let mut graph = Graph::new::<(), Weight>()?;
-    graph.add_node("start", ())?;
-    graph.add_node("end", ())?;
-    graph.add_edge("route", "start", "end", Weight(7))?;
+    graph.add_node(Some("start".into()), ());
+    graph.add_node(Some("end".into()), ());
+    graph.add_edge(Some("route".into()), "start", "end", Weight(7))?;
     assert_eq!(
         graph.search(Cost, SearchOptions::new(["start"]))?.paths[0].state,
         7
@@ -200,7 +200,7 @@ fn empty_typed_graph_accepts_string_ids() -> AnyResult<()> {
         skip_edge: None,
     })?;
     assert!(index.reaches(&graph, 1, graph.internal_node_id("start").unwrap())?);
-    graph.add_node("other", ())?;
+    graph.add_node(Some("other".into()), ());
     assert!(index.reaches(&graph, 1, 0).is_err());
     Ok(())
 }

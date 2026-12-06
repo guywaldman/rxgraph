@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Mapping
+from array import array
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from os import PathLike, fspath
 from typing import Any, Self
@@ -21,11 +22,19 @@ from ._graph_tables import (
     normalize_table,
 )
 
+_AUTO_NODE = object()
+
 
 def _collect_stable(frame: pl.LazyFrame) -> pl.DataFrame:
     # Topology and payloads are collected separately and aligned by row position.
     # Polars 2's default streaming engine can reorder otherwise identical queries.
     return frame.collect(engine="in-memory")
+
+
+def _payload_frame(batch: Any) -> pl.DataFrame:
+    result = pl.from_arrow(batch)
+    # Polars 2 imports an Arrow record batch as a struct Series.
+    return result.struct.unnest() if isinstance(result, pl.Series) else result
 
 
 def export_api(namespace: dict[str, Any], native_module: Any) -> None:
@@ -116,6 +125,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             # Lazy payload sources. Set only by ``from_lazy``. ``None`` for eager graphs.
             self._lazy_nodes: pl.LazyFrame | None = None
             self._lazy_edges: pl.LazyFrame | None = None
+            self._parquet_paths: tuple[str, str] | None = None
             # Payload columns currently installed in the native graph (avoids re-projecting
             # the same columns across repeated searches).
             self._loaded_node_cols: frozenset[str] | None = None
@@ -148,13 +158,19 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 )
             return self._builder
 
-        def add_node(self, node: Hashable, **attrs: Any) -> None:
-            """Add a node or update an existing node's attributes."""
+        def add_node(self, node: Hashable = _AUTO_NODE, **attrs: Any) -> Hashable:
+            """Add a node and return its label; omit the label to generate one.
+
+            An existing label updates that node's attributes.
+            """
             builder = self._mutable_builder()
-            hash(node)
             validated = _attrs(attrs, "node")
+            if node is _AUTO_NODE:
+                node = builder.new_node_label()
+            hash(node)
             builder.add_node(node, validated)
             self._builder_dirty = True
+            return node
 
         def add_nodes_from(self, nodes: Iterable[NodeInput]) -> None:
             """Add nodes from labels or ``(label, attributes)`` pairs."""
@@ -169,9 +185,11 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             if parsed:
                 self._builder_dirty = True
 
-        def add_edge(self, src: Hashable, dest: Hashable, **attrs: Any) -> None:
-            """Add an edge, creating either endpoint if needed."""
+        def add_edge(self, src: Hashable, dest: Hashable, **attrs: Any) -> int:
+            """Add an edge and return its ID, creating either endpoint if needed."""
+            edge_id = self._mutable_builder().next_edge_label
             self.add_edges_from([(src, dest, attrs)])
+            return edge_id
 
         def add_edges_from(self, edges: Iterable[EdgeInput]) -> None:
             """Add edges from ``(src, dest)`` or ``(src, dest, attributes)`` tuples."""
@@ -260,6 +278,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             builder.edge_srcs = [builder.edge_srcs[i] for i in indices]
             builder.edge_dests = [builder.edge_dests[i] for i in indices]
             builder.edge_attrs = [builder.edge_attrs[i] for i in indices]
+            if builder.edge_ids is not None:
+                builder.edge_ids = array("Q", (builder.edge_ids[i] for i in indices))
             if builder.edge_id_to_label is not None:
                 builder.edge_id_to_label = {
                     new: builder.edge_id_to_label[old]
@@ -351,9 +371,84 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             graph._edge_id_to_label = None
             graph._lazy_nodes = None
             graph._lazy_edges = None
+            graph._parquet_paths = (
+                (fspath(nodes), fspath(edges)) if payloads == "lazy" else None
+            )
             graph._loaded_node_cols = None
             graph._loaded_edge_cols = None
             return graph
+
+        def nodes(self) -> Iterator[tuple[Hashable, dict[str, Any]]]:
+            """Iterate over ``(id, payload)`` pairs, loading lazy payloads in batches."""
+            if self._lazy_nodes is not None or self._parquet_paths is not None:
+                source = (
+                    self._lazy_nodes
+                    if self._lazy_nodes is not None
+                    else pl.scan_parquet(self._parquet_paths[0])
+                )
+
+                def rows():
+                    for batch in source.collect_batches():
+                        for row in batch.iter_rows(named=True):
+                            node = row.pop(ID_COL)
+                            yield node, row
+
+                return rows()
+            inner = self._inner
+            labels = self._id_to_label
+            payloads = _payload_frame(inner._node_payloads())
+            return (
+                (
+                    labels[node] if labels is not None else node,
+                    payloads.row(index, named=True) if payloads.width else {},
+                )
+                for index, node in inner._nodes()
+            )
+
+        def edges(
+            self,
+        ) -> Iterator[tuple[Hashable, Hashable, Hashable, dict[str, Any]]]:
+            """Iterate over ``(id, source, destination, payload)`` tuples.
+
+            Bidirectional graphs expose both traversable directions.
+            """
+            if self._lazy_edges is not None or self._parquet_paths is not None:
+                parquet = self._parquet_paths is not None
+                source = (
+                    self._lazy_edges
+                    if self._lazy_edges is not None
+                    else pl.scan_parquet(self._parquet_paths[1])
+                )
+
+                def rows():
+                    for batch in source.collect_batches():
+                        for row in batch.iter_rows(named=True):
+                            edge = row.pop(ID_COL)
+                            src = row.pop(
+                                "src_id" if parquet and "src_id" in row else SRC_COL
+                            )
+                            dest = row.pop(
+                                "dest_id" if parquet and "dest_id" in row else DEST_COL
+                            )
+                            if parquet:
+                                for name in (SRC_COL, "src_id", DEST_COL, "dest_id"):
+                                    row.pop(name, None)
+                            yield edge, src, dest, row
+
+                return rows()
+            inner = self._inner
+            labels = self._id_to_label
+            edge_labels = self._edge_id_to_label
+            payloads = _payload_frame(inner._edge_payloads())
+            return (
+                (
+                    edge_labels[edge] if edge_labels is not None else edge,
+                    labels[src] if labels is not None else src,
+                    labels[dest] if labels is not None else dest,
+                    payloads.row(index, named=True) if payloads.width else {},
+                )
+                for index, edge, src, dest in inner._edges()
+            )
 
         @property
         def node_count(self) -> int:

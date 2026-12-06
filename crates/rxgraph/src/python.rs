@@ -11,7 +11,7 @@ use pyo3::{
     prelude::*,
     types::{PyAny, PyDict, PyList, PyString, PyType},
 };
-use pyo3_arrow::PyTable;
+use pyo3_arrow::{PyRecordBatch, PyTable};
 use rayon::ThreadPoolBuilder;
 use std::{path::PathBuf, sync::Arc, thread, time::Duration};
 mod stream;
@@ -26,6 +26,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     initialize_rayon_pool();
 
     m.add_class::<PyGraph>()?;
+    m.add_class::<PyNodeIterator>()?;
+    m.add_class::<PyEdgeIterator>()?;
     m.add_class::<PyKernel>()?;
     m.add_class::<PySearchResult>()?;
     m.add_class::<PySearchStream>()?;
@@ -112,6 +114,77 @@ struct PyGraph {
     typed_cache: TypedPayloadCache,
 }
 
+fn python_id(py: Python<'_>, id: GraphId<'_>) -> PyResult<Py<PyAny>> {
+    match id {
+        GraphId::U64(id) => id.into_py_any(py),
+        GraphId::Str(id) => id.into_py_any(py),
+    }
+}
+
+#[pyclass(name = "_NodeIterator")]
+struct PyNodeIterator {
+    graph: Arc<Graph>,
+    index: usize,
+}
+
+#[pymethods]
+impl PyNodeIterator {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<(usize, Py<PyAny>)>> {
+        let Some(id) = self.graph.repo.external_node(self.index as u32) else {
+            return Ok(None);
+        };
+        let item = (self.index, python_id(py, id)?);
+        self.index += 1;
+        Ok(Some(item))
+    }
+}
+
+#[pyclass(name = "_EdgeIterator")]
+struct PyEdgeIterator {
+    graph: Arc<Graph>,
+    source: usize,
+    index: usize,
+}
+
+type PyEdgeRow = (u32, Py<PyAny>, Py<PyAny>, Py<PyAny>);
+
+#[pymethods]
+impl PyEdgeIterator {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyEdgeRow>> {
+        while self.source < self.graph.node_count() {
+            let (edges, destinations) = self.graph.repo.outgoing_slice(self.source as u32);
+            if let Some(&edge) = edges.get(self.index) {
+                let repo = &self.graph.repo;
+                let result = (
+                    edge,
+                    python_id(py, repo.external_edge(edge).expect("valid edge"))?,
+                    python_id(
+                        py,
+                        repo.external_node(self.source as u32)
+                            .expect("valid source"),
+                    )?,
+                    python_id(
+                        py,
+                        repo.external_node(destinations[self.index])
+                            .expect("valid destination"),
+                    )?,
+                );
+                self.index += 1;
+                return Ok(Some(result));
+            }
+            self.source += 1;
+            self.index = 0;
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Clone)]
 struct PyParquetPayloads {
     paths: ParquetPaths,
@@ -137,6 +210,25 @@ impl PyGraph {
 
 #[pymethods]
 impl PyGraph {
+    fn _nodes(&self) -> PyNodeIterator {
+        PyNodeIterator {
+            graph: Arc::clone(&self.inner),
+            index: 0,
+        }
+    }
+    fn _edges(&self) -> PyEdgeIterator {
+        PyEdgeIterator {
+            graph: Arc::clone(&self.inner),
+            source: 0,
+            index: 0,
+        }
+    }
+    fn _node_payloads(&self, py: Python<'_>) -> PyResult<Py<PyRecordBatch>> {
+        Py::new(py, PyRecordBatch::new(self.inner.node_payloads().clone()))
+    }
+    fn _edge_payloads(&self, py: Python<'_>) -> PyResult<Py<PyRecordBatch>> {
+        Py::new(py, PyRecordBatch::new(self.inner.edge_payloads().clone()))
+    }
     #[new]
     #[pyo3(signature = (nodes, edges))]
     fn new(nodes: PyTable, edges: PyTable) -> PyResult<Self> {

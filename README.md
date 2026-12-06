@@ -49,6 +49,20 @@ modified using `add_node`, `add_edge`, `remove_node`, and `remove_edge`.
 The native graph rebuilds on the next read after a change. `Graph` is directed
 and `DiGraph` adds reverse edges.
 
+```python
+graph = rxg.Graph()
+home = graph.add_node(name="Home")  # Returns a generated ID; a label can be supplied.
+airport = graph.add_node("airport", name="Airport")
+edge = graph.add_edge(home, airport, fare=12)  # Returns an edge ID.
+for node_id, payload in graph.nodes():
+    print(node_id, payload)
+for edge_id, source, destination, payload in graph.edges():
+    print(edge_id, source, destination, payload)
+```
+
+Iterators retain a snapshot of mutable graphs. Lazy graph payloads are read in
+batches as iteration advances. `DiGraph.edges()` includes both directions.
+
 For columnar data, pass Polars DataFrames to `Graph(nodes, edges)` or use
 `Graph.from_lazy` and `Graph.from_parquet`. Node tables require `id` and edge
 tables require `id`, `src`, and `dest`. Identity columns use unsigned integer
@@ -86,6 +100,31 @@ to the same kernel API.
 ```sh
 cargo run -p rxgraph --example parallel_bfs
 ```
+
+Mutable typed graphs can generate IDs or accept explicit IDs. Reusing an ID
+replaces its payload; for edges it also updates the endpoints.
+
+```rust
+use rxgraph::Graph;
+# fn main() -> Result<(), rxgraph::GraphError> {
+let mut graph = Graph::new::<&str, u32>()?;
+let home = graph.add_node(None, "Home");
+let airport = graph.add_node(Some(42_u64.into()), "Airport");
+let edge = graph.add_edge(None, home, airport, 12)?;
+for node in graph.nodes() {
+    let (id, payload) = node?;
+    println!("{id}: {payload}");
+}
+for edge in graph.edges() {
+    let (id, source, destination, payload) = edge?;
+    println!("{id}: {source} -> {destination}, {payload}");
+}
+# Ok(())
+# }
+```
+
+Rust iterators return per-item results so custom and lazy stores can report
+payload loading errors. Edge iteration is grouped by source node.
 
 ## More examples
 
