@@ -1,17 +1,54 @@
 //! Native payloads attached to a graph's compact topology.
 
+use std::marker::PhantomData;
 use std::result::Result;
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result as AnyResult};
 
-use super::{FirstResult, GraphStore, Kernel, OutgoingEdge, SearchResult};
+use super::{EdgeCtx, FirstResult, GraphStore, Kernel, OutgoingEdge, SearchResult, StartCtx};
 use crate::{
     EdgeId, Graph, GraphId, NodeId, OwnedGraphId, SearchOptions,
     traversal::{ownership::Owner, stream::TypedSearchStream},
 };
 
 type OutgoingRows = OnceLock<Vec<OnceLock<Vec<OutgoingEdge>>>>;
+
+pub(super) struct ClosureKernel<F, S, N, E, X> {
+    initial: S,
+    transition: F,
+    marker: PhantomData<fn(N, E) -> X>,
+}
+
+impl<F, S, N, E, X> ClosureKernel<F, S, N, E, X> {
+    pub(super) fn new(initial: S, transition: F) -> Self {
+        Self {
+            initial,
+            transition,
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<F, S, N, E, X> Kernel for ClosureKernel<F, S, N, E, X>
+where
+    S: Clone,
+    X: std::error::Error + Send + Sync + 'static,
+    F: Fn(&EdgeCtx<'_, '_, N, E, S>) -> Result<crate::Transition<S>, X>,
+{
+    type Node = N;
+    type Edge = E;
+    type State = S;
+    type Error = X;
+
+    fn initial_state(&self, _: &StartCtx<'_, N, E>) -> Result<S, X> {
+        Ok(self.initial.clone())
+    }
+
+    fn transition(&self, cx: &EdgeCtx<'_, '_, N, E, S>) -> Result<crate::Transition<S>, X> {
+        (self.transition)(cx)
+    }
+}
 
 #[doc(hidden)]
 pub struct Native<'a, P> {
@@ -227,6 +264,24 @@ where
     P::Node: Sync,
     P::Edge: Sync,
 {
+    /// Search using an initial state and transition function instead of a kernel type.
+    /// Each start receives a clone of `initial`; use [`Kernel`] when its initial
+    /// state depends on the starting node. `options` selects BFS or DFS.
+    #[allow(clippy::type_complexity)]
+    pub fn search_with<S, F, X>(
+        &self,
+        initial: S,
+        transition: F,
+        options: SearchOptions,
+    ) -> Result<SearchResult<'_, P::Node, P::Edge, S>, crate::SearchError<X>>
+    where
+        S: Clone + Send + Sync,
+        X: std::error::Error + Send + Sync + 'static,
+        F: Fn(&EdgeCtx<'_, '_, P::Node, P::Edge, S>) -> Result<crate::Transition<S>, X> + Sync,
+    {
+        self.search(ClosureKernel::new(initial, transition), options)
+    }
+
     /// Searches with a typed kernel. Returned paths borrow the payloads.
     #[allow(clippy::type_complexity)]
     pub fn search<K>(

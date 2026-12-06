@@ -170,6 +170,44 @@ impl<T> Graph<T> {
             .collect())
     }
 
+    /// Breadth-first traversal, calling `visit` for each newly discovered node.
+    /// The callback receives the external source node, edge, and destination IDs.
+    /// Nodes are visited once globally; the starting node has no incoming callback.
+    pub fn bfs_with<'graph>(
+        &'graph self,
+        start: impl Into<OwnedGraphId>,
+        max_depth: Option<usize>,
+        mut visit: impl FnMut(GraphId<'graph>, GraphId<'graph>, GraphId<'graph>),
+    ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
+        let start = start.into();
+        let start = self.required_internal_node(start.as_ref())?;
+        let mut seen = vec![false; self.node_count()];
+        let mut queue = vec![(start, 0usize)];
+        let mut index = 0;
+        seen[start as usize] = true;
+        while let Some(&(node, depth)) = queue.get(index) {
+            index += 1;
+            if max_depth.is_some_and(|limit| depth >= limit) {
+                continue;
+            }
+            for (edge, dest) in self.repo.outgoing(node) {
+                if !seen[dest as usize] {
+                    seen[dest as usize] = true;
+                    visit(
+                        self.external_node(node),
+                        self.external_edge(edge),
+                        self.external_node(dest),
+                    );
+                    queue.push((dest, depth + 1));
+                }
+            }
+        }
+        Ok(queue
+            .into_iter()
+            .map(|(node, _)| self.external_node(node))
+            .collect())
+    }
+
     /// Fast breadth-first traversal for integer-ID graphs.
     ///
     /// Returns `Ok(None)` when the graph uses string IDs or `start` is missing.
@@ -198,6 +236,46 @@ impl<T> Graph<T> {
             .into_iter()
             .map(|node| self.external_node(node))
             .collect())
+    }
+
+    /// Depth-first traversal, calling `visit` for each newly discovered node.
+    /// The callback receives the external source node, edge, and destination IDs.
+    /// Nodes are visited once globally; the starting node has no incoming callback.
+    pub fn dfs_with<'graph>(
+        &'graph self,
+        start: impl Into<OwnedGraphId>,
+        max_depth: Option<usize>,
+        mut visit: impl FnMut(GraphId<'graph>, GraphId<'graph>, GraphId<'graph>),
+    ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
+        let start = start.into();
+        let start = self.required_internal_node(start.as_ref())?;
+        let mut seen = vec![false; self.node_count()];
+        let mut stack = vec![(start, 0usize, None)];
+        let mut order = Vec::new();
+        while let Some((node, depth, incoming)) = stack.pop() {
+            if seen[node as usize] {
+                continue;
+            }
+            seen[node as usize] = true;
+            if let Some((src, edge)) = incoming {
+                visit(
+                    self.external_node(src),
+                    self.external_edge(edge),
+                    self.external_node(node),
+                );
+            }
+            order.push(self.external_node(node));
+            if max_depth.is_some_and(|limit| depth >= limit) {
+                continue;
+            }
+            let (edges, dests) = self.repo.outgoing_slice(node);
+            for (&edge, &dest) in edges.iter().zip(dests).rev() {
+                if !seen[dest as usize] {
+                    stack.push((dest, depth + 1, Some((node, edge))));
+                }
+            }
+        }
+        Ok(order)
     }
 
     /// Fast depth-first traversal for integer-ID graphs.
@@ -507,6 +585,12 @@ impl<T> Graph<T> {
         self.repo
             .external_node(node)
             .expect("internal node must map to external id")
+    }
+
+    fn external_edge(&self, edge: crate::EdgeId) -> GraphId<'_> {
+        self.repo
+            .external_edge(edge)
+            .expect("internal edge must map to external id")
     }
 
     #[cfg(any(feature = "python", test))]

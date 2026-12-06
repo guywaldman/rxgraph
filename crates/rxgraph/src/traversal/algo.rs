@@ -33,6 +33,27 @@ pub trait SearchKernel: sealed::Sealed {
 }
 
 impl Graph {
+    /// Search using an initial state and transition function instead of a kernel type.
+    /// Each start receives a clone of `initial`; `options` selects BFS or DFS.
+    pub fn search_with<S, F>(
+        &self,
+        initial: S,
+        transition: F,
+        options: SearchOptions,
+    ) -> Result<SearchResult<'_, S>, crate::GraphError>
+    where
+        S: Clone + Send + Sync,
+        F: Fn(&EdgeCtx<'_, S>) -> Result<Transition<S>, crate::GraphError> + Sync,
+    {
+        self.search(
+            ClosureKernel {
+                initial,
+                transition,
+            },
+            options,
+        )
+    }
+
     /// Searches from the configured start nodes with a Rust or DSL kernel.
     ///
     /// Returned paths use external graph IDs. Rust kernels are statically
@@ -52,6 +73,27 @@ impl Graph {
         options: SearchOptions,
     ) -> Result<FirstResult<'_, K::State>, crate::GraphError> {
         Ok(self.search(kernel, options.first())?.into_first())
+    }
+}
+
+struct ClosureKernel<F, S> {
+    initial: S,
+    transition: F,
+}
+
+impl<F, S> Kernel for ClosureKernel<F, S>
+where
+    S: Clone,
+    F: Fn(&EdgeCtx<'_, S>) -> Result<Transition<S>, crate::GraphError>,
+{
+    type State = S;
+
+    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<S, crate::GraphError> {
+        Ok(self.initial.clone())
+    }
+
+    fn transition(&self, cx: &EdgeCtx<'_, S>) -> Result<Transition<S>, crate::GraphError> {
+        (self.transition)(cx)
     }
 }
 

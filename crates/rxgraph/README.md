@@ -42,6 +42,39 @@ other limits through `SearchOptions`. `search_first` returns the shallowest
 matching path in stable order. For topology queries use `bfs`, `dfs`,
 `shortest_path`, degree methods, and `weakly_connected_components`.
 
+Use `bfs_with` or `dfs_with` to observe the edges that discover nodes. These
+are ordinary traversals: nodes are visited once globally.
+
+```rust,ignore
+graph.bfs_with("home", None, |src, edge, dest| {
+    println!("{src} --{edge}--> {dest}");
+})?;
+```
+
+For a path search with a closure, typed graphs also offer `search_with`:
+
+```rust,ignore
+let result = graph.search_with(
+    0_u32,
+    |cx| -> Result<_, rxgraph::GraphError> {
+        let cost = cx.state() + cx.edge()?.cost;
+        Ok(if cost > 100 {
+            Transition::Reject
+        } else {
+            Transition::Yield(cost)
+        })
+    },
+    SearchOptions::new(["home"]),
+)?;
+```
+
+Unlike `bfs_with` and `dfs_with`, `search_with` enumerates paths, and its
+revisit and other limits apply per path. It uses the configured search strategy
+(breadth-first by default) and supports parallel execution. Each start receives
+a clone of the supplied initial state; implement `Kernel` when initial state
+must depend on the starting node. Columnar and implicit graphs also provide
+`search_with`, using their corresponding edge contexts.
+
 A kernel can return `Transition::Yield(state)` to emit a path and continue
 expanding it, or `Transition::Complete(state)` to emit it and stop that
 branch. For DSL searches, `.with_emit(expression)` provides the same behavior;

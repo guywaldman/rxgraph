@@ -123,6 +123,28 @@ where
         )
     }
 
+    /// Search using an initial state and transition function instead of a kernel type.
+    /// Each start receives a clone of `initial`.
+    #[allow(clippy::type_complexity)]
+    pub fn search_with<S, T, X>(
+        &self,
+        starts: impl IntoIterator<Item = N>,
+        initial: S,
+        transition: T,
+        options: SearchOptions,
+    ) -> Result<SearchResult<'_, N, E, S>, SearchError<X>>
+    where
+        S: Clone,
+        X: std::error::Error + Send + Sync + 'static,
+        T: Fn(&super::EdgeCtx<'_, '_, N, E, S>) -> Result<crate::Transition<S>, X>,
+    {
+        self.search(
+            starts,
+            super::payload::ClosureKernel::new(initial, transition),
+            options,
+        )
+    }
+
     /// Find the first path in breadth-first order.
     #[allow(clippy::type_complexity)]
     pub fn search_first<K>(
