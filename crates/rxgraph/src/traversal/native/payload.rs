@@ -8,7 +8,7 @@ use anyhow::{Context, Result as AnyResult};
 
 use super::{EdgeCtx, FirstResult, GraphStore, Kernel, OutgoingEdge, SearchResult, StartCtx};
 use crate::{
-    EdgeId, Graph, GraphId, NodeId, OwnedGraphId, SearchOptions,
+    Edge, EdgeId, Graph, GraphId, Node, NodeId, OwnedGraphId, SearchOptions,
     traversal::{ownership::Owner, stream::TypedSearchStream},
 };
 
@@ -94,14 +94,15 @@ impl<P: GraphStore> Graph<Native<'_, P>> {
     /// Iterate over node IDs and payloads in input order. Payloads are loaded on demand.
     pub fn nodes(
         &self,
-    ) -> impl Iterator<Item = Result<(GraphId<'_>, &P::Node), crate::GraphError>> + '_ {
+    ) -> impl Iterator<Item = Result<Node<'_, &P::Node>, crate::GraphError>> + '_ {
         (0..self.node_count()).map(|id| {
-            Ok((
-                self.repo
+            Ok(Node {
+                id: self
+                    .repo
                     .external_node(id as NodeId)
                     .expect("valid node ID"),
-                self.data.payloads.node(id as NodeId)?,
-            ))
+                payload: self.data.payloads.node(id as NodeId)?,
+            })
         })
     }
 
@@ -109,19 +110,18 @@ impl<P: GraphStore> Graph<Native<'_, P>> {
     /// Payloads are loaded on demand.
     pub fn edges(
         &self,
-    ) -> impl Iterator<
-        Item = Result<(GraphId<'_>, GraphId<'_>, GraphId<'_>, &P::Edge), crate::GraphError>,
-    > + '_ {
+    ) -> impl Iterator<Item = Result<Edge<'_, &P::Edge>, crate::GraphError>> + '_ {
         (0..self.node_count()).flat_map(move |src| {
             self.repo.outgoing(src as NodeId).map(move |(edge, dest)| {
-                Ok((
-                    self.repo.external_edge(edge).expect("valid edge ID"),
-                    self.repo
+                Ok(Edge {
+                    id: self.repo.external_edge(edge).expect("valid edge ID"),
+                    source: self
+                        .repo
                         .external_node(src as NodeId)
                         .expect("valid source ID"),
-                    self.repo.external_node(dest).expect("valid destination ID"),
-                    self.data.payloads.edge(edge)?,
-                ))
+                    destination: self.repo.external_node(dest).expect("valid destination ID"),
+                    payload: self.data.payloads.edge(edge)?,
+                })
             })
         })
     }

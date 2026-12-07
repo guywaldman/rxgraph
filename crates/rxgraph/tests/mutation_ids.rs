@@ -38,11 +38,13 @@ fn iterators_read_payloads_on_demand_and_propagate_errors() -> Result<(), GraphE
     };
     let graph = topology.with_store(store)?;
     let mut nodes = graph.nodes();
-    assert_eq!(nodes.next().unwrap()?, (GraphId::U64(10), &42));
+    let node = nodes.next().unwrap()?;
+    assert_eq!((node.id, node.payload), (GraphId::U64(10), &42));
     assert!(nodes.next().unwrap().is_err());
     let mut edges = graph.edges();
+    let edge = edges.next().unwrap()?;
     assert_eq!(
-        edges.next().unwrap()?,
+        (edge.id, edge.source, edge.destination, edge.payload),
         (GraphId::U64(5), GraphId::U64(20), GraphId::U64(10), &7)
     );
     assert_eq!(graph.node_count(), 3);
@@ -62,7 +64,10 @@ fn iterators_expose_current_topology_and_payloads() -> Result<(), GraphError> {
     )?;
     graph.add_edge(Some(7_u64.into()), 2_u64, 1_u64, 300)?;
     assert_eq!(
-        graph.nodes().collect::<Result<Vec<_>, _>>()?,
+        graph
+            .nodes()
+            .map(|node| node.map(|node| (node.id, node.payload)))
+            .collect::<Result<Vec<_>, _>>()?,
         vec![
             (GraphId::U64(1), &"one"),
             (GraphId::U64(2), &"two"),
@@ -70,7 +75,10 @@ fn iterators_expose_current_topology_and_payloads() -> Result<(), GraphError> {
         ]
     );
     assert_eq!(
-        graph.edges().collect::<Result<Vec<_>, _>>()?,
+        graph
+            .edges()
+            .map(|edge| edge.map(|edge| (edge.id, edge.source, edge.destination, edge.payload)))
+            .collect::<Result<Vec<_>, _>>()?,
         vec![
             (GraphId::U64(7), GraphId::U64(2), GraphId::U64(1), &300),
             (GraphId::U64(8), GraphId::U64(2), GraphId::U64(2), &200)

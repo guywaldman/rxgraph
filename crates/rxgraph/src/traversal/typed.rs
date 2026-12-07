@@ -52,6 +52,24 @@ pub struct ArrowRow<'a> {
     row: usize,
 }
 
+impl std::fmt::Debug for ArrowRow<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut map = f.debug_map();
+        for (field, column) in self
+            .batch
+            .schema_ref()
+            .fields()
+            .iter()
+            .zip(self.batch.columns())
+        {
+            let value = arrow::util::display::array_value_to_string(column.as_ref(), self.row)
+                .unwrap_or_else(|error| format!("<error: {error}>"));
+            map.entry(&field.name(), &value);
+        }
+        map.finish()
+    }
+}
+
 impl<'a> ArrowRow<'a> {
     /// Builds a row view over `batch[row]`.
     pub fn new(batch: &'a RecordBatch, row: usize) -> Self {

@@ -90,6 +90,18 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 **({"emit": self.emit} if self.emit is not None else {}),
             )
 
+    @dataclass
+    class Node:
+        id: Hashable
+        payload: dict[str, Any]
+
+    @dataclass
+    class Edge:
+        id: Hashable
+        source: Hashable
+        destination: Hashable
+        payload: dict[str, Any]
+
     class Graph:
         """Arrow-backed directed graph."""
 
@@ -378,8 +390,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             graph._loaded_edge_cols = None
             return graph
 
-        def nodes(self) -> Iterator[tuple[Hashable, dict[str, Any]]]:
-            """Iterate over ``(id, payload)`` pairs, loading lazy payloads in batches."""
+        def nodes(self) -> Iterator[Node]:
+            """Iterate over nodes, loading lazy payloads in batches."""
             if self._lazy_nodes is not None or self._parquet_paths is not None:
                 source = (
                     self._lazy_nodes
@@ -391,14 +403,14 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                     for batch in source.collect_batches():
                         for row in batch.iter_rows(named=True):
                             node = row.pop(ID_COL)
-                            yield node, row
+                            yield Node(node, row)
 
                 return rows()
             inner = self._inner
             labels = self._id_to_label
             payloads = _payload_frame(inner._node_payloads())
             return (
-                (
+                Node(
                     labels[node] if labels is not None else node,
                     payloads.row(index, named=True) if payloads.width else {},
                 )
@@ -407,8 +419,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
         def edges(
             self,
-        ) -> Iterator[tuple[Hashable, Hashable, Hashable, dict[str, Any]]]:
-            """Iterate over ``(id, source, destination, payload)`` tuples.
+        ) -> Iterator[Edge]:
+            """Iterate over edges.
 
             Bidirectional graphs expose both traversable directions.
             """
@@ -433,7 +445,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                             if parquet:
                                 for name in (SRC_COL, "src_id", DEST_COL, "dest_id"):
                                     row.pop(name, None)
-                            yield edge, src, dest, row
+                            yield Edge(edge, src, dest, row)
 
                 return rows()
             inner = self._inner
@@ -441,7 +453,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             edge_labels = self._edge_id_to_label
             payloads = _payload_frame(inner._edge_payloads())
             return (
-                (
+                Edge(
                     edge_labels[edge] if edge_labels is not None else edge,
                     labels[src] if labels is not None else src,
                     labels[dest] if labels is not None else dest,
@@ -449,6 +461,38 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 )
                 for index, edge, src, dest in inner._edges()
             )
+
+        def __repr__(self) -> str:
+            return f"{type(self).__name__}(nodes={self.node_count}, edges={self.edge_count})"
+
+        def to_dot(self) -> str:
+            """Return Graphviz DOT with node labels and edge IDs as labels."""
+
+            def quote(value: Any) -> str:
+                return (
+                    str(value)
+                    .replace("\\", "\\\\")
+                    .replace('"', '\\"')
+                    .replace("\n", "\\n")
+                    .replace("\r", "\\r")
+                )
+
+            inner = self._inner
+            labels = self._id_to_label
+            edge_labels = self._edge_id_to_label
+            node_indices = {}
+            lines = ["digraph {"]
+            for index, node in inner._nodes():
+                node_indices[node] = index
+                label = labels[node] if labels is not None else node
+                lines.append(f'    n{index} [label="{quote(label)}"];')
+            for _, edge, src, dest in inner._edges():
+                label = edge_labels[edge] if edge_labels is not None else edge
+                lines.append(
+                    f"    n{node_indices[src]} -> n{node_indices[dest]} "
+                    f'[label="{quote(label)}"];'
+                )
+            return "\n".join([*lines, "}", ""])
 
         @property
         def node_count(self) -> int:
@@ -1072,8 +1116,13 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
     def _payload_projection(cols: frozenset[str]) -> list[str]:
         return sorted(cols) or [ID_COL]
 
+    Node.__qualname__ = "Node"
+    Edge.__qualname__ = "Edge"
+
     for cls in (
         Kernel,
+        Node,
+        Edge,
         Graph,
         DiGraph,
         SearchPath,
@@ -1083,6 +1132,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         cls.__module__ = module_name
 
     api = {
+        "Node": Node,
+        "Edge": Edge,
         "Graph": Graph,
         "DiGraph": DiGraph,
         "Kernel": Kernel,

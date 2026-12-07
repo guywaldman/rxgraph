@@ -54,14 +54,15 @@ graph = rxg.Graph()
 home = graph.add_node(name="Home")  # Returns a generated ID; a label can be supplied.
 airport = graph.add_node("airport", name="Airport")
 edge = graph.add_edge(home, airport, fare=12)  # Returns an edge ID.
-for node_id, payload in graph.nodes():
-    print(node_id, payload)
-for edge_id, source, destination, payload in graph.edges():
-    print(edge_id, source, destination, payload)
+for node in graph.nodes():
+    print(node)
+for edge in graph.edges():
+    print(edge)
 ```
 
 Iterators retain a snapshot of mutable graphs. Lazy graph payloads are read in
 batches as iteration advances. `DiGraph.edges()` includes both directions.
+Use `graph.to_dot()` for a Graphviz DOT representation labeled with node and edge IDs.
 
 For columnar data, pass Polars DataFrames to `Graph(nodes, edges)` or use
 `Graph.from_lazy` and `Graph.from_parquet`. Node tables require `id` and edge
@@ -112,16 +113,17 @@ let home = graph.add_node(None, "Home");
 let airport = graph.add_node(Some(42_u64.into()), "Airport");
 let edge = graph.add_edge(None, home, airport, 12)?;
 for node in graph.nodes() {
-    let (id, payload) = node?;
-    println!("{id}: {payload}");
+    println!("{}", node?);
 }
 for edge in graph.edges() {
-    let (id, source, destination, payload) = edge?;
-    println!("{id}: {source} -> {destination}, {payload}");
+    println!("{}", edge?);
 }
 # Ok(())
 # }
 ```
+
+Use `format!("{}", graph.dot())` to export topology as Graphviz DOT. Node and
+edge labels are their external IDs; formatting does not load payloads.
 
 Rust iterators return per-item results so custom and lazy stores can report
 payload loading errors. Edge iteration is grouped by source node.

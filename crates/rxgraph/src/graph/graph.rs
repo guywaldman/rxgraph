@@ -10,7 +10,7 @@
 //! enumeration lives in [`Graph::search`](Self::search), implemented by the
 //! traversal module.
 
-use std::result::Result;
+use std::{fmt, result::Result};
 use std::{path::PathBuf, sync::Arc};
 
 #[cfg(any(feature = "python", test))]
@@ -28,7 +28,112 @@ pub struct Graph<T = ()> {
     pub(crate) data: T,
 }
 
+/// A node and its payload, returned by [`Graph::nodes`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node<'a, P> {
+    /// Node ID.
+    pub id: GraphId<'a>,
+    /// Node payload.
+    pub payload: P,
+}
+
+/// An edge and its payload, returned by [`Graph::edges`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edge<'a, P> {
+    /// Edge ID.
+    pub id: GraphId<'a>,
+    /// Source node ID.
+    pub source: GraphId<'a>,
+    /// Destination node ID.
+    pub destination: GraphId<'a>,
+    /// Edge payload.
+    pub payload: P,
+}
+
+impl<P: fmt::Debug> fmt::Display for Node<'_, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Node(id={}, payload={:?})", self.id, self.payload)
+    }
+}
+
+impl<P: fmt::Debug> fmt::Display for Edge<'_, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Edge(id={}, source={}, destination={}, payload={:?})",
+            self.id, self.source, self.destination, self.payload
+        )
+    }
+}
+
+/// A Graphviz DOT view of a graph's topology and external IDs.
+pub struct Dot<'a, T>(&'a Graph<T>);
+
+impl<T> fmt::Debug for Graph<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Graph")
+            .field("node_count", &self.node_count())
+            .field("edge_count", &self.edge_count())
+            .finish()
+    }
+}
+
+fn dot_label(f: &mut fmt::Formatter<'_>, id: GraphId<'_>) -> fmt::Result {
+    let label = match id {
+        GraphId::U64(value) => value.to_string(),
+        GraphId::Str(value) => value.to_owned(),
+    };
+    for ch in label.chars() {
+        match ch {
+            '\\' => f.write_str("\\\\")?,
+            '"' => f.write_str("\\\"")?,
+            '\n' => f.write_str("\\n")?,
+            '\r' => f.write_str("\\r")?,
+            _ => write!(f, "{ch}")?,
+        }
+    }
+    Ok(())
+}
+
+impl<T> fmt::Display for Dot<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let graph = self.0;
+        writeln!(f, "digraph {{")?;
+        for node in 0..graph.node_count() {
+            write!(f, "    n{node} [label=\"")?;
+            dot_label(
+                f,
+                graph
+                    .repo
+                    .external_node(node as NodeId)
+                    .expect("valid node ID"),
+            )?;
+            writeln!(f, "\"];")?;
+        }
+        for source in 0..graph.node_count() {
+            for (edge, dest) in graph.repo.outgoing(source as NodeId) {
+                write!(f, "    n{source} -> n{dest} [label=\"")?;
+                dot_label(f, graph.repo.external_edge(edge).expect("valid edge ID"))?;
+                writeln!(f, "\"];")?;
+            }
+        }
+        f.write_str("}\n")
+    }
+}
+
+impl<T> fmt::Debug for Dot<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
 impl<T> Graph<T> {
+    /// Format the graph topology as Graphviz DOT, labeling nodes and edges by ID.
+    /// Payloads are not loaded. Parallel edges and self-loops are preserved.
+    pub fn dot(&self) -> Dot<'_, T> {
+        Dot(self)
+    }
+
     /// Returns graph-local derived data for `(T, key)`, computing it on first use.
     ///
     /// Calls for the same key and type share one successful initialization;

@@ -5,12 +5,24 @@ from typing import Any, Literal, Self, TypeVar
 
 from polars import DataFrame, Expr, LazyFrame, col as col, lit as lit
 
-Node = TypeVar("Node", bound=Hashable)
+NodeLabel = TypeVar("NodeLabel", bound=Hashable)
 GraphId = int | str
 
 def rayon_thread_count() -> int:
     """Return the Rayon worker thread count used by rxgraph."""
     ...
+
+@dataclass
+class Node:
+    id: Hashable
+    payload: dict[str, Any]
+
+@dataclass
+class Edge:
+    id: Hashable
+    source: Hashable
+    destination: Hashable
+    payload: dict[str, Any]
 
 class Graph:
     """Arrow-backed directed graph."""
@@ -30,25 +42,29 @@ class Graph:
 
     def add_node(self, node: Hashable = ..., **attrs: Any) -> Hashable: ...
     def add_nodes_from(
-        self, nodes: Iterable[Node | tuple[Node, Mapping[str, Any]]]
+        self, nodes: Iterable[NodeLabel | tuple[NodeLabel, Mapping[str, Any]]]
     ) -> None: ...
     def add_edge(self, src: Hashable, dest: Hashable, **attrs: Any) -> int: ...
     def add_edges_from(
         self,
-        edges: Iterable[tuple[Node, Node] | tuple[Node, Node, Mapping[str, Any]]],
+        edges: Iterable[
+            tuple[NodeLabel, NodeLabel] | tuple[NodeLabel, NodeLabel, Mapping[str, Any]]
+        ],
     ) -> None: ...
     def remove_node(self, node: Hashable) -> None: ...
     def remove_edge(self, src: Hashable, dest: Hashable) -> None: ...
-    def nodes(self) -> Iterator[tuple[Hashable, dict[str, Any]]]: ...
+    def nodes(self) -> Iterator[Node]: ...
     def edges(
         self,
-    ) -> Iterator[tuple[Hashable, Hashable, Hashable, dict[str, Any]]]: ...
+    ) -> Iterator[Edge]: ...
     @classmethod
     def from_edges(
         cls,
-        edges: Iterable[tuple[Node, Node] | tuple[Node, Node, Mapping[str, Any]]],
+        edges: Iterable[
+            tuple[NodeLabel, NodeLabel] | tuple[NodeLabel, NodeLabel, Mapping[str, Any]]
+        ],
         *,
-        nodes: Iterable[Node | tuple[Node, Mapping[str, Any]]] | None = None,
+        nodes: Iterable[NodeLabel | tuple[NodeLabel, Mapping[str, Any]]] | None = None,
     ) -> Self:
         """Build a directed graph from Python node labels and edge tuples."""
         ...
@@ -75,6 +91,7 @@ class Graph:
         """Build a file-backed graph from Parquet node and edge tables."""
         ...
 
+    def to_dot(self) -> str: ...
     @property
     def node_count(self) -> int: ...
     @property
@@ -221,9 +238,11 @@ class DiGraph(Graph):
     @classmethod
     def from_edges(
         cls,
-        edges: Iterable[tuple[Node, Node] | tuple[Node, Node, Mapping[str, Any]]],
+        edges: Iterable[
+            tuple[NodeLabel, NodeLabel] | tuple[NodeLabel, NodeLabel, Mapping[str, Any]]
+        ],
         *,
-        nodes: Iterable[Node | tuple[Node, Mapping[str, Any]]] | None = None,
+        nodes: Iterable[NodeLabel | tuple[NodeLabel, Mapping[str, Any]]] | None = None,
     ) -> Self:
         """Build a bidirectional graph from Python node labels and edge tuples."""
         ...
