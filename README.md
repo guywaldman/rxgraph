@@ -120,6 +120,46 @@ edge labels are their external IDs; formatting does not load payloads.
 Rust iterators return per-item results so custom and lazy stores can report
 payload loading errors. Edge iteration is grouped by source node.
 
+## Petgraph benchmarks
+
+Serial Rust topology operations on an Apple M3 Max (128 GiB), using Rust
+1.100.0, rxgraph at `0d093a9`, and petgraph 0.8.3. Each graph has 50,000
+nodes: the chain has 49,999 directed edges; the branching graph has 198,898,
+with forward edges at offsets 1, 7, 97, and 997. Times are medians of 31
+interleaved release-mode runs after three warmups.
+
+| Operation | Chain rxgraph | Chain petgraph | Branching rxgraph | Branching petgraph |
+| --- | ---: | ---: | ---: | ---: |
+| Build and drop | 3.149 ms | 0.152 ms | 9.612 ms | 0.355 ms |
+| BFS | 0.379 ms | 0.251 ms | 0.328 ms | 0.642 ms |
+| DFS | 0.303 ms | 0.242 ms | 0.741 ms | 0.754 ms |
+| Shortest path, BFS | 0.452 ms | 0.293 ms | 0.293 ms | 0.339 ms |
+| Shortest path, petgraph `astar` | 0.413 ms | 3.636 ms | 0.332 ms | 7.011 ms |
+| Total degrees, warm | 0.058 ms | 0.080 ms | 0.060 ms | 0.294 ms |
+
+Both libraries use the same numeric node and edge IDs. Building rxgraph
+validates IDs and constructs its compact topology; the Petgraph build reserves
+capacity and inserts prevalidated nodes and edges. Timed builds include drop.
+Traversals materialize rxgraph's graph IDs and Petgraph's node weights;
+conversion for validation happens outside the timer. BFS and DFS may visit
+nodes in different orders. The benchmark checks visited sets, valid shortest
+paths of equal length, and degree values. Searches run from node 0 to the final
+node where applicable. Petgraph's shortest-path BFS is a small implementation
+over its adjacency API; its `astar` case uses unit costs
+and a zero heuristic. Warm degree queries use rxgraph's cached degrees, while
+Petgraph counts both incoming and outgoing neighbors on each call. These two
+graph shapes are not representative of every workload.
+
+Run the comparison and emit raw samples as JSON:
+
+```sh
+RXGRAPH_PETGRAPH_RUNS=31 cargo bench -p rxgraph --bench petgraph_comparison > petgraph-results.json
+```
+
+The [benchmark source](crates/rxgraph/benches/petgraph_comparison.rs) and
+[recorded samples](benches/petgraph-results.json) include the inputs and results.
+Set `RXGRAPH_PETGRAPH_NODES` to change the graph size.
+
 ## More examples
 
 - [Custom parallel BFS with Rust payloads](crates/rxgraph/examples/parallel_bfs.rs)
