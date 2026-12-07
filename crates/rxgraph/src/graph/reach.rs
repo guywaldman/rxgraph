@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, result::Result, sync::Arc};
 
-use super::{EdgeId, Graph, NodeId};
+use super::{EdgeIndex, Graph, NodeIndex};
 
 /// Groups of possible ending nodes and an optional topology-only edge filter.
 ///
@@ -12,8 +12,8 @@ use super::{EdgeId, Graph, NodeId};
 /// consults the index. Targets are reachable from themselves by a zero-edge path.
 #[derive(Default)]
 pub struct ReachSpec<'a> {
-    pub sets: Vec<(u32, Vec<NodeId>)>,
-    pub skip_edge: Option<&'a (dyn Fn(EdgeId) -> bool + Sync)>,
+    pub sets: Vec<(u32, Vec<NodeIndex>)>,
+    pub skip_edge: Option<&'a (dyn Fn(EdgeIndex) -> bool + Sync)>,
 }
 
 enum ReachStorage {
@@ -36,7 +36,7 @@ enum ReachStorage {
 pub struct ReachIndex {
     identity: Arc<()>,
     node_count: usize,
-    targets: Vec<(u32, Vec<NodeId>)>,
+    targets: Vec<(u32, Vec<NodeIndex>)>,
     positions: HashMap<u32, usize>,
     storage: ReachStorage,
 }
@@ -63,7 +63,7 @@ impl<T> Graph<T> {
 
         let skipped = spec.skip_edge.map(|skip| {
             (0..self.edge_count())
-                .map(|edge| skip(edge as EdgeId))
+                .map(|edge| skip(edge as EdgeIndex))
                 .collect::<Vec<_>>()
         });
         let mut visited = vec![0_usize; self.node_count()];
@@ -138,7 +138,11 @@ impl<T> Graph<T> {
 impl ReachIndex {
     /// Returns the distinct, sorted internal targets in a named group.
     /// Errors if the index belongs to another graph or the group is unknown.
-    pub fn targets<T>(&self, graph: &Graph<T>, group: u32) -> Result<&[NodeId], crate::GraphError> {
+    pub fn targets<T>(
+        &self,
+        graph: &Graph<T>,
+        group: u32,
+    ) -> Result<&[NodeIndex], crate::GraphError> {
         self.validate_graph(graph)?;
         let position = self
             .positions
@@ -153,7 +157,7 @@ impl ReachIndex {
         &self,
         graph: &Graph<T>,
         group: u32,
-        node: NodeId,
+        node: NodeIndex,
     ) -> Result<bool, crate::GraphError> {
         self.validate_graph(graph)?;
         if node as usize >= self.node_count {
@@ -236,8 +240,8 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(graph.internal_node_id(14_u64), Some(4));
-        assert_eq!(graph.internal_node_id(99_u64), None);
+        assert_eq!(graph.node_index(14_u64), Some(4));
+        assert_eq!(graph.node_index(99_u64), None);
         assert_eq!(index.targets(&graph, 42).unwrap(), [4].as_slice());
         assert!(index.targets(&graph, 8).is_err());
         assert!(index.targets(&self::graph(), 42).is_err());

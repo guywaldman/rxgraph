@@ -51,7 +51,7 @@ def test_mutable_attributes_reach_search_and_node_updates():
 
 
 def test_bidirectional_edges_and_parallel_edges():
-    graph = rxg.DiGraph()
+    graph = rxg.BidirectionalGraph()
     graph.add_node("isolated")
     graph.add_edges_from([("a", "b"), ("b", "c"), ("b", "c")])
     assert graph.node_count == 4
@@ -70,7 +70,7 @@ def test_stream_keeps_snapshot_when_graph_changes(after_first_pull):
     options = dict(
         start_nodes=["a"],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 10, "target": "t"},
+        params={"weight_col": "cost", "budget": 10, "target": graph.node_id("t")},
         parallel=False,
     )
     stream = graph.search_batches(**options, batch_size=1)
@@ -116,7 +116,7 @@ def test_tuple_labels_and_duplicate_nodes():
     assert graph.shortest_path(label, "end") == [label, "end"]
 
 
-@pytest.mark.parametrize("graph_type", [rxg.Graph, rxg.DiGraph])
+@pytest.mark.parametrize("graph_type", [rxg.Graph, rxg.BidirectionalGraph])
 def test_from_edges_graph_supports_mutation(graph_type):
     graph = graph_type.from_edges([("a", "b")])
     graph.add_node("c")
@@ -130,7 +130,7 @@ def test_from_edges_graph_supports_mutation(graph_type):
 
 
 def test_bidirectional_removal_keeps_parallel_edges_distinct():
-    graph = rxg.DiGraph.from_edges([("a", "b"), ("a", "b")])
+    graph = rxg.BidirectionalGraph.from_edges([("a", "b"), ("a", "b")])
     graph.remove_edge("a", "b")
     graph.add_edge("b", "c")
     graph.remove_edge("b", "a")
@@ -143,7 +143,7 @@ def test_removing_node_preserves_existing_stream_snapshot():
     options = dict(
         start_nodes=["a"],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 10, "target": "t"},
+        params={"weight_col": "cost", "budget": 10, "target": graph.node_id("t")},
         parallel=False,
     )
     stream = graph.search_batches(**options, batch_size=1)

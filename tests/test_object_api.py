@@ -21,7 +21,7 @@ def test_from_edges_algorithms_return_labels() -> None:
 
 
 def test_digraph_from_edges_traverses_both_directions() -> None:
-    graph = rxg.DiGraph.from_edges(
+    graph = rxg.BidirectionalGraph.from_edges(
         [("a", "b"), ("b", "c")],
         nodes=["a", "b", "c", "isolated"],
     )
@@ -36,8 +36,8 @@ def test_digraph_from_edges_traverses_both_directions() -> None:
 def test_from_edges_accepts_integer_labels_that_are_not_internal_ids() -> None:
     graph = rxg.Graph.from_edges([(10, 20), (20, 30)])
 
-    assert graph.node_id(10) == 0
-    assert graph.node_id(30) == 2
+    assert graph.node_id(10) == 10
+    assert graph.node_id(30) == 30
     assert graph.shortest_path(10, 30) == [10, 20, 30]
 
 
@@ -91,3 +91,41 @@ def test_from_edges_errors_for_unknown_label_and_reserved_attrs() -> None:
         rxg.Graph.from_edges([("a", "b", {"src": 1})])
     with pytest.raises(ValueError, match="reserved keys: id"):
         rxg.Graph.from_edges([("a", "b", {"id": 1})])
+
+
+def test_homogeneous_labels_are_graph_ids():
+    strings = rxg.Graph.from_edges([("a", "b", {"cost": 1})])
+    integers = rxg.Graph.from_edges([(10, 20, {"cost": 1})])
+    assert strings.node_id("b") == "b"
+    assert integers.node_id(20) == 20
+    assert strings.search(
+        start_nodes=["a"], stop=rxg.col("dest.id") == rxg.lit("b")
+    ).paths[0].nodes == ["a", "b"]
+    assert strings.search(
+        start_nodes=["a"],
+        kernel="weighted_budget",
+        params={"weight_col": "cost", "budget": 5, "target": "b"},
+    ).paths[0].nodes == ["a", "b"]
+
+
+def test_mixed_labels_keep_mapping_without_parameter_guessing():
+    graph = rxg.Graph.from_edges([(0, "b", {"cost": 1})])
+    target = graph.node_id("b")
+    assert target == 1
+    kwargs = {"start_nodes": [0], "kernel": "weighted_budget"}
+    assert not graph.search(
+        **kwargs, params={"weight_col": "cost", "budget": 5, "target": "b"}
+    ).paths
+    assert graph.search(
+        **kwargs, params={"weight_col": "cost", "budget": 5, "target": target}
+    ).paths[0].nodes == [0, "b"]
+
+
+def test_id_mode_changes_when_mutating_labels():
+    graph = rxg.Graph.from_edges([("a", "b")])
+    assert graph.node_id("b") == "b"
+    graph.add_node(42)
+    assert graph.node_id("b") == 1
+    assert graph.bfs("a") == ["a", "b"]
+    graph.remove_node(42)
+    assert graph.node_id("b") == "b"

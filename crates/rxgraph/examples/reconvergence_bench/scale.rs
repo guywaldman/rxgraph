@@ -1,7 +1,7 @@
 //! Larger graphs and search spaces, with bounded result retention.
 use super::*;
 use anyhow::Result;
-use rxgraph::OwnedGraphId;
+use rxgraph::GraphId;
 
 const BATCH_SIZE: usize = 4096;
 
@@ -24,7 +24,7 @@ pub(crate) enum Shape {
 
 pub(crate) struct Dataset {
     pub(crate) case: Case,
-    pub(crate) starts: Vec<OwnedGraphId>,
+    pub(crate) starts: Vec<GraphId<'static>>,
     pub(crate) shape: Shape,
 }
 
@@ -158,25 +158,31 @@ impl Validator {
                 depth,
                 bits,
             } => {
-                let base = id(path.nodes[0]);
+                let base = id(path.nodes[0].clone());
                 let component = base / (3 * depth);
                 assert!(component < components);
                 assert_eq!(base, component * 3 * depth);
                 let mut identity = 0;
                 for stage in 0..depth {
                     let merge = base + stage * 3;
-                    let branch = id(path.nodes[2 * stage as usize + 1]) - merge;
+                    let branch = id(path.nodes[2 * stage as usize + 1].clone()) - merge;
                     assert!(branch == 1 || branch == 2);
                     let next = if stage + 1 == depth {
                         components * 3 * depth + component
                     } else {
                         merge + 3
                     };
-                    assert_eq!(id(path.nodes[2 * stage as usize]), merge);
-                    assert_eq!(id(path.nodes[2 * stage as usize + 2]), next);
+                    assert_eq!(id(path.nodes[2 * stage as usize].clone()), merge);
+                    assert_eq!(id(path.nodes[2 * stage as usize + 2].clone()), next);
                     let edge = component * 4 * depth + stage * 4;
-                    assert_eq!(id(path.edges[2 * stage as usize]), edge + branch - 1);
-                    assert_eq!(id(path.edges[2 * stage as usize + 1]), edge + branch + 1);
+                    assert_eq!(
+                        id(path.edges[2 * stage as usize].clone()),
+                        edge + branch - 1
+                    );
+                    assert_eq!(
+                        id(path.edges[2 * stage as usize + 1].clone()),
+                        edge + branch + 1
+                    );
                     identity = identity * 2 + branch - 1;
                     if stage < bits {
                         route = route * 2 + branch;
@@ -190,40 +196,43 @@ impl Validator {
                 tail,
             } => {
                 let width = branches + tail + 1;
-                let base = id(path.nodes[0]);
+                let base = id(path.nodes[0].clone());
                 let component = base / width;
                 assert!(component < components);
                 assert_eq!(base, component * width);
-                let branch = id(path.nodes[1]) - base;
+                let branch = id(path.nodes[1].clone()) - base;
                 assert!((1..=branches).contains(&branch));
                 let merge = base + branches + 1;
-                assert_eq!(id(path.nodes[2]), merge);
+                assert_eq!(id(path.nodes[2].clone()), merge);
                 let edge_base = component * (2 * branches + tail);
-                assert_eq!(id(path.edges[0]), edge_base + 2 * (branch - 1));
-                assert_eq!(id(path.edges[1]), edge_base + 2 * (branch - 1) + 1);
+                assert_eq!(id(path.edges[0].clone()), edge_base + 2 * (branch - 1));
+                assert_eq!(id(path.edges[1].clone()), edge_base + 2 * (branch - 1) + 1);
                 for step in 0..tail {
                     let next = if step + 1 == tail {
                         components * width + component
                     } else {
                         merge + step + 1
                     };
-                    assert_eq!(id(path.nodes[step as usize + 3]), next);
+                    assert_eq!(id(path.nodes[step as usize + 3].clone()), next);
                     assert_eq!(
-                        id(path.edges[step as usize + 2]),
+                        id(path.edges[step as usize + 2].clone()),
                         edge_base + 2 * branches + step
                     );
                 }
                 component * branches + branch - 1
             }
             Shape::Tree { depth } => {
-                assert_eq!(id(path.nodes[0]), 0);
+                assert_eq!(id(path.nodes[0].clone()), 0);
                 for step in 0..depth as usize {
-                    let node = id(path.nodes[step]);
-                    let child = id(path.nodes[step + 1]);
+                    let node = id(path.nodes[step].clone());
+                    let child = id(path.nodes[step + 1].clone());
                     assert!(child == 2 * node + 1 || child == 2 * node + 2);
-                    assert_eq!(id(path.edges[step]), 2 * node + child - (2 * node + 1));
+                    assert_eq!(
+                        id(path.edges[step].clone()),
+                        2 * node + child - (2 * node + 1)
+                    );
                 }
-                id(*path.nodes.last().unwrap()) - ((1 << depth) - 1)
+                id(path.nodes.last().unwrap().clone()) - ((1 << depth) - 1)
             }
         } as usize;
         let bit = 1_u64 << (identity % 64);
@@ -463,7 +472,7 @@ fn benchmark(job: &Job, samples: usize, minimum: f64) -> Result<Json> {
         "computed_transitions_cached": b.calls, "cache_hits": a.calls - b.calls,
         "hit_rate": 1.0 - b.calls as f64 / a.calls as f64,
         "cache_entries": b.entries, "cache_capacity_entries": b.capacity,
-        "live_entry_payload_bytes": b.entries * size_of::<((EdgeId, State<0>), Transition<State<0>>)>(),
+        "live_entry_payload_bytes": b.entries * size_of::<((EdgeIndex, State<0>), Transition<State<0>>)>(),
         "work_units": job.work, "state_bytes": size_of::<State<0>>(), "parallel": job.parallel,
         "parallel_edges": a.stats.parallel_edges, "output": if job.eager {"eager"} else {"streaming"},
         "batch_size": if job.eager {0} else {BATCH_SIZE}, "cache_mode": "worker-local",

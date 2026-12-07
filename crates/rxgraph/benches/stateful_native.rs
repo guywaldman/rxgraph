@@ -13,8 +13,9 @@ use std::{
 
 use anyhow::{Context, Result as AnyResult, bail};
 use rxgraph::{
-    DslExpr as e, DslKernel, Graph, GraphId, NodeId, SearchOptions, Transition, TraversalStrategy,
-    Value, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::EdgeField,
+    DslExpr as e, DslKernel, Graph, GraphId, NodeIndex, SearchOptions, Transition,
+    TraversalStrategy, Value, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::EdgeField,
 };
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -38,7 +39,7 @@ impl Kernel for BoundKernel {
     fn initial_state(
         &self,
         _graph: &Graph,
-        _start: NodeId,
+        _start: NodeIndex,
     ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(SearchState { spent: 0 })
     }
@@ -80,7 +81,7 @@ fn transition(
 
 struct Workload {
     graph: Graph,
-    starts: Vec<rxgraph::OwnedGraphId>,
+    starts: Vec<rxgraph::GraphId<'static>>,
     bound: BoundKernel,
     depth: usize,
 }

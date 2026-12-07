@@ -8,7 +8,8 @@ use std::{
 
 use crate::fixture::{State, WorkKernel};
 use rxgraph::{
-    Graph, NodeId, Transition, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    Graph, NodeIndex, Transition, plugin::ColumnarEdgeCtx as EdgeCtx,
+    plugin::ColumnarKernel as Kernel,
 };
 
 pub(crate) trait Buffer: Clone + Eq + Hash + Send + Sync + 'static {
@@ -48,7 +49,7 @@ impl<B: Buffer, const COUNT: bool> Kernel for HeapKernel<'_, B, COUNT> {
     fn initial_state(
         &self,
         graph: &Graph,
-        start: NodeId,
+        start: NodeIndex,
     ) -> Result<Self::State, rxgraph::GraphError> {
         let meta = self.inner.initial_state(graph, start)?;
         let mut values = (0..self.words).map(|i| i as u64 + 19).collect::<Vec<_>>();

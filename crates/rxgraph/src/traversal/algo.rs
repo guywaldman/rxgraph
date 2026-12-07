@@ -5,7 +5,7 @@ use anyhow::{Context, Result as AnyResult};
 
 use crate::{
     DslKernel, StateRow,
-    graph::{EdgeId, Graph, NodeId},
+    graph::{EdgeIndex, Graph, NodeIndex},
     traversal::{
         EdgeCtx, FirstResult, GraphPath, Kernel, SearchOptions, SearchResult, Transition,
         engine::{self, Candidate, PathEntry, SearchAdapter},
@@ -36,9 +36,9 @@ impl Graph {
     /// Breadth-first traversal with a callback for each newly discovered node.
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
-    pub fn bfs_with(
+    pub fn bfs_with<'id>(
         &self,
-        start: impl Into<crate::OwnedGraphId>,
+        start: impl Into<crate::GraphId<'id>>,
         max_depth: Option<usize>,
         mut visit: impl FnMut(&EdgeCtx<'_, ()>),
     ) -> Result<Vec<crate::GraphId<'_>>, crate::GraphError> {
@@ -51,9 +51,9 @@ impl Graph {
     /// Depth-first traversal with a callback for each newly discovered node.
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
-    pub fn dfs_with(
+    pub fn dfs_with<'id>(
         &self,
-        start: impl Into<crate::OwnedGraphId>,
+        start: impl Into<crate::GraphId<'id>>,
         max_depth: Option<usize>,
         mut visit: impl FnMut(&EdgeCtx<'_, ()>),
     ) -> Result<Vec<crate::GraphId<'_>>, crate::GraphError> {
@@ -118,7 +118,7 @@ where
 {
     type State = S;
 
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<S, crate::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<S, crate::GraphError> {
         Ok(self.initial.clone())
     }
 
@@ -203,11 +203,11 @@ where
     type Path = GraphPath<'g, O>;
     type Cache = PayloadCache;
 
-    fn resolve_node(&self, external: crate::GraphId<'_>) -> AnyResult<Option<NodeId>> {
+    fn node_index(&self, external: crate::GraphId<'_>) -> AnyResult<Option<NodeIndex>> {
         Ok(self.graph.repo.internal_node(external))
     }
 
-    fn initial_state(&self, node: NodeId) -> AnyResult<Self::State> {
+    fn initial_state(&self, node: NodeIndex) -> AnyResult<Self::State> {
         self.kernel
             .initial_state(self.graph, node)
             .map_err(Into::into)
@@ -217,19 +217,19 @@ where
         Some(self.graph.node_count())
     }
 
-    fn out_degree(&self, node: NodeId) -> AnyResult<usize> {
+    fn out_degree(&self, node: NodeIndex) -> AnyResult<usize> {
         Ok(self.graph.repo.outgoing_slice(node).0.len())
     }
 
     fn for_each_range<F>(
         &self,
-        node: NodeId,
+        node: NodeIndex,
         start: usize,
         end: usize,
         mut visit: F,
     ) -> AnyResult<()>
     where
-        F: FnMut(EdgeId, NodeId) -> AnyResult<bool>,
+        F: FnMut(EdgeIndex, NodeIndex) -> AnyResult<bool>,
     {
         let (edges, dests) = self.graph.repo.outgoing_slice(node);
         for (&edge, &dest) in edges[start..end].iter().zip(&dests[start..end]) {
@@ -459,7 +459,12 @@ mod tests {
         let mut paths = result
             .paths
             .iter()
-            .map(|p| p.nodes.iter().map(|&n| id_label(n)).collect::<Vec<_>>())
+            .map(|p| {
+                p.nodes
+                    .iter()
+                    .map(|n| id_label(n.clone()))
+                    .collect::<Vec<_>>()
+            })
             .collect::<Vec<_>>();
         paths.sort();
         paths
@@ -468,7 +473,7 @@ mod tests {
     fn id_label(id: GraphId<'_>) -> String {
         match id {
             GraphId::U64(value) => value.to_string(),
-            GraphId::Str(value) => value.to_owned(),
+            GraphId::Str(value) => value.into_owned(),
         }
     }
 
@@ -500,11 +505,19 @@ mod tests {
         assert_eq!(result.paths.len(), 2);
         assert_eq!(
             result.paths[0].nodes,
-            vec![GraphId::Str("a"), GraphId::Str("b"), GraphId::Str("d")]
+            vec![
+                GraphId::Str("a".into()),
+                GraphId::Str("b".into()),
+                GraphId::Str("d".into())
+            ]
         );
         assert_eq!(
             result.paths[1].nodes,
-            vec![GraphId::Str("a"), GraphId::Str("c"), GraphId::Str("d")]
+            vec![
+                GraphId::Str("a".into()),
+                GraphId::Str("c".into()),
+                GraphId::Str("d".into())
+            ]
         );
         assert_eq!(
             result.stats,
@@ -544,7 +557,7 @@ mod tests {
                 .iter()
                 .map(|p| p.nodes.clone())
                 .collect::<Vec<_>>(),
-            vec![vec![GraphId::Str("a"), GraphId::Str("b")]]
+            vec![vec![GraphId::Str("a".into()), GraphId::Str("b".into())]]
         );
         assert_eq!(result.stats.evaluated_edges, 2);
         assert_eq!(result.stats.accepted_edges, 1);
@@ -676,7 +689,11 @@ mod tests {
             let first = graph.search_first(kernel, options).unwrap().path.unwrap();
             assert_eq!(
                 first.nodes,
-                vec![GraphId::Str("s"), GraphId::Str("c"), GraphId::Str("z")]
+                vec![
+                    GraphId::Str("s".into()),
+                    GraphId::Str("c".into()),
+                    GraphId::Str("z".into())
+                ]
             );
         }
 
@@ -706,7 +723,10 @@ mod tests {
                 .unwrap()
                 .path
                 .unwrap();
-            assert_eq!(first.nodes, vec![GraphId::Str("c"), GraphId::Str("z")]);
+            assert_eq!(
+                first.nodes,
+                vec![GraphId::Str("c".into()), GraphId::Str("z".into())]
+            );
         }
     }
 
@@ -911,8 +931,8 @@ mod tests {
 
         assert_eq!(result.paths.len(), 4);
         for path in &result.paths {
-            assert_eq!(path.nodes.first(), Some(&GraphId::Str("s")));
-            assert_eq!(path.nodes.last(), Some(&GraphId::Str("z")));
+            assert_eq!(path.nodes.first(), Some(&GraphId::Str("s".into())));
+            assert_eq!(path.nodes.last(), Some(&GraphId::Str("z".into())));
         }
         assert_eq!(path_set(&result).len(), 4);
     }

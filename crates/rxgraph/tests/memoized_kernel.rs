@@ -10,7 +10,7 @@ use std::{
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
-    Graph, GraphId, GraphPath, NodeId, SearchOptions, Transition, TraversalStrategy,
+    Graph, GraphId, GraphPath, NodeIndex, SearchOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::MemoizableKernel,
 };
 
@@ -29,7 +29,7 @@ struct TestKernel {
 }
 impl Kernel for TestKernel {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
@@ -241,7 +241,7 @@ impl Drop for TrackedState {
 struct TrackedKernel(Arc<AtomicUsize>);
 impl Kernel for TrackedKernel {
     type State = TrackedState;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<Self::State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<Self::State, rxgraph::GraphError> {
         Ok(TrackedState::new(0, &self.0))
     }
     fn transition(
@@ -347,7 +347,7 @@ fn expanded_state_release_is_independent_of_cache_capacity() -> AnyResult<()> {
 struct ErrorKernel(TestKernel);
 impl Kernel for ErrorKernel {
     type State = u64;
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, graph: &Graph, start: NodeIndex) -> Result<u64, rxgraph::GraphError> {
         self.0.initial_state(graph, start)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {

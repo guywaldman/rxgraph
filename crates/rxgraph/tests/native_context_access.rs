@@ -4,8 +4,8 @@ use std::result::Result;
 use anyhow::{Context, Result as AnyResult, ensure};
 use arrow::array::record_batch;
 use rxgraph::{
-    EdgeId, Evaluation, Graph, GraphId, NodeId, SearchOptions, TargetOptions, Transition, native,
-    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    EdgeIndex, Evaluation, Graph, GraphId, NodeIndex, SearchOptions, TargetOptions, Transition,
+    native, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
 
@@ -34,7 +34,7 @@ impl TypedAccess {
         ensure!(cx.graph().is_some() == self.graph_backed);
         ensure!(*cx.node_at(2)? == 30);
         ensure!(*cx.edge_at(1)? == 7);
-        ensure!(cx.external_node_at(2)? == Some(GraphId::U64(102)));
+        ensure!(cx.node_id_at(2)? == Some(GraphId::U64(102)));
         ensure!(cx.node_at(99).is_err());
         ensure!(cx.edge_at(99).is_err());
         Ok(())
@@ -44,7 +44,7 @@ impl TypedAccess {
         ensure!(cx.graph().is_some() == self.graph_backed);
         ensure!(*cx.node_at(2)? == 30);
         ensure!(*cx.edge_at(1)? == 7);
-        ensure!(cx.external_node_at(2)? == Some(GraphId::U64(102)));
+        ensure!(cx.node_id_at(2)? == Some(GraphId::U64(102)));
         ensure!(cx.node_at(99).is_err());
         ensure!(cx.edge_at(99).is_err());
         Ok(())
@@ -68,7 +68,7 @@ impl native::Kernel for TypedAccess {
     ) -> Result<Transition<u64>, Self::Error> {
         self.check_edge(cx)?;
         let value = cx.state() + cx.edge()?;
-        Ok(if cx.dest_id() == 2 {
+        Ok(if cx.dest_index() == 2 {
             Transition::Complete(value)
         } else {
             Transition::Continue(value)
@@ -78,7 +78,7 @@ impl native::Kernel for TypedAccess {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, u64, u64, u64>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, Self::Error> {
         match cx {
             native::TargetCtx::Start { start, .. } => self.check_start(start)?,
             native::TargetCtx::Edge { edge, .. } => self.check_edge(edge)?,
@@ -97,18 +97,18 @@ impl native::GraphStore for Standalone {
     type Node = u64;
     type Edge = u64;
 
-    fn resolve_node(&self, id: GraphId<'_>) -> Result<Option<NodeId>, rxgraph::GraphError> {
+    fn node_index(&self, id: GraphId<'_>) -> Result<Option<NodeIndex>, rxgraph::GraphError> {
         Ok(match id {
-            GraphId::U64(id @ 100..=102) => Some((id - 100) as NodeId),
+            GraphId::U64(id @ 100..=102) => Some((id - 100) as NodeIndex),
             _ => None,
         })
     }
 
-    fn external_node(&self, id: NodeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
+    fn external_node(&self, id: NodeIndex) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
         Ok(((id as usize) < self.nodes.len()).then_some(GraphId::U64(id as u64 + 100)))
     }
 
-    fn external_edge(&self, id: EdgeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
+    fn external_edge(&self, id: EdgeIndex) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
         Ok(((id as usize) < self.edges.len()).then_some(GraphId::U64(id as u64 + 200)))
     }
 
@@ -116,18 +116,18 @@ impl native::GraphStore for Standalone {
         Some(self.nodes.len())
     }
 
-    fn outgoing(&self, id: NodeId) -> Result<&[native::OutgoingEdge], rxgraph::GraphError> {
+    fn outgoing(&self, id: NodeIndex) -> Result<&[native::OutgoingEdge], rxgraph::GraphError> {
         Ok(self.outgoing.get(id as usize).context("invalid node")?)
     }
 
-    fn node(&self, id: NodeId) -> Result<&u64, rxgraph::GraphError> {
+    fn node(&self, id: NodeIndex) -> Result<&u64, rxgraph::GraphError> {
         self.nodes
             .get(id as usize)
             .context("invalid node")
             .map_err(Into::into)
     }
 
-    fn edge(&self, id: EdgeId) -> Result<&u64, rxgraph::GraphError> {
+    fn edge(&self, id: EdgeIndex) -> Result<&u64, rxgraph::GraphError> {
         self.edges
             .get(id as usize)
             .context("invalid edge")
@@ -207,8 +207,8 @@ struct UntypedAccess;
 fn check_graph_rows(graph: &Graph) -> AnyResult<()> {
     ensure!(graph.node_at(2)?.u64("value")? == Some(30));
     ensure!(graph.edge_at(1)?.u64("cost")? == Some(7));
-    ensure!(graph.external_node_at(2) == Some(GraphId::U64(102)));
-    ensure!(graph.external_node_at(99).is_none());
+    ensure!(graph.node_id_at(2) == Some(GraphId::U64(102)));
+    ensure!(graph.node_id_at(99).is_none());
     ensure!(graph.node_at(99).is_err());
     ensure!(graph.edge_at(99).is_err());
     Ok(())
@@ -216,7 +216,7 @@ fn check_graph_rows(graph: &Graph) -> AnyResult<()> {
 
 impl Kernel for UntypedAccess {
     type State = u64;
-    fn initial_state(&self, graph: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, graph: &Graph, _: NodeIndex) -> Result<u64, rxgraph::GraphError> {
         check_graph_rows(graph)?;
         Ok(0)
     }
@@ -232,7 +232,7 @@ impl Kernel for UntypedAccess {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         match cx {
             TargetCtx::Start { graph, .. } => check_graph_rows(graph)?,
             TargetCtx::Edge { edge, .. } => check_graph_rows(edge.graph())?,

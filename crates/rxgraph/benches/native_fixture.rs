@@ -30,7 +30,7 @@ pub(crate) struct Budget {
 }
 impl Kernel for Budget {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<State, rxgraph::GraphError> {
         Ok(self.initial())
     }
     fn transition(
@@ -91,7 +91,7 @@ impl native::Kernel for Budget {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), Cost, State>,
     ) -> Result<Transition<State>, Self::Error> {
-        Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_external_id()?))
+        Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_id()?))
     }
 }
 fn table(names: &[&str], columns: Vec<Vec<u64>>) -> RecordBatch {

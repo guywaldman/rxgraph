@@ -52,7 +52,7 @@ def generate_mock_data() -> tuple[list[Destination], list[TravelRoute]]:
 
 def test_digraph_shortest_path() -> None:
     destinations, routes = generate_mock_data()
-    graph = rxg.DiGraph.from_edges(
+    graph = rxg.BidirectionalGraph.from_edges(
         [
             (
                 route.src,
@@ -81,7 +81,7 @@ def test_digraph_traversal() -> None:
     MAX_DIST = 2_000
 
     destinations, routes = generate_mock_data()
-    graph = rxg.DiGraph.from_edges(
+    graph = rxg.BidirectionalGraph.from_edges(
         [
             (
                 route.src,

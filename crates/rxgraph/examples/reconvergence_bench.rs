@@ -25,7 +25,7 @@ use std::{
 use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, BooleanArray, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchStats, Transition,
+    EdgeIndex, Graph, GraphId, GraphPath, NodeIndex, SearchOptions, SearchStats, Transition,
     TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::EdgeField,
 };
@@ -39,7 +39,7 @@ pub(crate) struct State<const WORDS: usize> {
     pub(crate) carried: [u64; WORDS],
 }
 
-type Map<const W: usize> = HashMap<(EdgeId, State<W>), Transition<State<W>>>;
+type Map<const W: usize> = HashMap<(EdgeIndex, State<W>), Transition<State<W>>>;
 type Cache<const W: usize> = Mutex<Map<W>>;
 type Row<const W: usize> = (Vec<u64>, Vec<u64>, State<W>, Option<Vec<State<W>>>);
 
@@ -168,7 +168,7 @@ pub(crate) struct WorkKernel<'a, const W: usize, const COUNT: bool> {
 
 impl<const W: usize, const COUNT: bool> Kernel for WorkKernel<'_, W, COUNT> {
     type State = State<W>;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<Self::State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<Self::State, rxgraph::GraphError> {
         Ok(State {
             depth: 0,
             route: 0,
@@ -215,7 +215,7 @@ impl<const W: usize, const COUNT: bool> Kernel for Memo<'_, W, COUNT> {
     fn initial_state(
         &self,
         graph: &Graph,
-        start: NodeId,
+        start: NodeIndex,
     ) -> Result<Self::State, rxgraph::GraphError> {
         self.inner.initial_state(graph, start)
     }
@@ -247,7 +247,7 @@ impl<const W: usize, const COUNT: bool> Kernel for WorkerMemo<'_, W, COUNT> {
     fn initial_state(
         &self,
         graph: &Graph,
-        start: NodeId,
+        start: NodeIndex,
     ) -> Result<Self::State, rxgraph::GraphError> {
         self.inner.initial_state(graph, start)
     }
@@ -564,7 +564,7 @@ fn bench<const W: usize>(
         "paths": baseline.rows.len(), "evaluated_edges": baseline.calls,
         "computed_transitions_cached": cached.calls, "cache_hits": baseline.calls - cached.calls,
         "hit_rate": hit_rate, "cache_entries": cached.entries, "cache_capacity_entries": cached.capacity,
-        "live_entry_payload_bytes": cached.entries * size_of::<((EdgeId, State<W>), Transition<State<W>>)>(),
+        "live_entry_payload_bytes": cached.entries * size_of::<((EdgeIndex, State<W>), Transition<State<W>>)>(),
         "parallel_edges": baseline.stats.parallel_edges,
         "cache_mode": if mode == CacheMode::Worker {"worker-local"} else {"shared"},
         "cache_shards": if mode == CacheMode::Worker {0} else if run.parallel {64} else {1},

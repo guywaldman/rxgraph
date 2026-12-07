@@ -25,7 +25,7 @@ use std::result::Result;
 
 use crate::{
     dsl::{Value, arrow_value::ColumnReader},
-    graph::{EdgeId, Graph, GraphId, NodeId},
+    graph::{EdgeIndex, Graph, GraphId, NodeIndex},
     traversal::Transition,
 };
 
@@ -196,8 +196,11 @@ pub trait Kernel {
     type State: Clone;
 
     /// Initial state for a path that begins at `start`.
-    fn initial_state(&self, graph: &Graph, start: NodeId)
-    -> Result<Self::State, crate::GraphError>;
+    fn initial_state(
+        &self,
+        graph: &Graph,
+        start: NodeIndex,
+    ) -> Result<Self::State, crate::GraphError>;
 
     /// Evaluates edge acceptance, child state, and completion in one call.
     fn transition(
@@ -216,7 +219,7 @@ pub trait Kernel {
     fn possible_targets<'a>(
         &'a self,
         _cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, crate::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, crate::GraphError> {
         Ok(None)
     }
 
@@ -234,9 +237,9 @@ pub trait Kernel {
 /// id.
 pub struct EdgeCtx<'a, S> {
     graph: &'a Graph,
-    src: NodeId,
-    dest: NodeId,
-    edge: EdgeId,
+    src: NodeIndex,
+    dest: NodeIndex,
+    edge: EdgeIndex,
     depth: usize,
     state: &'a S,
     cache: &'a PayloadCache,
@@ -274,23 +277,23 @@ impl<'a, S> EdgeCtx<'a, S> {
         &self,
         index: &crate::graph::ReachIndex,
         group: u32,
-        node: NodeId,
+        node: NodeIndex,
     ) -> Result<bool, crate::GraphError> {
         index.reaches(self.graph, group, node)
     }
 
     /// Internal id of the edge's source node.
-    pub fn src(&self) -> NodeId {
+    pub fn src(&self) -> NodeIndex {
         self.src
     }
 
     /// Internal id of the edge's destination node.
-    pub fn dest(&self) -> NodeId {
+    pub fn dest(&self) -> NodeIndex {
         self.dest
     }
 
     /// Internal id of the current edge.
-    pub fn edge(&self) -> EdgeId {
+    pub fn edge(&self) -> EdgeIndex {
         self.edge
     }
 

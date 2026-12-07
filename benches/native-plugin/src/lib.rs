@@ -36,14 +36,20 @@ struct State {
 #[derive(Clone)]
 struct Budget {
     budget: u64,
-    target: u64,
+    target: GraphId<'static>,
     large: bool,
 }
 impl Budget {
     fn from_params(p: &serde_json::Value) -> AnyResult<Self> {
         Ok(Self {
             budget: p["budget"].as_u64().context("budget")?,
-            target: p["target"].as_u64().context("target")?,
+            target: if let Some(value) = p["target"].as_u64() {
+                value.into()
+            } else if let Some(value) = p["target"].as_str() {
+                value.to_owned().into()
+            } else {
+                anyhow::bail!("target must be a string or unsigned integer")
+            },
             large: p["large"].as_bool().unwrap_or(false),
         })
     }
@@ -63,7 +69,7 @@ impl Budget {
         }
         let mut state = old.clone();
         state.spent = spent;
-        if target == Some(GraphId::U64(self.target)) {
+        if target == Some(self.target.as_ref()) {
             Transition::Complete(state)
         } else {
             Transition::Continue(state)
@@ -72,7 +78,7 @@ impl Budget {
 }
 impl Kernel for Budget {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<State, rxgraph::GraphError> {
         Ok(self.initial())
     }
     fn transition(
@@ -85,12 +91,14 @@ impl Kernel for Budget {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         let graph = match cx {
             TargetCtx::Start { graph, .. } => graph,
             TargetCtx::Edge { edge, .. } => edge.graph(),
         };
-        let target = graph.internal_node_id(self.target).context("target node")?;
+        let target = graph
+            .node_index(self.target.clone())
+            .context("target node")?;
         Ok(Some(Cow::Owned(vec![target])))
     }
 }
@@ -126,17 +134,15 @@ impl native::Kernel for Budget {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), Cost, State>,
     ) -> Result<Transition<State>, Self::Error> {
-        Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_external_id()?))
+        Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_id()?))
     }
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), Cost, State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, Self::Error> {
         let target = match cx {
-            native::TargetCtx::Start { start, .. } => {
-                start.resolve_node(GraphId::U64(self.target))?
-            }
-            native::TargetCtx::Edge { edge, .. } => edge.resolve_node(GraphId::U64(self.target))?,
+            native::TargetCtx::Start { start, .. } => start.node_index(self.target.as_ref())?,
+            native::TargetCtx::Edge { edge, .. } => edge.node_index(self.target.as_ref())?,
         }
         .context("target node")?;
         Ok(Some(Cow::Owned(vec![target])))

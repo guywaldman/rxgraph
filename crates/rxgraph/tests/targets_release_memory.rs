@@ -6,7 +6,7 @@ use std::{alloc::System, sync::Arc};
 use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    Evaluation, Graph, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    Evaluation, Graph, NodeIndex, SearchOptions, TargetOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -21,7 +21,7 @@ const TARGETS: u64 = 16;
 struct ManyTargets;
 impl Kernel for ManyTargets {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<(), rxgraph::GraphError> {
         Ok(())
     }
     fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
@@ -34,9 +34,11 @@ impl Kernel for ManyTargets {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         Ok((match cx {
-            TargetCtx::Start { .. } => Some((1..=TARGETS).map(|n| (CHAIN + n) as NodeId).collect()),
+            TargetCtx::Start { .. } => {
+                Some((1..=TARGETS).map(|n| (CHAIN + n) as NodeIndex).collect())
+            }
             TargetCtx::Edge { .. } => None,
         })
         .map(Cow::Owned))

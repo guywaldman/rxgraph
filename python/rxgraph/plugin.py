@@ -110,7 +110,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             nodes: Any = None,
             edges: Any = None,
             *,
-            _label_to_id: dict[Hashable, int] | None = None,
+            _label_to_id: dict[Hashable, int | str] | None = None,
             _id_to_label: list[Hashable] | None = None,
             _edge_id_to_label: dict[Hashable, Hashable] | None = None,
             _bidirectional: bool = False,
@@ -150,7 +150,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 tables = self._builder.build()
                 native_graph = _rxgraph.Graph(tables.nodes, tables.edges)
                 self._native_graph = native_graph
-                self._id_to_label = list(tables.id_to_label)
+                self._label_to_id = tables.label_to_id
+                self._id_to_label = tables.id_to_label
                 self._edge_id_to_label = (
                     dict(tables.edge_id_to_label)
                     if tables.edge_id_to_label is not None
@@ -166,7 +167,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         def _mutable_builder(self) -> _LabeledTableBuilder:
             if self._builder is None:
                 raise TypeError(
-                    "graph mutation requires a graph created with Graph() or DiGraph()"
+                    "graph mutation requires a graph created with Graph() or BidirectionalGraph()"
                 )
             return self._builder
 
@@ -502,11 +503,14 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         def edge_count(self) -> int:
             return self._inner.edge_count
 
-        def node_id(self, label: Hashable) -> int:
-            """Return the engine graph ID for a node label.
+        def node_id(self, label: Hashable) -> int | str:
+            """Return the graph ID for a node label.
+
+            For mixed or other hashable labels, the ID can change after mutation.
 
             :param label: Node label, or the raw integer/string ID for table-backed graphs.
             """
+            _ = self._inner
             if self._label_to_id is None:
                 if not isinstance(label, int | str):
                     raise ValueError(
@@ -560,10 +564,9 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             :param emit: (DSL) Emit the accepted path and continue expanding it when true.
             :param initial_state: (DSL) Dict with each field value (scalar/list/struct) being a Polars expression, representing the starting state values
             :param kernel: A DSL Kernel or the name of a registered Rust kernel.
-            :param params: Runtime parameters for the named kernel. Node-label-valued
-                params under the conventional keys ``target``/``source``/``start``/``node``
-                are translated to engine IDs when their value is a known node label;
-                all other values pass through unchanged (so raw engine IDs also work).
+            :param params: Runtime parameters passed unchanged to the named kernel.
+                Homogeneous string or unsigned integer labels are graph IDs.
+                For other labels, use ``node_id(label)`` when a kernel expects an ID.
             :param columns: (legacy ``from_lazy`` named kernels only) Payload
                 columns to load before the search. File-backed ``from_parquet`` graphs
                 use typed native kernels and do not need this.
@@ -678,11 +681,11 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 raise ValueError("batch_size must be a positive integer")
             if not isinstance(kernel, str):
                 raise TypeError("search_batches requires a named native kernel")
-            translated_params = self._translate_params(params or {})
+            kernel_params = dict(params or {})
             self._ensure_payload_columns(columns)
             inner = self._inner.search_kernel_batches(
                 kernel,
-                translated_params,
+                kernel_params,
                 [self.node_id(node) for node in start_nodes],
                 max_depth,
                 max_paths,
@@ -740,9 +743,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             )
             return result.paths[0] if result.paths else None
 
-        # Conventional param keys whose values may be node labels needing translation.
-        _NODE_PARAM_KEYS = frozenset({"target", "source", "start", "node"})
-
         def _search_named(
             self,
             *,
@@ -761,13 +761,13 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
         ) -> "SearchResult":
-            translated_params = self._translate_params(params or {})
+            kernel_params = dict(params or {})
             self._ensure_payload_columns(columns)
             start_node_ids = [self.node_id(node) for node in start_nodes]
 
             inner = self._inner.search_kernel(
                 name,
-                translated_params,
+                kernel_params,
                 start_node_ids,
                 max_depth,
                 max_paths,
@@ -781,27 +781,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             return SearchResult._from_inner(
                 inner, self._id_to_label, self._edge_id_to_label
             )
-
-        def _translate_params(self, params: Mapping[str, Any]) -> dict[str, Any]:
-            """Translate node-label-valued params to engine IDs.
-
-            Only the conventional keys in :attr:`_NODE_PARAM_KEYS` are considered, and
-            only when the value is a known node label; everything else passes through
-            unchanged (so raw engine IDs work too).
-            """
-            if self._label_to_id is None:
-                return dict(params)
-            translated: dict[str, Any] = {}
-            for key, value in params.items():
-                if (
-                    key in self._NODE_PARAM_KEYS
-                    and isinstance(value, Hashable)
-                    and value in self._label_to_id
-                ):
-                    translated[key] = self._label_to_id[value]
-                else:
-                    translated[key] = value
-            return translated
 
         def _ensure_payload_columns(self, columns: Iterable[str] | None) -> None:
             """Project explicit payload columns for a lazy graph's named-kernel search.
@@ -936,7 +915,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 return nodes
             return [self._id_to_label[node] for node in nodes]
 
-    class DiGraph(Graph):
+    class BidirectionalGraph(Graph):
         """Arrow-backed bidirectional graph."""
 
         def __init__(
@@ -1124,7 +1103,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         Node,
         Edge,
         Graph,
-        DiGraph,
+        BidirectionalGraph,
         SearchPath,
         SearchResult,
         SearchStream,
@@ -1135,7 +1114,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         "Node": Node,
         "Edge": Edge,
         "Graph": Graph,
-        "DiGraph": DiGraph,
+        "BidirectionalGraph": BidirectionalGraph,
         "Kernel": Kernel,
         "SearchPath": SearchPath,
         "SearchResult": SearchResult,

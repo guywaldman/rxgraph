@@ -7,7 +7,7 @@ use std::{
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
-    Graph, NodeId, ReachIndex, ReachSpec, SearchOptions, TargetOptions, Transition,
+    Graph, NodeIndex, ReachIndex, ReachSpec, SearchOptions, TargetOptions, Transition,
     TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -26,7 +26,7 @@ fn graph() -> AnyResult<Graph> {
 struct KernelForGroup<'a> {
     index: &'a ReachIndex,
     group: u32,
-    target: NodeId,
+    target: NodeIndex,
     prune: bool,
     transitions: &'a AtomicUsize,
 }
@@ -34,7 +34,7 @@ struct KernelForGroup<'a> {
 impl Kernel for KernelForGroup<'_> {
     type State = usize;
 
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<usize, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<usize, rxgraph::GraphError> {
         Ok(0)
     }
 
@@ -57,7 +57,7 @@ impl Kernel for KernelForGroup<'_> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, usize>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         if !self.prune {
             return Ok(None);
         }

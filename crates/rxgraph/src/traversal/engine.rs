@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 
 use crate::{
-    graph::{EdgeId, GraphId, NodeId},
+    graph::{EdgeIndex, GraphId, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, config::TraversalStrategy, progress::Progress,
         timeout::Deadline,
@@ -15,7 +15,7 @@ const MIN_PAR_FRONTIER: usize = 512;
 const MIN_PAR_EDGES: usize = 8_192;
 const MIN_PAR_DFS_PATHS: usize = 64;
 
-type VisitCounts = HashMap<NodeId, usize>;
+type VisitCounts = HashMap<NodeIndex, usize>;
 type InitArena<S> = (Vec<PathEntry<S>>, VecDeque<usize>, SearchStats);
 
 pub(crate) struct SearchOutput<P> {
@@ -28,21 +28,21 @@ pub(crate) trait SearchAdapter {
     type Path;
     type Cache;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>>;
-    fn initial_state(&self, node: NodeId) -> Result<Self::State>;
+    fn node_index(&self, external: GraphId<'_>) -> Result<Option<NodeIndex>>;
+    fn initial_state(&self, node: NodeIndex) -> Result<Self::State>;
     fn dense_node_count(&self) -> Option<usize> {
         None
     }
     fn prefetches_outgoing(&self) -> bool {
         false
     }
-    fn prefetch_outgoing(&self, _nodes: &[NodeId]) -> Result<()> {
+    fn prefetch_outgoing(&self, _nodes: &[NodeIndex]) -> Result<()> {
         Ok(())
     }
-    fn out_degree(&self, node: NodeId) -> Result<usize>;
-    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, visit: F) -> Result<()>
+    fn out_degree(&self, node: NodeIndex) -> Result<usize>;
+    fn for_each_range<F>(&self, node: NodeIndex, start: usize, end: usize, visit: F) -> Result<()>
     where
-        F: FnMut(EdgeId, NodeId) -> Result<bool>;
+        F: FnMut(EdgeIndex, NodeIndex) -> Result<bool>;
     fn make_cache(&self) -> Self::Cache;
     fn can_release_expanded_states(&self) -> bool {
         true
@@ -64,16 +64,16 @@ pub(crate) trait SearchAdapter {
 /// Path-relative metadata for one candidate transition.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Candidate {
-    pub(crate) src: NodeId,
-    pub(crate) edge: EdgeId,
-    pub(crate) dest: NodeId,
+    pub(crate) src: NodeIndex,
+    pub(crate) edge: EdgeIndex,
+    pub(crate) dest: NodeIndex,
     pub(crate) depth: usize,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct PathEntry<S> {
-    pub(crate) node: NodeId,
-    pub(crate) incoming_edge: Option<EdgeId>,
+    pub(crate) node: NodeIndex,
+    pub(crate) incoming_edge: Option<EdgeIndex>,
     pub(crate) parent: Option<usize>,
     pub(crate) depth: usize,
     state: Option<S>,
@@ -92,20 +92,20 @@ impl<S> PathEntry<S> {
 struct VisitFingerprint([u64; 4]);
 
 impl VisitFingerprint {
-    fn for_node(node: NodeId) -> Self {
+    fn for_node(node: NodeIndex) -> Self {
         let mut fingerprint = Self([0; 4]);
         fingerprint.insert(node);
         fingerprint
     }
 
     #[inline]
-    fn might_contain(&self, node: NodeId) -> bool {
+    fn might_contain(&self, node: NodeIndex) -> bool {
         let [first, second] = visit_hashes(node);
         self.contains_bit(first) && self.contains_bit(second)
     }
 
     #[inline]
-    fn insert(&mut self, node: NodeId) {
+    fn insert(&mut self, node: NodeIndex) {
         for bit in visit_hashes(node) {
             self.0[bit / 64] |= 1 << (bit % 64);
         }
@@ -118,7 +118,7 @@ impl VisitFingerprint {
 }
 
 #[inline]
-fn visit_hashes(node: NodeId) -> [usize; 2] {
+fn visit_hashes(node: NodeIndex) -> [usize; 2] {
     [
         (node & 0xff) as usize,
         (node.wrapping_mul(0x9e37_79b1) >> 24) as usize,
@@ -127,7 +127,7 @@ fn visit_hashes(node: NodeId) -> [usize; 2] {
 
 #[derive(Debug, Clone)]
 pub(crate) struct RunConfig {
-    pub(super) start_nodes: Vec<crate::OwnedGraphId>,
+    pub(super) start_nodes: Vec<crate::GraphId<'static>>,
     max_depth: usize,
     pub(super) max_paths: Option<usize>,
     pub(super) deadline: Deadline,
@@ -166,17 +166,17 @@ struct SparseVisits(VisitCounts);
 
 impl SparseVisits {
     #[inline]
-    fn count(&self, node: NodeId) -> usize {
+    fn count(&self, node: NodeIndex) -> usize {
         self.0.get(&node).copied().unwrap_or(0)
     }
 
     #[inline]
-    fn increment(&mut self, node: NodeId) {
+    fn increment(&mut self, node: NodeIndex) {
         *self.0.entry(node).or_insert(0) += 1;
     }
 
     #[inline]
-    fn decrement(&mut self, node: NodeId) {
+    fn decrement(&mut self, node: NodeIndex) {
         let Entry::Occupied(mut count) = self.0.entry(node) else {
             panic!("active path node is counted");
         };
@@ -189,8 +189,8 @@ impl SparseVisits {
 }
 
 struct EdgeEval<S> {
-    edge: EdgeId,
-    dest: NodeId,
+    edge: EdgeIndex,
+    dest: NodeIndex,
     state: S,
     action: Action,
 }
@@ -256,7 +256,7 @@ where
     for (i, external) in cfg.start_nodes.iter().enumerate() {
         cfg.deadline.check_every(i)?;
         let node = adapter
-            .resolve_node(external.as_ref())?
+            .node_index(external.as_ref())?
             .with_context(|| format!("unknown start node {external}"))?;
         frontier.push_back(arena.len());
         arena.push(PathEntry {
@@ -278,7 +278,7 @@ fn eval_arena_edge<A>(
     adapter: &A,
     arena: &[PathEntry<A::State>],
     parent: usize,
-    candidate: (EdgeId, NodeId),
+    candidate: (EdgeIndex, NodeIndex),
     cfg: &RunConfig,
     stats: &mut SearchStats,
     cache: &A::Cache,
@@ -362,7 +362,7 @@ fn should_parallelize_dfs(cfg: &RunConfig) -> bool {
 fn can_visit_arena<S>(
     arena: &[PathEntry<S>],
     mut path: usize,
-    node: NodeId,
+    node: NodeIndex,
     max_visits: usize,
 ) -> bool {
     if !arena[path].visits.might_contain(node) {
@@ -391,8 +391,8 @@ fn can_visit_arena<S>(
 fn exceeds_cycle_limit<S>(
     arena: &[PathEntry<S>],
     parent: usize,
-    edge: EdgeId,
-    destination: NodeId,
+    edge: EdgeIndex,
+    destination: NodeIndex,
     limit: usize,
     deadline: Deadline,
 ) -> Result<bool> {

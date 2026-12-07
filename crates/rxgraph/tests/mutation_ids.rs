@@ -1,6 +1,6 @@
 use std::result::Result;
 
-use rxgraph::{Graph, GraphError, GraphErrorKind, GraphId, OwnedGraphId, native::GraphStore};
+use rxgraph::{Graph, GraphError, GraphErrorKind, GraphId, native::GraphStore};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -29,7 +29,7 @@ impl GraphStore for CountingStore {
 
 #[test]
 fn iterators_read_payloads_on_demand_and_propagate_errors() -> Result<(), GraphError> {
-    let topology = Graph::from_topology([10_u64, 20, 30], [(5, 20, 10), (6, 20, 20)])?;
+    let topology = Graph::from_parts([10_u64, 20, 30], [(5, 20, 10), (6, 20, 20)])?;
     let node_reads = Rc::new(Cell::new(0));
     let edge_reads = Rc::new(Cell::new(0));
     let store = CountingStore {
@@ -92,11 +92,11 @@ fn generated_ids_can_be_used_and_replacement_rewires_edges() -> Result<(), Graph
     let mut graph = Graph::new::<&str, u32>()?;
     let start = graph.add_node(None, "start");
     let end = graph.add_node(None, "end");
-    assert_eq!(start, OwnedGraphId::U64(0));
-    assert_eq!(end, OwnedGraphId::U64(1));
+    assert_eq!(start, GraphId::U64(0));
+    assert_eq!(end, GraphId::U64(1));
     let edge = graph.add_edge(None, start.clone(), end.clone(), 7)?;
-    assert_eq!(edge, OwnedGraphId::U64(0));
-    let internal = graph.internal_node_id(start.clone()).unwrap();
+    assert_eq!(edge, GraphId::U64(0));
+    let internal = graph.node_index(start.clone()).unwrap();
     let cached = graph.cached("label", || Ok(*graph.node(internal)?))?;
     assert_eq!(*cached, "start");
     assert_eq!(graph.add_node(Some(start.clone()), "updated"), start);
@@ -127,39 +127,30 @@ fn generated_ids_skip_existing_ids_and_survive_mutations() -> Result<(), GraphEr
         [(0, 0, 1, ()), (1, 1, 2, ())],
     )?;
     let node = graph.add_node(None, ());
-    assert_eq!(node, OwnedGraphId::U64(3));
+    assert_eq!(node, GraphId::U64(3));
     let edge = graph.add_edge(None, 0_u64, node.clone(), ())?;
-    assert_eq!(edge, OwnedGraphId::U64(2));
+    assert_eq!(edge, GraphId::U64(2));
     assert!(graph.remove_edge(edge.clone())?.is_some());
     assert!(graph.remove_node(node.clone())?.is_some());
-    assert_eq!(graph.add_node(None, ()), OwnedGraphId::U64(4));
-    assert_eq!(
-        graph.add_edge(None, 0_u64, 1_u64, ())?,
-        OwnedGraphId::U64(3)
-    );
+    assert_eq!(graph.add_node(None, ()), GraphId::U64(4));
+    assert_eq!(graph.add_edge(None, 0_u64, 1_u64, ())?, GraphId::U64(3));
     Ok(())
 }
 
 #[test]
 fn generated_ids_follow_string_graphs_and_allow_maximum_explicit_ids() -> Result<(), GraphError> {
     let mut graph = Graph::new::<(), ()>()?;
-    assert_eq!(
-        graph.add_node(Some("0".into()), ()),
-        OwnedGraphId::from("0")
-    );
+    assert_eq!(graph.add_node(Some("0".into()), ()), GraphId::from("0"));
     let next = graph.add_node(None, ());
-    assert_eq!(next, OwnedGraphId::from("1"));
+    assert_eq!(next, GraphId::from("1"));
     assert_eq!(
         graph.add_edge(Some("9".into()), "0", next.clone(), ())?,
-        OwnedGraphId::from("9")
+        GraphId::from("9")
     );
-    assert_eq!(
-        graph.add_edge(None, "0", next, ())?,
-        OwnedGraphId::from("10")
-    );
+    assert_eq!(graph.add_edge(None, "0", next, ())?, GraphId::from("10"));
     let mut numeric = Graph::new::<(), ()>()?;
     numeric.add_node(Some(u64::MAX.into()), ());
-    assert_eq!(numeric.add_node(None, ()), OwnedGraphId::U64(0));
+    assert_eq!(numeric.add_node(None, ()), GraphId::U64(0));
     Ok(())
 }
 

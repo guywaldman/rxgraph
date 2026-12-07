@@ -8,7 +8,7 @@ use std::sync::{
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
-    Evaluation, Graph, GraphId, GraphPath, NodeId, SearchOptions, TargetOptions, Transition,
+    Evaluation, Graph, GraphId, GraphPath, NodeIndex, SearchOptions, TargetOptions, Transition,
     TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -25,7 +25,7 @@ struct Example {
 
 impl Kernel for Example {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
@@ -45,7 +45,7 @@ impl Kernel for Example {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         let targets = match cx {
             TargetCtx::Start { .. } => Some(vec![1, 3]),
             TargetCtx::Edge { edge, .. } if edge.edge() == 2 => Some(vec![]),
@@ -80,7 +80,7 @@ fn graph() -> AnyResult<Graph> {
 struct Unknown(Example);
 impl Kernel for Unknown {
     type State = u64;
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, graph: &Graph, start: NodeIndex) -> Result<u64, rxgraph::GraphError> {
         self.0.initial_state(graph, start)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
@@ -226,7 +226,7 @@ struct Spy {
 }
 impl Kernel for Spy {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<(), rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -237,7 +237,7 @@ impl Kernel for Spy {
     fn possible_targets<'a>(
         &'a self,
         _: &TargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         self.hooks.fetch_add(1, Ordering::Relaxed);
         Ok(Some(Cow::Owned(vec![])))
     }
@@ -281,7 +281,7 @@ fn deferred_empty_and_zero_limit_skip_kernel_work() -> AnyResult<()> {
 struct InvalidPostBound;
 impl Kernel for InvalidPostBound {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
@@ -290,7 +290,7 @@ impl Kernel for InvalidPostBound {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         Ok((match cx {
             TargetCtx::Start { .. } => Some(vec![1]),
             TargetCtx::Edge { child: Some(_), .. } => Some(vec![]),

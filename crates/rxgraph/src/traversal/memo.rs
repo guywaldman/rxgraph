@@ -15,7 +15,9 @@ use std::{
 use ahash::RandomState;
 use anyhow::{Result as AnyResult, anyhow};
 
-use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchResult, SearchStats};
+use crate::{
+    EdgeIndex, Graph, GraphId, GraphPath, NodeIndex, SearchOptions, SearchResult, SearchStats,
+};
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
@@ -87,7 +89,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     fn initial_state(
         &self,
         graph: &Graph,
-        start: NodeId,
+        start: NodeIndex,
     ) -> Result<Self::State, crate::GraphError> {
         self.kernel.initial_state(graph, start)
     }
@@ -147,7 +149,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     fn possible_targets<'a>(
         &'a self,
         cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>, crate::GraphError> {
+    ) -> Result<Option<std::borrow::Cow<'a, [NodeIndex]>>, crate::GraphError> {
         self.kernel.possible_targets(cx)
     }
 
@@ -212,13 +214,13 @@ impl Budget {
 #[derive(Clone, Eq, PartialEq)]
 struct MemoKey<K> {
     hash: u64,
-    edge: EdgeId,
+    edge: EdgeIndex,
     depth: usize,
     state: K,
 }
 
 impl<K: Hash> MemoKey<K> {
-    fn new(edge: EdgeId, depth: usize, state: K, hash_builder: &RandomState) -> Self {
+    fn new(edge: EdgeIndex, depth: usize, state: K, hash_builder: &RandomState) -> Self {
         Self {
             hash: hash_builder.hash_one((edge, depth, &state)),
             edge,
@@ -289,10 +291,10 @@ where
     type Path = GraphPath<'g, K::State>;
     type Cache = MemoCache<PayloadCache, K::Key, K::State>;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> AnyResult<Option<NodeId>> {
-        self.inner.resolve_node(external)
+    fn node_index(&self, external: GraphId<'_>) -> AnyResult<Option<NodeIndex>> {
+        self.inner.node_index(external)
     }
-    fn initial_state(&self, node: NodeId) -> AnyResult<Self::State> {
+    fn initial_state(&self, node: NodeIndex) -> AnyResult<Self::State> {
         self.inner.initial_state(node).map(Some)
     }
     fn dense_node_count(&self) -> Option<usize> {
@@ -301,15 +303,21 @@ where
     fn prefetches_outgoing(&self) -> bool {
         self.inner.prefetches_outgoing()
     }
-    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> AnyResult<()> {
+    fn prefetch_outgoing(&self, nodes: &[NodeIndex]) -> AnyResult<()> {
         self.inner.prefetch_outgoing(nodes)
     }
-    fn out_degree(&self, node: NodeId) -> AnyResult<usize> {
+    fn out_degree(&self, node: NodeIndex) -> AnyResult<usize> {
         self.inner.out_degree(node)
     }
-    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, visit: F) -> AnyResult<()>
+    fn for_each_range<F>(
+        &self,
+        node: NodeIndex,
+        start: usize,
+        end: usize,
+        visit: F,
+    ) -> AnyResult<()>
     where
-        F: FnMut(EdgeId, NodeId) -> AnyResult<bool>,
+        F: FnMut(EdgeIndex, NodeIndex) -> AnyResult<bool>,
     {
         self.inner.for_each_range(node, start, end, visit)
     }

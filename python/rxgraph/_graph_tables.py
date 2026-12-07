@@ -21,8 +21,8 @@ EdgeInput = tuple[Hashable, Hashable] | tuple[Hashable, Hashable, Mapping[str, A
 class GraphTables:
     nodes: pl.DataFrame
     edges: pl.DataFrame
-    label_to_id: dict[Hashable, int]
-    id_to_label: list[Hashable]
+    label_to_id: dict[Hashable, int | str]
+    id_to_label: list[Hashable] | None
     edge_id_to_label: dict[Hashable, Hashable] | None
 
 
@@ -122,26 +122,51 @@ class _LabeledTableBuilder:
         return label
 
     def build(self) -> GraphTables:
+        labels = self.id_to_label
+        string_ids = bool(labels) and all(isinstance(label, str) for label in labels)
+        integer_ids = bool(labels) and all(
+            isinstance(label, int)
+            and not isinstance(label, bool)
+            and 0 <= label <= UINT64_MAX
+            for label in labels
+        )
+        native_labels = string_ids or integer_ids
+        node_ids = labels if native_labels else list(range(len(labels)))
+        id_type = pl.String if string_ids else pl.UInt64
+
         node_data = _rows_to_columns(self.node_attrs)
-        node_overrides = {ID_COL: pl.UInt64}
+        node_overrides = {ID_COL: id_type}
         for name, dtype in self.node_schema.items():
             if name not in node_data:
                 node_data[name] = [None] * len(self.node_attrs)
                 node_overrides[name] = dtype
-        node_data[ID_COL] = list(range(len(self.id_to_label)))
+        node_data[ID_COL] = node_ids
+
         edge_data = _rows_to_columns(self.edge_attrs)
-        edge_overrides = {ID_COL: pl.UInt64, SRC_COL: pl.UInt64, DEST_COL: pl.UInt64}
+        edge_overrides = {ID_COL: id_type, SRC_COL: id_type, DEST_COL: id_type}
         for name, dtype in self.edge_schema.items():
             if name not in edge_data:
                 edge_data[name] = [None] * len(self.edge_attrs)
                 edge_overrides[name] = dtype
-        edge_data[ID_COL] = (
+        edge_ids = (
             self.edge_ids
             if self.edge_ids is not None
             else list(range(len(self.edge_srcs)))
         )
-        edge_data[SRC_COL] = self.edge_srcs
-        edge_data[DEST_COL] = self.edge_dests
+        edge_data[ID_COL] = [str(edge) for edge in edge_ids] if string_ids else edge_ids
+        dense_ids = not native_labels or (
+            integer_ids and all(index == label for index, label in enumerate(labels))
+        )
+        edge_data[SRC_COL] = (
+            self.edge_srcs
+            if dense_ids
+            else [node_ids[index] for index in self.edge_srcs]
+        )
+        edge_data[DEST_COL] = (
+            self.edge_dests
+            if dense_ids
+            else [node_ids[index] for index in self.edge_dests]
+        )
         nodes = pl.DataFrame(node_data, schema_overrides=node_overrides)
         edges = pl.DataFrame(edge_data, schema_overrides=edge_overrides)
         self.node_schema = {
@@ -152,12 +177,24 @@ class _LabeledTableBuilder:
             for name, dtype in edges.schema.items()
             if name not in (ID_COL, SRC_COL, DEST_COL)
         }
+        edge_labels = self.edge_id_to_label
+        if string_ids:
+            edge_labels = {
+                str(edge): (
+                    self.edge_id_to_label[edge]
+                    if self.edge_id_to_label is not None
+                    else edge
+                )
+                for edge in edge_ids
+            }
         return GraphTables(
             nodes=nodes,
             edges=edges,
-            label_to_id=self.label_to_id,
-            id_to_label=self.id_to_label,
-            edge_id_to_label=self.edge_id_to_label,
+            label_to_id={
+                label: node_id for label, node_id in zip(labels, node_ids, strict=True)
+            },
+            id_to_label=None if native_labels else list(labels),
+            edge_id_to_label=edge_labels,
         )
 
 
@@ -198,7 +235,7 @@ def _reverse_edge_ids(edge_ids: list[Any], dtype: pl.DataType) -> list[Any]:
         return _reverse_integer_edge_ids(edge_ids, used)
     if dtype == pl.String:
         return _reverse_string_edge_ids(edge_ids, used)
-    raise ValueError("DiGraph edge ids must be integers or strings")
+    raise ValueError("BidirectionalGraph edge ids must be integers or strings")
 
 
 def _reverse_integer_edge_ids(edge_ids: list[Any], used: set[Any]) -> list[int]:

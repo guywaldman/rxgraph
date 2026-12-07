@@ -1,8 +1,8 @@
 use std::{borrow::Cow, cell::Cell, collections::HashSet, result::Result};
 
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphError, GraphId, ImplicitGraph, Kernel, NodeId, SearchOptions,
-    StartCtx, TargetOptions, Transition, TraversalStrategy,
+    EdgeCtx, Evaluation, Graph, GraphError, GraphId, ImplicitGraph, Kernel, NodeIndex,
+    SearchOptions, StartCtx, TargetOptions, Transition, TraversalStrategy,
     plugin::{ColumnarEdgeCtx, ColumnarKernel, ColumnarTargetCtx as TargetCtx, MemoizableKernel},
 };
 
@@ -11,7 +11,7 @@ struct YieldKernel;
 
 impl ColumnarKernel for YieldKernel {
     type State = usize;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<usize, GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<usize, GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, usize>) -> Result<Transition<usize>, GraphError> {
@@ -25,7 +25,7 @@ impl ColumnarKernel for YieldKernel {
     fn possible_targets<'a>(
         &'a self,
         _: &TargetCtx<'_, usize>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, GraphError> {
         Ok(Some(Cow::Borrowed(&[1, 2, 3])))
     }
 }
@@ -58,7 +58,7 @@ impl Kernel for NativeYield {
     }
 }
 fn graph() -> Graph {
-    Graph::from_topology([0_u64, 1, 2, 3], [(0, 0, 1), (1, 1, 2), (2, 2, 3)]).unwrap()
+    Graph::from_parts([0_u64, 1, 2, 3], [(0, 0, 1), (1, 1, 2), (2, 2, 3)]).unwrap()
 }
 fn options(strategy: TraversalStrategy, parallel: bool) -> SearchOptions {
     SearchOptions {
@@ -264,7 +264,7 @@ fn parallel_batches_enforce_global_limit_for_yields()
 
 #[test]
 fn yield_and_complete_remain_distinct_with_revisits() -> Result<(), Box<dyn std::error::Error>> {
-    let graph = Graph::from_topology([0_u64, 1, 2, 3], [(0, 0, 1), (1, 1, 0), (2, 0, 3)])?;
+    let graph = Graph::from_parts([0_u64, 1, 2, 3], [(0, 0, 1), (1, 1, 0), (2, 0, 3)])?;
     let run = SearchOptions {
         max_visits_per_node: 3,
         max_visits_per_cycle: Some(1),
@@ -320,7 +320,7 @@ fn typed_plugin_yields_in_eager_and_streaming_searches() -> Result<(), Box<dyn s
             let state = State {
                 depth: cx.state().depth + 1,
             };
-            Ok(if cx.dest_id() == 3 {
+            Ok(if cx.dest_index() == 3 {
                 Transition::Complete(state)
             } else {
                 Transition::Yield(state)
@@ -421,7 +421,7 @@ fn yielding_typed_kernel_reads_lazy_parquet_payloads() -> Result<(), Box<dyn std
             let state = State {
                 total: cx.state().total + cx.edge()?.0,
             };
-            Ok(if cx.dest_id() == 3 {
+            Ok(if cx.dest_index() == 3 {
                 Transition::Complete(state)
             } else {
                 Transition::Yield(state)

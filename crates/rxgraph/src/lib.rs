@@ -17,7 +17,7 @@ mod traversal;
 pub use dsl::{DslExpr, DslKernel, StateRow, Value};
 pub use error::{GraphError, GraphErrorKind, SearchError};
 pub use graph::{
-    Dot, Edge, EdgeId, Graph, GraphId, Node, NodeId, OwnedGraphId, ReachIndex, ReachSpec,
+    Dot, Edge, EdgeIndex, Graph, GraphId, GraphRows, Node, NodeIndex, ReachIndex, ReachSpec,
 };
 pub use traversal::native::{EdgeCtx, ImplicitGraph, Kernel, StartCtx, TargetCtx};
 pub use traversal::{

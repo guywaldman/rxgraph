@@ -2,7 +2,7 @@ use rxgraph::Graph;
 
 #[test]
 fn dot_preserves_topology_and_escapes_ids() {
-    let graph = Graph::from_topology(
+    let graph = Graph::from_parts(
         ["a\"\\\n", "b", "isolated"],
         [
             ("one", "a\"\\\n", "b"),

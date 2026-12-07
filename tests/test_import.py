@@ -1,7 +1,7 @@
 def test_rxgraph_imports() -> None:
     import rxgraph as rxg
 
-    assert rxg.DiGraph is not None
+    assert rxg.BidirectionalGraph is not None
     assert rxg.Graph is not None
     assert rxg.Kernel is not None
     assert rxg.col is not None

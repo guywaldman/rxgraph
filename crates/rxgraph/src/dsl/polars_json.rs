@@ -92,7 +92,7 @@ fn parse_column(name: &str) -> Result<Expr<ColumnRef>> {
     Ok(Expr::Column(match name {
         "src.id" => ColumnRef::SrcId,
         "dest.id" => ColumnRef::DestId,
-        "edge.id" => ColumnRef::EdgeId,
+        "edge.id" => ColumnRef::EdgeIndex,
         _ => {
             let (scope, field) = name
                 .split_once('.')

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::Result as AnyResult;
 use rxgraph::{
-    EdgeId, Evaluation, GraphId, NodeId, SearchOptions, TargetOptions, Transition,
+    EdgeIndex, Evaluation, GraphId, NodeIndex, SearchOptions, TargetOptions, Transition,
     TraversalStrategy,
     native::{self, GraphStore, OutgoingEdge},
 };
@@ -38,35 +38,35 @@ impl Store {
 impl GraphStore for Store {
     type Node = ();
     type Edge = ();
-    fn resolve_node(&self, id: GraphId<'_>) -> Result<Option<NodeId>, rxgraph::GraphError> {
+    fn node_index(&self, id: GraphId<'_>) -> Result<Option<NodeIndex>, rxgraph::GraphError> {
         Ok(match id {
-            GraphId::U64(id) if id < self.edges.len() as u64 => Some(id as NodeId),
+            GraphId::U64(id) if id < self.edges.len() as u64 => Some(id as NodeIndex),
             _ => None,
         })
     }
-    fn external_node(&self, id: NodeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
+    fn external_node(&self, id: NodeIndex) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
         Ok(Some(GraphId::U64(id as u64)))
     }
-    fn external_edge(&self, id: EdgeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
+    fn external_edge(&self, id: EdgeIndex) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
         Ok(Some(GraphId::U64(id as u64)))
     }
     fn dense_node_count(&self) -> Option<usize> {
         self.dense.then_some(self.edges.len())
     }
-    fn outgoing(&self, id: NodeId) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
+    fn outgoing(&self, id: NodeIndex) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
         Ok(&self.edges[id as usize])
     }
-    fn node(&self, _: NodeId) -> Result<&(), rxgraph::GraphError> {
+    fn node(&self, _: NodeIndex) -> Result<&(), rxgraph::GraphError> {
         Ok(&())
     }
-    fn edge(&self, _: EdgeId) -> Result<&(), rxgraph::GraphError> {
+    fn edge(&self, _: EdgeIndex) -> Result<&(), rxgraph::GraphError> {
         Ok(&())
     }
 }
 
 #[derive(Clone)]
 struct Machine {
-    targets: Vec<NodeId>,
+    targets: Vec<NodeIndex>,
     stateful: bool,
     post: Arc<AtomicUsize>,
 }
@@ -82,7 +82,7 @@ impl native::Kernel for Machine {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), (), u32>,
     ) -> Result<Transition<u32>, Self::Error> {
-        Ok(if cx.dest_id() == 3 {
+        Ok(if cx.dest_index() == 3 {
             Transition::Complete(cx.state() + 1)
         } else {
             Transition::Continue(cx.state() + 1)
@@ -91,7 +91,7 @@ impl native::Kernel for Machine {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), (), u32>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, Self::Error> {
         if let native::TargetCtx::Edge { child: Some(_), .. } = cx {
             self.post.fetch_add(1, Ordering::Relaxed);
         }
@@ -132,7 +132,7 @@ impl native::Kernel for StateRefines {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), (), u32>,
     ) -> Result<Transition<u32>, Self::Error> {
-        Ok(if cx.dest_id() == 3 {
+        Ok(if cx.dest_index() == 3 {
             Transition::Complete(cx.state() + 1)
         } else {
             Transition::Continue(cx.state() + 1)
@@ -141,13 +141,13 @@ impl native::Kernel for StateRefines {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), (), u32>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, Self::Error> {
         match cx {
             native::TargetCtx::Edge {
                 edge,
                 child: Some(1),
                 ..
-            } if edge.dest_id() == 2 => Ok(Some(Cow::Borrowed(&[]))),
+            } if edge.dest_index() == 2 => Ok(Some(Cow::Borrowed(&[]))),
             _ => Ok(Some(Cow::Borrowed(&[3]))),
         }
     }

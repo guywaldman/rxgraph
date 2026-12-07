@@ -35,7 +35,7 @@ use rayon::prelude::*;
 
 use crate::{
     dsl::{StateRow, Value, arrow_value},
-    graph::{EdgeId, Graph, NodeId, OwnedGraphId},
+    graph::{EdgeIndex, Graph, GraphId, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, TargetOptions,
         engine::RunConfig,
@@ -622,7 +622,7 @@ impl<K: TypedKernel> native::Kernel for KernelAdapter<K> {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>, Self::Error> {
+    ) -> Result<Option<std::borrow::Cow<'a, [NodeIndex]>>, Self::Error> {
         self.0.possible_targets(cx)
     }
 
@@ -640,8 +640,8 @@ pub struct OwnedSearchResult {
 
 #[derive(Debug)]
 pub struct OwnedGraphPath {
-    pub nodes: Vec<OwnedGraphId>,
-    pub edges: Vec<OwnedGraphId>,
+    pub nodes: Vec<GraphId<'static>>,
+    pub edges: Vec<GraphId<'static>>,
     pub state: StateRow,
     pub intermediate_states: Option<Vec<StateRow>>,
 }
@@ -954,7 +954,7 @@ fn owned_path_ids<G: TypedStore, T>(
     arena: &[super::engine::PathEntry<T>],
     path: usize,
     mut capture: impl FnMut(&super::engine::PathEntry<T>) -> AnyResult<()>,
-) -> AnyResult<(Vec<OwnedGraphId>, Vec<OwnedGraphId>)> {
+) -> AnyResult<(Vec<GraphId<'static>>, Vec<GraphId<'static>>)> {
     super::engine::collect_path(arena, path, |entry| {
         if G::LOAD_PATH_PAYLOADS {
             store.node(entry.node)?;
@@ -965,7 +965,7 @@ fn owned_path_ids<G: TypedStore, T>(
             .into_owned();
         let edge = entry
             .incoming_edge
-            .map(|edge| -> AnyResult<OwnedGraphId> {
+            .map(|edge| -> AnyResult<GraphId<'static>> {
                 if G::LOAD_PATH_PAYLOADS {
                     store.edge(edge)?;
                 }
@@ -1543,11 +1543,11 @@ where
     type Node = N;
     type Edge = E;
 
-    fn node(&self, id: NodeId) -> Result<&N, crate::GraphError> {
+    fn node(&self, id: NodeIndex) -> Result<&N, crate::GraphError> {
         self.nodes.get(id as usize).map_err(Into::into)
     }
 
-    fn edge(&self, id: EdgeId) -> Result<&E, crate::GraphError> {
+    fn edge(&self, id: EdgeIndex) -> Result<&E, crate::GraphError> {
         self.edges.get(id as usize).map_err(Into::into)
     }
 
@@ -1558,7 +1558,7 @@ where
     fn prefetch_payloads(
         &self,
         graph: &Graph,
-        sources: &[NodeId],
+        sources: &[NodeIndex],
     ) -> Result<(), crate::GraphError> {
         if !self.nodes.fields.is_empty() {
             self.nodes.fill(

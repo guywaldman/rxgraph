@@ -2,14 +2,14 @@ use anyhow::{Context, Result};
 
 use crate::{
     dsl::{StateValue, Value, bind::BoundColumn, expr::Expr, ops::scalar::ScalarOp},
-    graph::{EdgeId, Graph, NodeId},
+    graph::{EdgeIndex, Graph, NodeIndex},
 };
 
 pub(crate) struct EvalCtx<'a> {
     pub(crate) graph: &'a Graph,
-    pub(crate) src: NodeId,
-    pub(crate) dest: NodeId,
-    pub(crate) edge: EdgeId,
+    pub(crate) src: NodeIndex,
+    pub(crate) dest: NodeIndex,
+    pub(crate) edge: EdgeIndex,
     pub(crate) state: &'a [StateValue],
     element: Option<&'a Value>,
 }
@@ -17,9 +17,9 @@ pub(crate) struct EvalCtx<'a> {
 impl<'a> EvalCtx<'a> {
     pub(crate) fn new(
         graph: &'a Graph,
-        src: NodeId,
-        dest: NodeId,
-        edge: EdgeId,
+        src: NodeIndex,
+        dest: NodeIndex,
+        edge: EdgeIndex,
         state: &'a [StateValue],
     ) -> Self {
         Self {

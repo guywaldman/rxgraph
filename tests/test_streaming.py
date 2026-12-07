@@ -117,7 +117,7 @@ def test_labeled_results():
     with graph.search_batches(
         start_nodes=["a"],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 5, "target": "c"},
+        params={"weight_col": "cost", "budget": 5, "target": graph.node_id("c")},
     ) as stream:
         assert next(stream)[0].nodes == ["a", "b", "c"]
 
@@ -145,7 +145,7 @@ def test_close_releases_label_mapping():
     stream = graph.search_batches(
         start_nodes=[label],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 2, "target": "target"},
+        params={"weight_col": "cost", "budget": 2, "target": graph.node_id("target")},
     )
     del label, graph
     assert reference() is not None

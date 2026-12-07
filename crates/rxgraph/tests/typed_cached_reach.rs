@@ -16,8 +16,8 @@ use arrow::array::{RecordBatch, record_batch};
 use parquet::arrow::ArrowWriter;
 use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    ArrowRow, Evaluation, Graph, GraphId, NodeId, OwnedGraphId, ReachIndex, ReachSpec,
-    SearchOptions, SearchStats, TargetOptions, Transition, TraversalStrategy, native,
+    ArrowRow, Evaluation, Graph, GraphId, NodeIndex, ReachIndex, ReachSpec, SearchOptions,
+    SearchStats, TargetOptions, Transition, TraversalStrategy, native,
     plugin::{
         NativeBatchStream, OwnedGraphPath, ParquetPaths, PayloadField, TypedKernel,
         TypedPayloadCache, boxed_typed_run, build_typed_kernel,
@@ -102,14 +102,14 @@ impl native::Kernel for Kernel {
                 std::thread::sleep(Duration::from_millis(20));
             }
             let mut targets = Vec::new();
-            for node in 0..graph.node_count() as NodeId {
+            for node in 0..graph.node_count() as NodeIndex {
                 if cx.node_at(node)?.target {
                     targets.push(node);
                 }
             }
             // A non-current edge can be read while preparing graph-wide data.
             assert!(cx.edge_at(4)?.cost == 5, "unexpected edge payload");
-            assert!(matches!(cx.external_node_at(5)?, Some(GraphId::U64(150))));
+            assert!(matches!(cx.node_id_at(5)?, Some(GraphId::U64(150))));
             Ok(Prepared {
                 index: graph.reach_index(ReachSpec {
                     sets: vec![(7, targets)],
@@ -128,12 +128,12 @@ impl native::Kernel for Kernel {
         assert!(cx.graph().is_some());
         assert!(!cx.node_at(5)?.target);
         assert!(cx.edge_at(4)?.cost == 5);
-        assert!(matches!(cx.external_node_at(5)?, Some(GraphId::U64(150))));
+        assert!(matches!(cx.node_id_at(5)?, Some(GraphId::U64(150))));
         if self.prune
             && !cx.reaches(
                 &self.prepared.get().context("kernel not prepared")?.index,
                 7,
-                cx.dest_id(),
+                cx.dest_index(),
             )?
         {
             return Ok(Transition::Reject);
@@ -151,24 +151,21 @@ impl native::Kernel for Kernel {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, Node, Edge, State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, Self::Error> {
         match cx {
             native::TargetCtx::Start { start, .. } => {
                 TARGET_START_HOOKS.fetch_add(1, Ordering::Relaxed);
                 assert!(start.graph().is_some());
                 assert!(!start.node_at(5)?.target);
                 assert!(start.edge_at(4)?.cost == 5);
-                assert!(matches!(
-                    start.external_node_at(5)?,
-                    Some(GraphId::U64(150))
-                ));
+                assert!(matches!(start.node_id_at(5)?, Some(GraphId::U64(150))));
             }
             native::TargetCtx::Edge { edge, .. } => {
                 TARGET_EDGE_HOOKS.fetch_add(1, Ordering::Relaxed);
                 assert!(edge.graph().is_some());
                 assert!(!edge.node_at(5)?.target);
                 assert!(edge.edge_at(4)?.cost == 5);
-                assert!(matches!(edge.external_node_at(5)?, Some(GraphId::U64(150))));
+                assert!(matches!(edge.node_id_at(5)?, Some(GraphId::U64(150))));
             }
         }
         Ok(None)
@@ -206,7 +203,9 @@ fn run() -> SearchOptions {
     }
 }
 
-fn snapshot(paths: &[OwnedGraphPath]) -> Vec<(Vec<OwnedGraphId>, Vec<OwnedGraphId>, String)> {
+fn snapshot(
+    paths: &[OwnedGraphPath],
+) -> Vec<(Vec<GraphId<'static>>, Vec<GraphId<'static>>, String)> {
     paths
         .iter()
         .map(|p| (p.nodes.clone(), p.edges.clone(), format!("{:?}", p.state)))

@@ -1,20 +1,20 @@
 use anyhow::{Result, bail};
 
-use super::repo::{EdgeId, NodeId};
+use super::repo::{EdgeIndex, NodeIndex};
 
 /// Type used for CSR row offsets. `u32` keeps per-node overhead small; edge counts are
-/// already bounded by `EdgeId = u32`, so offsets cannot exceed `u32::MAX`.
+/// already bounded by `EdgeIndex = u32`, so offsets cannot exceed `u32::MAX`.
 pub(crate) type Offset = u32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Csr {
     pub(crate) offsets: Vec<Offset>,
-    pub(crate) edge_ids: Vec<EdgeId>,
-    pub(crate) dests: Vec<NodeId>,
+    pub(crate) edge_ids: Vec<EdgeIndex>,
+    pub(crate) dests: Vec<NodeIndex>,
 }
 
 /// Constructs a CSR (Compressed Sparse Row) data structure for outgoing edges.
-pub(crate) fn build_csr(node_count: usize, edges: &[(NodeId, NodeId)]) -> Result<Csr> {
+pub(crate) fn build_csr(node_count: usize, edges: &[(NodeIndex, NodeIndex)]) -> Result<Csr> {
     if edges.len() > Offset::MAX as usize {
         bail!(
             "too many edges for u32 CSR offsets ({} > {})",
@@ -39,7 +39,7 @@ pub(crate) fn build_csr(node_count: usize, edges: &[(NodeId, NodeId)]) -> Result
 
     for (edge_id, &(src, dest)) in edges.iter().enumerate() {
         let pos = cursor[src as usize] as usize;
-        edge_ids[pos] = edge_id as EdgeId;
+        edge_ids[pos] = edge_id as EdgeIndex;
         dests[pos] = dest;
         cursor[src as usize] += 1;
     }

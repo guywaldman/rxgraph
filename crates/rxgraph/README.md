@@ -9,7 +9,7 @@ use std::result::Result;
 use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions};
 
 fn main() -> Result<(), rxgraph::GraphError> {
-    let graph = Graph::from_topology(
+    let graph = Graph::from_parts(
         ["a", "b", "c"],
         [("ab", "a", "b"), ("bc", "b", "c")],
     )?;
@@ -22,13 +22,13 @@ fn main() -> Result<(), rxgraph::GraphError> {
     let result = graph.search(kernel, SearchOptions::new(["a"]))?;
     assert_eq!(
         result.paths[0].nodes,
-        [GraphId::Str("a"), GraphId::Str("b"), GraphId::Str("c")],
+        [GraphId::from("a"), GraphId::from("b"), GraphId::from("c")],
     );
     Ok(())
 }
 ```
 
-`Graph::from_topology` takes all node IDs and `(edge_id, source, destination)`
+`Graph::from_parts` takes all node IDs and `(edge_id, source, destination)`
 tuples. Use `u64` IDs or string IDs throughout. The graph supports isolated
 nodes, self-loops, and parallel edges.
 

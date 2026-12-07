@@ -3,7 +3,7 @@
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
-    Graph, GraphId, NodeId, SearchOptions, Transition, TraversalStrategy,
+    Graph, GraphId, NodeIndex, SearchOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
 };
 use std::collections::VecDeque;
@@ -41,7 +41,7 @@ fn apply(edge: usize, state: u64) -> Transition<u64> {
 struct Exact;
 impl Kernel for Exact {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {

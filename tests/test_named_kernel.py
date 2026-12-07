@@ -23,7 +23,7 @@ def test_named_kernel_weighted_budget_returns_expected_paths() -> None:
     result = graph.search(
         start_nodes=["a"],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 100, "target": "c"},
+        params={"weight_col": "cost", "budget": 100, "target": graph.node_id("c")},
         columns=["cost"],
         max_paths=5,
     )
@@ -42,7 +42,7 @@ def test_named_kernel_budget_rejects_over_budget_edges() -> None:
     result = graph.search(
         start_nodes=["a"],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 2, "target": "c"},
+        params={"weight_col": "cost", "budget": 2, "target": graph.node_id("c")},
         columns=["cost"],
         max_paths=5,
     )
@@ -73,7 +73,7 @@ def test_named_kernel_forbids_mixing_with_dsl() -> None:
         graph.search(
             start_nodes=["a"],
             kernel="weighted_budget",
-            params={"weight_col": "cost", "budget": 2, "target": "c"},
+            params={"weight_col": "cost", "budget": 2, "target": graph.node_id("c")},
             visit=pl.col("edge.cost") > 0,
             columns=["cost"],
             max_paths=5,

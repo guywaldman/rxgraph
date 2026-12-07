@@ -432,27 +432,27 @@ impl<S: Clone, C> ParallelBfs<S, C> {
 mod tests {
     use super::*;
 
-    const DEPTH: NodeId = 48;
+    const DEPTH: NodeIndex = 48;
     const FANOUT: usize = MIN_PAR_FRONTIER;
 
     // One continuing branch and one wide dead-end layer per depth.
     struct Branches {
         loops: bool,
-        stop_at: NodeId,
+        stop_at: NodeIndex,
     }
 
     impl SearchAdapter for Branches {
         type State = usize;
-        type Path = Vec<(NodeId, usize)>;
+        type Path = Vec<(NodeIndex, usize)>;
         type Cache = ();
 
-        fn resolve_node(&self, _: GraphId<'_>) -> Result<Option<NodeId>> {
+        fn node_index(&self, _: GraphId<'_>) -> Result<Option<NodeIndex>> {
             Ok(Some(0))
         }
-        fn initial_state(&self, _: NodeId) -> Result<usize> {
+        fn initial_state(&self, _: NodeIndex) -> Result<usize> {
             Ok(0)
         }
-        fn out_degree(&self, node: NodeId) -> Result<usize> {
+        fn out_degree(&self, node: NodeIndex) -> Result<usize> {
             Ok(if node >= DEPTH {
                 0
             } else if self.loops {
@@ -463,13 +463,13 @@ mod tests {
         }
         fn for_each_range<F>(
             &self,
-            node: NodeId,
+            node: NodeIndex,
             start: usize,
             end: usize,
             mut visit: F,
         ) -> Result<()>
         where
-            F: FnMut(EdgeId, NodeId) -> Result<bool>,
+            F: FnMut(EdgeIndex, NodeIndex) -> Result<bool>,
         {
             for index in start..end {
                 let dest = if index == 0 {
@@ -477,9 +477,9 @@ mod tests {
                 } else if self.loops {
                     node
                 } else {
-                    DEPTH + index as NodeId
+                    DEPTH + index as NodeIndex
                 };
-                let edge = node * (FANOUT + 1) as EdgeId + index as EdgeId;
+                let edge = node * (FANOUT + 1) as EdgeIndex + index as EdgeIndex;
                 if !visit(edge, dest)? {
                     break;
                 }

@@ -67,13 +67,11 @@ impl Kernel for TripKernel {
             return Ok(Transition::Reject);
         }
 
-        Ok(
-            if cx.dest_external_id()? == Some(GraphId::U64(self.destination)) {
-                Transition::Complete(spent)
-            } else {
-                Transition::Continue(spent)
-            },
-        )
+        Ok(if cx.dest_id()? == Some(GraphId::U64(self.destination)) {
+            Transition::Complete(spent)
+        } else {
+            Transition::Continue(spent)
+        })
     }
 }
 
@@ -156,7 +154,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(result.stats.parallel_edges > 0);
     assert_eq!(result.paths.len(), 1);
     let path = &result.paths[0];
-    let nodes: Vec<_> = path.nodes.iter().map(|node| node.external_id).collect();
+    let nodes: Vec<_> = path.nodes.iter().map(|node| node.id.clone()).collect();
     assert_eq!(
         nodes,
         [start, 20_000, destination].map(|id| Some(GraphId::U64(id)))

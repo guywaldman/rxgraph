@@ -1,15 +1,15 @@
 use std::{collections::HashSet, result::Result};
 
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphError, GraphId, ImplicitGraph, Kernel, NodeId, SearchOptions,
-    StartCtx, TargetOptions, Transition, TraversalStrategy,
+    EdgeCtx, Evaluation, Graph, GraphError, GraphId, ImplicitGraph, Kernel, NodeIndex,
+    SearchOptions, StartCtx, TargetOptions, Transition, TraversalStrategy,
     plugin::{ColumnarEdgeCtx, ColumnarKernel, MemoizableKernel},
 };
 
 struct ColumnarGoal;
 impl ColumnarKernel for ColumnarGoal {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<(), GraphError> {
         Ok(())
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, ()>) -> Result<Transition<()>, GraphError> {
@@ -57,7 +57,7 @@ fn options(limit: Option<usize>, strategy: TraversalStrategy, parallel: bool) ->
 }
 
 fn graph() -> Graph {
-    Graph::from_topology([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 0, 2)]).unwrap()
+    Graph::from_parts([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 0, 2)]).unwrap()
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn limits_completions_and_streams_match_eager_in_both_strategies()
 #[test]
 fn rotations_count_as_one_cycle_without_counting_overlapping_laps()
 -> Result<(), Box<dyn std::error::Error>> {
-    let graph = Graph::from_topology([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 1, 2)])?;
+    let graph = Graph::from_parts([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 1, 2)])?;
     let result = graph.search(
         ColumnarGoal,
         options(Some(1), TraversalStrategy::BreadthFirst, false),
@@ -113,7 +113,7 @@ fn rotations_count_as_one_cycle_without_counting_overlapping_laps()
 
 #[test]
 fn self_loops_are_cycles_and_can_be_limited_to_zero() -> Result<(), Box<dyn std::error::Error>> {
-    let graph = Graph::from_topology([0_u64, 1, 2], [(0, 0, 0), (1, 0, 2)])?;
+    let graph = Graph::from_parts([0_u64, 1, 2], [(0, 0, 0), (1, 0, 2)])?;
     for (limit, expected) in [(Some(0), 1), (Some(1), 2), (Some(2), 3)] {
         let result = graph.search(
             ColumnarGoal,
@@ -126,7 +126,7 @@ fn self_loops_are_cycles_and_can_be_limited_to_zero() -> Result<(), Box<dyn std:
 
 #[test]
 fn cycles_using_parallel_edges_have_independent_limits() -> Result<(), Box<dyn std::error::Error>> {
-    let graph = Graph::from_topology([0_u64, 1, 2], [(0, 0, 1), (1, 0, 1), (2, 1, 0), (3, 0, 2)])?;
+    let graph = Graph::from_parts([0_u64, 1, 2], [(0, 0, 1), (1, 0, 1), (2, 1, 0), (3, 0, 2)])?;
     let result = graph.search(
         ColumnarGoal,
         options(Some(1), TraversalStrategy::BreadthFirst, false),

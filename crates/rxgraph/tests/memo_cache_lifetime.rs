@@ -8,7 +8,7 @@ use std::sync::{
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
-    Evaluation, Graph, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    Evaluation, Graph, NodeIndex, SearchOptions, TargetOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::MemoizableKernel,
 };
 
@@ -46,7 +46,7 @@ struct TestKernel {
 }
 impl Kernel for TestKernel {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<State, rxgraph::GraphError> {
         Ok(State::new(0, &self.live))
     }
     fn transition(

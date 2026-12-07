@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result as AnyResult};
 use rxgraph::{
-    GraphId, NodeId, SearchOptions, Transition, TraversalStrategy,
+    GraphId, NodeIndex, SearchOptions, Transition, TraversalStrategy,
     native::{self, GraphStore, OutgoingEdge},
 };
 
@@ -73,16 +73,16 @@ struct Transfer {
 
 #[derive(Clone, Debug)]
 struct TransferRow {
-    src: NodeId,
-    dest: NodeId,
+    src: NodeIndex,
+    dest: NodeIndex,
     transfer: Transfer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RiskState {
     total_risk: u64,
-    visited: BTreeSet<NodeId>,
-    checkpoints: BTreeMap<NodeId, &'static str>,
+    visited: BTreeSet<NodeIndex>,
+    checkpoints: BTreeMap<NodeIndex, &'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,10 +103,10 @@ impl native::Kernel for RiskKernel {
     ) -> Result<Self::State, Self::Error> {
         let account = cx.node()?;
         let mut visited = BTreeSet::new();
-        visited.insert(cx.id());
+        visited.insert(cx.index());
         let mut checkpoints = BTreeMap::new();
         if account.checkpoint {
-            checkpoints.insert(cx.id(), account.label);
+            checkpoints.insert(cx.index(), account.label);
         }
         Ok(RiskState {
             total_risk: 0,
@@ -129,9 +129,9 @@ impl native::Kernel for RiskKernel {
         }
         let mut next = cx.state().clone();
         next.total_risk += transfer.risk;
-        next.visited.insert(cx.dest_id());
+        next.visited.insert(cx.dest_index());
         if dest.checkpoint {
-            next.checkpoints.insert(cx.dest_id(), dest.label);
+            next.checkpoints.insert(cx.dest_index(), dest.label);
         }
         Ok(
             if dest.target && (!self.require_checkpoint || !next.checkpoints.is_empty()) {
@@ -150,9 +150,9 @@ struct FraudStore {
     account_cache: Vec<OnceLock<Account>>,
     transfer_cache: Vec<OnceLock<Transfer>>,
     outgoing_cache: Vec<OnceLock<Vec<OutgoingEdge>>>,
-    account_loads: RefCell<BTreeSet<NodeId>>,
+    account_loads: RefCell<BTreeSet<NodeIndex>>,
     transfer_loads: RefCell<BTreeSet<u32>>,
-    outgoing_loads: RefCell<BTreeSet<NodeId>>,
+    outgoing_loads: RefCell<BTreeSet<NodeIndex>>,
 }
 
 impl FraudStore {
@@ -247,7 +247,7 @@ impl FraudStore {
         }
     }
 
-    fn loaded_nodes(&self) -> BTreeSet<NodeId> {
+    fn loaded_nodes(&self) -> BTreeSet<NodeIndex> {
         self.account_loads.borrow().clone()
     }
 
@@ -255,7 +255,7 @@ impl FraudStore {
         self.transfer_loads.borrow().clone()
     }
 
-    fn loaded_outgoing(&self) -> BTreeSet<NodeId> {
+    fn loaded_outgoing(&self) -> BTreeSet<NodeIndex> {
         self.outgoing_loads.borrow().clone()
     }
 }
@@ -264,25 +264,30 @@ impl GraphStore for FraudStore {
     type Node = Account;
     type Edge = Transfer;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>, rxgraph::GraphError> {
+    fn node_index(&self, external: GraphId<'_>) -> Result<Option<NodeIndex>, rxgraph::GraphError> {
         Ok(match external {
-            GraphId::U64(value) if (value as usize) < self.accounts.len() => Some(value as NodeId),
+            GraphId::U64(value) if (value as usize) < self.accounts.len() => {
+                Some(value as NodeIndex)
+            }
             _ => None,
         })
     }
 
-    fn external_node(&self, internal: NodeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
+    fn external_node(
+        &self,
+        internal: NodeIndex,
+    ) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
         Ok(((internal as usize) < self.accounts.len()).then_some(GraphId::U64(internal as u64)))
     }
 
     fn external_edge(
         &self,
-        internal: rxgraph::EdgeId,
+        internal: rxgraph::EdgeIndex,
     ) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
         Ok(((internal as usize) < self.transfers.len()).then_some(GraphId::U64(internal as u64)))
     }
 
-    fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
+    fn outgoing(&self, src: NodeIndex) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
         let src_index = src as usize;
         let edge_ids = self
             .outgoing_index
@@ -297,7 +302,7 @@ impl GraphStore for FraudStore {
                 edge_ids
                     .iter()
                     .map(|&edge| OutgoingEdge {
-                        edge: edge as rxgraph::EdgeId,
+                        edge: edge as rxgraph::EdgeIndex,
                         dest: self.transfers[edge].dest,
                     })
                     .collect()
@@ -305,7 +310,7 @@ impl GraphStore for FraudStore {
         Ok(outgoing)
     }
 
-    fn node(&self, id: NodeId) -> Result<&Self::Node, rxgraph::GraphError> {
+    fn node(&self, id: NodeIndex) -> Result<&Self::Node, rxgraph::GraphError> {
         let index = id as usize;
         let account = self
             .accounts
@@ -321,7 +326,7 @@ impl GraphStore for FraudStore {
             }))
     }
 
-    fn edge(&self, id: rxgraph::EdgeId) -> Result<&Self::Edge, rxgraph::GraphError> {
+    fn edge(&self, id: rxgraph::EdgeIndex) -> Result<&Self::Edge, rxgraph::GraphError> {
         let index = id as usize;
         let transfer = self
             .transfers

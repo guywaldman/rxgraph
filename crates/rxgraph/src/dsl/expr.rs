@@ -46,7 +46,7 @@ impl DslExpr {
 
     /// Reads the external edge ID.
     pub fn edge_id() -> Self {
-        Self(Expr::Column(ColumnRef::EdgeId))
+        Self(Expr::Column(ColumnRef::EdgeIndex))
     }
 
     pub fn null_lit() -> Self {
@@ -276,7 +276,7 @@ fn map_args<C, D>(
 pub(crate) enum ColumnRef {
     SrcId,
     DestId,
-    EdgeId,
+    EdgeIndex,
     SrcField(String),
     DestField(String),
     EdgeField(String),

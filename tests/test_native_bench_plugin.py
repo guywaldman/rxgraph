@@ -71,7 +71,7 @@ def test_plugin_search_timeout(kernel, optimizations):
     kwargs = dict(
         kernel=kernel,
         start_nodes=["a"],
-        params={"budget": 10, "target": "target"},
+        params={"budget": 10, "target": graph.node_id("target")},
         optimizations=optimizations,
         timeout=0,
     )
@@ -90,7 +90,7 @@ def test_target_optimizations_eager_and_stream(strategy, evaluation):
     kwargs = dict(
         start_nodes=["a"],
         kernel="bench_arrow",
-        params={"budget": 10, "target": "target"},
+        params={"budget": 10, "target": graph.node_id("target")},
         strategy=strategy,
         parallel=False,
         intermediate_states=True,
@@ -119,7 +119,9 @@ def test_target_optimizations_eager_and_stream(strategy, evaluation):
 def test_target_optimizations_validate_and_reject_unsupported():
     graph = target_graph(plugin())
     kwargs = dict(
-        start_nodes=["a"], params={"budget": 10, "target": "target"}, parallel=False
+        start_nodes=["a"],
+        params={"budget": 10, "target": graph.node_id("target")},
+        parallel=False,
     )
     with pytest.raises(ValueError, match="named graph-native"):
         graph.search(start_nodes=["a"], optimizations={})
@@ -148,7 +150,7 @@ def test_memoizable_registered_kernel(evaluation):
     kwargs = dict(
         start_nodes=["a"],
         kernel="bench_memo",
-        params={"budget": 10, "target": "target"},
+        params={"budget": 10, "target": graph.node_id("target")},
         parallel=False,
     )
     expected = graph.search(**kwargs).paths
@@ -172,7 +174,7 @@ def test_memoization_reuses_transitions_and_is_scoped_to_each_search():
     kwargs = dict(
         start_nodes=["a"],
         kernel="bench_memo",
-        params={"budget": 10, "target": "target"},
+        params={"budget": 10, "target": graph.node_id("target")},
         parallel=False,
     )
     native = rxg._native
@@ -198,7 +200,7 @@ def test_dual_registration_retains_typed_dispatch():
     kwargs = dict(
         start_nodes=["a"],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 10, "target": "target"},
+        params={"weight_col": "cost", "budget": 10, "target": graph.node_id("target")},
     )
     expected = graph.search(**kwargs).paths
     assert expected
@@ -242,7 +244,7 @@ def test_typed_target_optimizations_prune(evaluation, strategy):
     kwargs = dict(
         start_nodes=["a"],
         kernel="bench_typed",
-        params={"budget": 10, "target": "target"},
+        params={"budget": 10, "target": graph.node_id("target")},
         strategy=strategy,
         parallel=False,
     )

@@ -40,7 +40,7 @@ def test_mutation_ids_and_snapshot_iterators():
 
 
 def test_bidirectional_edges_retain_logical_ids():
-    graph = rx.DiGraph()
+    graph = rx.BidirectionalGraph()
     edge = graph.add_edge("a", "b", weight=5)
     assert list(graph.edges()) == [
         rx.Edge(edge, "a", "b", {"weight": 5}),

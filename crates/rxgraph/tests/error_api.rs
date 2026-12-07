@@ -1,8 +1,8 @@
 use std::{borrow::Cow, error::Error, fmt, result::Result};
 
 use rxgraph::{
-    EdgeCtx, Graph, Kernel, NodeId, SearchError, SearchOptions, StartCtx, TargetCtx, TargetOptions,
-    Transition, native,
+    EdgeCtx, Graph, Kernel, NodeIndex, SearchError, SearchOptions, StartCtx, TargetCtx,
+    TargetOptions, Transition, native,
 };
 
 #[derive(Debug, PartialEq)]
@@ -43,7 +43,7 @@ impl Kernel for FailingKernel {
     fn possible_targets<'a>(
         &'a self,
         _: &TargetCtx<'a, (), (), ()>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, Failure> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, Failure> {
         if self.0 == Failure::Targets {
             Err(Failure::Targets)
         } else {
@@ -104,7 +104,7 @@ fn graph_errors_preserve_source_and_do_not_become_kernel_errors() {
     let graph = Graph::from_parts([(0_u64, ())], []).unwrap();
     let result = graph.search(FailingKernel(Failure::Edge), SearchOptions::new([99_u64]));
     assert!(matches!(result, Err(SearchError::Graph(_))));
-    let err = Graph::from_topology([0_u64], [(0_u64, 0_u64, 1_u64)])
+    let err = Graph::from_parts([0_u64], [(0_u64, 0_u64, 1_u64)])
         .err()
         .unwrap();
     assert_eq!(err.kind(), rxgraph::GraphErrorKind::InvalidInput);

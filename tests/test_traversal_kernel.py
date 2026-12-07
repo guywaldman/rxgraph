@@ -478,7 +478,7 @@ def test_digraph_search_maps_reverse_edges_to_original_ids() -> None:
         {"id": [10, 11], "src": [1, 2], "dest": [2, 3]},
         schema={"id": pl.UInt64, "src": pl.UInt64, "dest": pl.UInt64},
     )
-    graph = rxg.DiGraph(nodes, edges)
+    graph = rxg.BidirectionalGraph(nodes, edges)
 
     result = graph.search(
         start_nodes=[3],
@@ -631,7 +631,7 @@ def test_max_visits_per_cycle_for_dsl_and_native_streams(strategy, limit) -> Non
     ).nodes == ["a", "goal"]
     with graph.search_batches(
         kernel="weighted_budget",
-        params={"weight_col": "weight", "budget": 100, "target": "goal"},
+        params={"weight_col": "weight", "budget": 100, "target": graph.node_id("goal")},
         batch_size=1,
         **options,
     ) as stream:

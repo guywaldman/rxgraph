@@ -2,7 +2,7 @@
 use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    Evaluation, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchStats, TargetOptions,
+    Evaluation, Graph, GraphId, GraphPath, NodeIndex, SearchOptions, SearchStats, TargetOptions,
     Transition, TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx,
     plugin::ColumnarKernel as Kernel, plugin::ColumnarTargetCtx as TargetCtx,
     plugin::MemoizableKernel,
@@ -66,10 +66,10 @@ impl Fixture {
             unknown,
         })
     }
-    fn targets(&self, mask: u8) -> Vec<NodeId> {
+    fn targets(&self, mask: u8) -> Vec<NodeIndex> {
         (0..8)
             .filter(|i| mask & (1 << i) != 0)
-            .map(|i| (self.target_base + i) as NodeId)
+            .map(|i| (self.target_base + i) as NodeIndex)
             .collect()
     }
 }
@@ -91,7 +91,7 @@ fn node_depth(mut n: u64) -> u8 {
     }
     depth
 }
-fn possible(f: &Fixture, depth: u8, dest: NodeId) -> Option<u8> {
+fn possible(f: &Fixture, depth: u8, dest: NodeIndex) -> Option<u8> {
     if f.gate {
         return None;
     }
@@ -128,7 +128,7 @@ struct WorkKernel<'a, const COUNT: bool> {
 }
 impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<State, rxgraph::GraphError> {
         Ok(State {
             score: 7,
             mask: ALL,
@@ -168,7 +168,7 @@ impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         if self.data.unknown {
             return Ok(None);
         }

@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{FirstResult, GraphStore, Kernel, NativeSearchStream, OutgoingEdge, SearchResult};
-use crate::{EdgeId, GraphError, GraphId, NodeId, SearchError, SearchOptions};
+use crate::{EdgeIndex, GraphError, GraphId, NodeIndex, SearchError, SearchOptions};
 
 /// A graph whose outgoing edges are generated as nodes are reached.
 ///
@@ -28,7 +28,7 @@ use crate::{EdgeId, GraphError, GraphId, NodeId, SearchError, SearchOptions};
 pub struct ImplicitGraph<N, E, F> {
     nodes: StableRows<Node<N>>,
     edges: StableRows<E>,
-    ids: RefCell<HashMap<N, NodeId>>,
+    ids: RefCell<HashMap<N, NodeIndex>>,
     neighbors: F,
 }
 
@@ -91,12 +91,12 @@ where
         Ok(options)
     }
 
-    fn intern(&self, payload: N) -> Result<NodeId, GraphError> {
+    fn intern(&self, payload: N) -> Result<NodeIndex, GraphError> {
         let mut ids = self.ids.borrow_mut();
         if let Some(&id) = ids.get(&payload) {
             return Ok(id);
         }
-        let id = NodeId::try_from(ids.len()).map_err(GraphError::new)?;
+        let id = NodeIndex::try_from(ids.len()).map_err(GraphError::new)?;
         self.nodes.push(Node {
             payload: payload.clone(),
             outgoing: OnceCell::new(),
@@ -186,29 +186,29 @@ where
     type Node = N;
     type Edge = E;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>, GraphError> {
+    fn node_index(&self, external: GraphId<'_>) -> Result<Option<NodeIndex>, GraphError> {
         Ok(match external {
-            GraphId::U64(id) => NodeId::try_from(id)
+            GraphId::U64(id) => NodeIndex::try_from(id)
                 .ok()
                 .filter(|&id| self.nodes.get(id).is_some()),
             _ => None,
         })
     }
 
-    fn node(&self, id: NodeId) -> Result<&N, GraphError> {
+    fn node(&self, id: NodeIndex) -> Result<&N, GraphError> {
         self.nodes
             .get(id)
             .map(|node| &node.payload)
             .ok_or_else(|| GraphError::message(format!("unknown node {id}")))
     }
 
-    fn edge(&self, id: EdgeId) -> Result<&E, GraphError> {
+    fn edge(&self, id: EdgeIndex) -> Result<&E, GraphError> {
         self.edges
             .get(id)
             .ok_or_else(|| GraphError::message(format!("unknown edge {id}")))
     }
 
-    fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge], GraphError> {
+    fn outgoing(&self, src: NodeIndex) -> Result<&[OutgoingEdge], GraphError> {
         let node = self
             .nodes
             .get(src)
@@ -220,7 +220,7 @@ where
         let mut outgoing = Vec::with_capacity(generated.len());
         for (destination, payload) in generated {
             let dest = self.intern(destination)?;
-            let edge = EdgeId::try_from(self.edges.len()).map_err(GraphError::new)?;
+            let edge = EdgeIndex::try_from(self.edges.len()).map_err(GraphError::new)?;
             self.edges.push(payload);
             outgoing.push(OutgoingEdge { edge, dest });
         }

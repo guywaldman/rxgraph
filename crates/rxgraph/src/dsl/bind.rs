@@ -9,7 +9,7 @@ use crate::{
         expr::{ColumnRef, Expr},
         ops::scalar::ScalarOp,
     },
-    graph::{EDGE_DEST_COL, EDGE_SRC_COL, Graph, GraphId, ID_COL, NodeId},
+    graph::{EDGE_DEST_COL, EDGE_SRC_COL, Graph, GraphId, ID_COL, NodeIndex},
     traversal::{EdgeCtx, Kernel, Transition},
 };
 
@@ -91,7 +91,7 @@ impl Kernel for BoundKernel {
     fn initial_state(
         &self,
         _graph: &Graph,
-        _start: NodeId,
+        _start: NodeIndex,
     ) -> Result<Self::State, crate::GraphError> {
         // The DSL's initial state is independent of the start node.
         Ok(self.initial_state().clone())
@@ -123,7 +123,7 @@ impl Kernel for BoundKernel {
 pub(crate) enum BoundColumn {
     SrcId,
     DestId,
-    EdgeId,
+    EdgeIndex,
     Src(ColumnReader),
     Dest(ColumnReader),
     Edge(ColumnReader),
@@ -136,7 +136,7 @@ impl BoundColumn {
         Ok(match column {
             ColumnRef::SrcId => Self::SrcId,
             ColumnRef::DestId => Self::DestId,
-            ColumnRef::EdgeId => Self::EdgeId,
+            ColumnRef::EdgeIndex => Self::EdgeIndex,
             ColumnRef::SrcField(name) if name == ID_COL => Self::SrcId,
             ColumnRef::SrcField(name) => {
                 Self::Src(ColumnReader::bind(graph.node_payloads(), &name)?)
@@ -145,7 +145,7 @@ impl BoundColumn {
             ColumnRef::DestField(name) => {
                 Self::Dest(ColumnReader::bind(graph.node_payloads(), &name)?)
             }
-            ColumnRef::EdgeField(name) if name == ID_COL => Self::EdgeId,
+            ColumnRef::EdgeField(name) if name == ID_COL => Self::EdgeIndex,
             ColumnRef::EdgeField(name) if name == EDGE_SRC_COL => Self::SrcId,
             ColumnRef::EdgeField(name) if name == EDGE_DEST_COL => Self::DestId,
             ColumnRef::EdgeField(name) => {
@@ -171,7 +171,7 @@ impl BoundColumn {
                     .external_node(ctx.dest)
                     .context("missing dest id")?,
             ),
-            Self::EdgeId => graph_id_value(
+            Self::EdgeIndex => graph_id_value(
                 ctx.graph
                     .repo
                     .external_edge(ctx.edge)
@@ -200,7 +200,7 @@ impl BoundColumn {
             Self::Edge(reader) => {
                 reader.eval_scalar_literal(ctx.edge as usize, op, literal, reverse)
             }
-            Self::SrcId | Self::DestId | Self::EdgeId | Self::State(_) | Self::MissingState => {
+            Self::SrcId | Self::DestId | Self::EdgeIndex | Self::State(_) | Self::MissingState => {
                 Ok(None)
             }
         }

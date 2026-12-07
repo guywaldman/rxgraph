@@ -1,5 +1,5 @@
 use rxgraph::{
-    Evaluation, Graph, GraphError, NodeId, SearchOptions, TargetOptions, Transition,
+    Evaluation, Graph, GraphError, NodeIndex, SearchOptions, TargetOptions, Transition,
     TraversalStrategy,
     plugin::{ColumnarEdgeCtx, ColumnarKernel, ColumnarTargetCtx, MemoizableKernel},
 };
@@ -8,7 +8,7 @@ use std::{borrow::Cow, result::Result};
 struct DepthKernel;
 impl ColumnarKernel for DepthKernel {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<(), GraphError> {
         Ok(())
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, ()>) -> Result<Transition<()>, GraphError> {
@@ -25,7 +25,7 @@ impl ColumnarKernel for DepthKernel {
     fn possible_targets<'a>(
         &'a self,
         cx: &ColumnarTargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, GraphError> {
         if let ColumnarTargetCtx::Edge { edge, .. } = cx {
             assert!(edge.depth() >= 1);
         }
@@ -40,7 +40,7 @@ impl MemoizableKernel for DepthKernel {
 #[test]
 fn depth_is_correct_through_memoization_and_lazy_replay() -> Result<(), Box<dyn std::error::Error>>
 {
-    let graph = Graph::from_topology([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 0, 2)])?;
+    let graph = Graph::from_parts([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 0, 2)])?;
     for strategy in [
         TraversalStrategy::BreadthFirst,
         TraversalStrategy::DepthFirst,
@@ -116,7 +116,7 @@ fn depth_reaches_native_kernels_and_target_hooks() -> Result<(), Box<dyn std::er
         fn possible_targets<'a>(
             &'a self,
             cx: &TargetCtx<'a, u64, (), ()>,
-        ) -> Result<Option<Cow<'a, [NodeId]>>, GraphError> {
+        ) -> Result<Option<Cow<'a, [NodeIndex]>>, GraphError> {
             if let TargetCtx::Edge { edge, .. } = cx {
                 assert!(edge.depth() >= 1);
             }
@@ -156,7 +156,7 @@ fn depth_is_correct_in_parallel_traversal() -> Result<(), Box<dyn std::error::Er
 {
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
     pool.install(|| {
-        let graph = Graph::from_topology([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 0, 2)])?;
+        let graph = Graph::from_parts([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 0, 2)])?;
         for strategy in [
             TraversalStrategy::BreadthFirst,
             TraversalStrategy::DepthFirst,

@@ -8,7 +8,7 @@ use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use native_fixture::{Budget, State};
 use rxgraph::{
-    Evaluation, Graph, GraphId, GraphPath, NodeId, SearchOptions, TargetOptions, Transition,
+    Evaluation, Graph, GraphId, GraphPath, NodeIndex, SearchOptions, TargetOptions, Transition,
     TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -88,7 +88,7 @@ struct WithTargets<'a, const COUNT: bool> {
 }
 impl<const COUNT: bool> Kernel for WithTargets<'_, COUNT> {
     type State = State;
-    fn initial_state(&self, graph: &Graph, start: NodeId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, graph: &Graph, start: NodeIndex) -> Result<State, rxgraph::GraphError> {
         self.inner.initial_state(graph, start)
     }
     fn transition(
@@ -103,9 +103,9 @@ impl<const COUNT: bool> Kernel for WithTargets<'_, COUNT> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         Ok(if matches!(cx, TargetCtx::Start { .. }) {
-            Some(Cow::Owned(vec![self.target as NodeId]))
+            Some(Cow::Owned(vec![self.target as NodeIndex]))
         } else {
             None
         })

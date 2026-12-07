@@ -16,11 +16,11 @@ use crate::{
     graph::csr::{Csr, Offset, build_csr},
 };
 
-/// Compact internal node identifier used for traversal.
-pub type NodeId = u32;
+/// Graph-local node index used for traversal and storage.
+pub type NodeIndex = u32;
 
-/// Compact internal edge identifier used for traversal.
-pub type EdgeId = u32;
+/// Graph-local edge index used for traversal and storage.
+pub type EdgeIndex = u32;
 
 pub const ID_COL: &str = "id";
 pub const TYPE_COL: &str = "type";
@@ -31,78 +31,51 @@ pub const EDGE_DEST_COL: &str = "dest";
 const NODE_TOPOLOGY_COLS: &[&str] = &[ID_COL];
 const EDGE_TOPOLOGY_COLS: &[&str] = &[ID_COL, EDGE_SRC_COL, EDGE_DEST_COL];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum GraphId<'a> {
-    U64(u64),
-    Str(&'a str),
-}
-
+/// A graph ID, represented by an unsigned integer or a borrowed or owned string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum OwnedGraphId {
+pub enum GraphId<'a> {
+    /// An unsigned integer ID.
     U64(u64),
-    Str(String),
+    /// A string ID.
+    Str(std::borrow::Cow<'a, str>),
 }
 
-impl OwnedGraphId {
+impl GraphId<'_> {
+    /// Borrow this ID without copying a string.
     pub fn as_ref(&self) -> GraphId<'_> {
         match self {
             Self::U64(value) => GraphId::U64(*value),
-            Self::Str(value) => GraphId::Str(value),
+            Self::Str(value) => GraphId::Str(std::borrow::Cow::Borrowed(value.as_ref())),
+        }
+    }
+    /// Convert this ID into an owned value.
+    pub fn into_owned(self) -> GraphId<'static> {
+        match self {
+            Self::U64(value) => GraphId::U64(value),
+            Self::Str(value) => GraphId::Str(std::borrow::Cow::Owned(value.into_owned())),
         }
     }
 }
-
 impl From<u64> for GraphId<'_> {
     fn from(value: u64) -> Self {
         Self::U64(value)
     }
 }
-
 impl<'a> From<&'a str> for GraphId<'a> {
     fn from(value: &'a str) -> Self {
-        Self::Str(value)
+        Self::Str(value.into())
     }
 }
-
 impl<'a> From<&'a String> for GraphId<'a> {
     fn from(value: &'a String) -> Self {
-        Self::Str(value)
+        Self::Str(value.as_str().into())
     }
 }
-
-impl From<GraphId<'_>> for OwnedGraphId {
-    fn from(value: GraphId<'_>) -> Self {
-        value.into_owned()
-    }
-}
-
-impl GraphId<'_> {
-    pub fn into_owned(self) -> OwnedGraphId {
-        match self {
-            Self::U64(value) => OwnedGraphId::U64(value),
-            Self::Str(value) => OwnedGraphId::Str(value.to_owned()),
-        }
-    }
-}
-
-impl From<u64> for OwnedGraphId {
-    fn from(value: u64) -> Self {
-        Self::U64(value)
-    }
-}
-
-impl From<&str> for OwnedGraphId {
-    fn from(value: &str) -> Self {
-        Self::Str(value.to_owned())
-    }
-}
-
-impl From<String> for OwnedGraphId {
+impl From<String> for GraphId<'_> {
     fn from(value: String) -> Self {
-        Self::Str(value)
+        Self::Str(value.into())
     }
 }
-
 impl fmt::Display for GraphId<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -112,20 +85,14 @@ impl fmt::Display for GraphId<'_> {
     }
 }
 
-impl fmt::Display for OwnedGraphId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.as_ref().fmt(f)
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct Repo {
     /// Stable identity of this topology, even if the Graph value is moved.
     pub(crate) topology_identity: Arc<()>,
     pub(crate) derived_cache: super::cache::DerivedCache,
     csr_offsets: Vec<Offset>,
-    csr_dests: Vec<NodeId>,
-    edge_ids: Vec<EdgeId>,
+    csr_dests: Vec<NodeIndex>,
+    edge_ids: Vec<EdgeIndex>,
     node_count: usize,
     edge_count: usize,
 
@@ -147,8 +114,8 @@ pub(crate) struct Repo {
 #[derive(Debug)]
 struct IncomingCsr {
     offsets: Vec<Offset>,
-    srcs: Vec<NodeId>,
-    edge_ids: OnceLock<Vec<EdgeId>>,
+    srcs: Vec<NodeIndex>,
+    edge_ids: OnceLock<Vec<EdgeIndex>>,
 }
 
 #[derive(Debug)]
@@ -160,12 +127,12 @@ enum Identity {
     U64 {
         nodes: Vec<u64>,
         edges: Vec<u64>,
-        node_lookup: HashMap<u64, NodeId>,
+        node_lookup: HashMap<u64, NodeIndex>,
     },
     Str {
         nodes: Vec<Arc<str>>,
         edges: Vec<Arc<str>>,
-        node_lookup: HashMap<Arc<str>, NodeId>,
+        node_lookup: HashMap<Arc<str>, NodeIndex>,
     },
 }
 
@@ -176,10 +143,10 @@ impl Identity {
     }
 
     #[cfg(any(feature = "python", test))]
-    fn internal_node_u64(&self, external: u64) -> Option<NodeId> {
+    fn internal_node_u64(&self, external: u64) -> Option<NodeIndex> {
         match self {
             Self::U64Contiguous { node_count, .. } if (external as usize) < *node_count => {
-                Some(external as NodeId)
+                Some(external as NodeIndex)
             }
             Self::U64 { node_lookup, .. } => node_lookup.get(&external).copied(),
             _ => None,
@@ -187,7 +154,7 @@ impl Identity {
     }
 
     #[cfg(any(feature = "python", test))]
-    fn external_node_u64(&self, internal: NodeId) -> Option<u64> {
+    fn external_node_u64(&self, internal: NodeIndex) -> Option<u64> {
         match self {
             Self::U64Contiguous { node_count, .. } if (internal as usize) < *node_count => {
                 Some(internal as u64)
@@ -197,22 +164,24 @@ impl Identity {
         }
     }
 
-    fn internal_node(&self, external: GraphId<'_>) -> Option<NodeId> {
+    fn internal_node(&self, external: GraphId<'_>) -> Option<NodeIndex> {
         match (self, external) {
             (Self::U64Contiguous { node_count, .. }, GraphId::U64(value))
                 if (value as usize) < *node_count =>
             {
-                Some(value as NodeId)
+                Some(value as NodeIndex)
             }
             (Self::U64 { node_lookup, .. }, GraphId::U64(value)) => {
                 node_lookup.get(&value).copied()
             }
-            (Self::Str { node_lookup, .. }, GraphId::Str(value)) => node_lookup.get(value).copied(),
+            (Self::Str { node_lookup, .. }, GraphId::Str(value)) => {
+                node_lookup.get(value.as_ref()).copied()
+            }
             _ => None,
         }
     }
 
-    fn external_node(&self, internal: NodeId) -> Option<GraphId<'_>> {
+    fn external_node(&self, internal: NodeIndex) -> Option<GraphId<'_>> {
         match self {
             Self::U64Contiguous { node_count, .. } if (internal as usize) < *node_count => {
                 Some(GraphId::U64(internal as u64))
@@ -221,11 +190,11 @@ impl Identity {
             Self::U64 { nodes, .. } => nodes.get(internal as usize).copied().map(GraphId::U64),
             Self::Str { nodes, .. } => nodes
                 .get(internal as usize)
-                .map(|value| GraphId::Str(value.as_ref())),
+                .map(|value| GraphId::Str(value.as_ref().into())),
         }
     }
 
-    fn external_edge(&self, internal: EdgeId) -> Option<GraphId<'_>> {
+    fn external_edge(&self, internal: EdgeIndex) -> Option<GraphId<'_>> {
         match self {
             Self::U64Contiguous { edge_count, .. } if (internal as usize) < *edge_count => {
                 Some(GraphId::U64(internal as u64))
@@ -234,7 +203,7 @@ impl Identity {
             Self::U64 { edges, .. } => edges.get(internal as usize).copied().map(GraphId::U64),
             Self::Str { edges, .. } => edges
                 .get(internal as usize)
-                .map(|value| GraphId::Str(value.as_ref())),
+                .map(|value| GraphId::Str(value.as_ref().into())),
         }
     }
 }
@@ -300,18 +269,18 @@ impl Repo {
     }
 
     #[cfg(any(feature = "python", test))]
-    pub(crate) fn internal_node_u64(&self, external: u64) -> Option<NodeId> {
+    pub(crate) fn internal_node_u64(&self, external: u64) -> Option<NodeIndex> {
         self.identity.internal_node_u64(external)
     }
 
     #[cfg(any(feature = "python", test))]
-    pub(crate) fn external_node_u64(&self, internal: NodeId) -> Option<u64> {
+    pub(crate) fn external_node_u64(&self, internal: NodeIndex) -> Option<u64> {
         self.identity.external_node_u64(internal)
     }
 }
 
 impl Repo {
-    pub(crate) fn outgoing(&self, node: NodeId) -> impl Iterator<Item = (EdgeId, NodeId)> {
+    pub(crate) fn outgoing(&self, node: NodeIndex) -> impl Iterator<Item = (EdgeIndex, NodeIndex)> {
         let i = node as usize;
         let start = self.csr_offsets[i] as usize;
         let end = self.csr_offsets[i + 1] as usize;
@@ -322,14 +291,14 @@ impl Repo {
             .zip(self.csr_dests[start..end].iter().copied())
     }
 
-    pub(crate) fn outgoing_slice(&self, node: NodeId) -> (&[EdgeId], &[NodeId]) {
+    pub(crate) fn outgoing_slice(&self, node: NodeIndex) -> (&[EdgeIndex], &[NodeIndex]) {
         let i = node as usize;
         let start = self.csr_offsets[i] as usize;
         let end = self.csr_offsets[i + 1] as usize;
         (&self.edge_ids[start..end], &self.csr_dests[start..end])
     }
 
-    pub(crate) fn incoming(&self, node: NodeId) -> impl Iterator<Item = NodeId> {
+    pub(crate) fn incoming(&self, node: NodeIndex) -> impl Iterator<Item = NodeIndex> {
         let incoming = self.incoming_csr();
         let i = node as usize;
         let start = incoming.offsets[i] as usize;
@@ -337,31 +306,34 @@ impl Repo {
         incoming.srcs[start..end].iter().copied()
     }
 
-    pub(crate) fn internal_node(&self, external: GraphId<'_>) -> Option<NodeId> {
+    pub(crate) fn internal_node(&self, external: GraphId<'_>) -> Option<NodeIndex> {
         self.identity.internal_node(external)
     }
 
-    pub(crate) fn external_node(&self, internal: NodeId) -> Option<GraphId<'_>> {
+    pub(crate) fn external_node(&self, internal: NodeIndex) -> Option<GraphId<'_>> {
         self.identity.external_node(internal)
     }
 
-    pub(crate) fn external_edge(&self, internal: EdgeId) -> Option<GraphId<'_>> {
+    pub(crate) fn external_edge(&self, internal: EdgeIndex) -> Option<GraphId<'_>> {
         self.identity.external_edge(internal)
     }
 
-    pub(crate) fn out_degree(&self, node: NodeId) -> usize {
+    pub(crate) fn out_degree(&self, node: NodeIndex) -> usize {
         let i = node as usize;
         (self.csr_offsets[i + 1] - self.csr_offsets[i]) as usize
     }
 }
 
 impl Repo {
-    pub(crate) fn incoming_edges(&self, node: NodeId) -> impl Iterator<Item = (EdgeId, NodeId)> {
+    pub(crate) fn incoming_edges(
+        &self,
+        node: NodeIndex,
+    ) -> impl Iterator<Item = (EdgeIndex, NodeIndex)> {
         let incoming = self.incoming_csr();
         let edge_ids = incoming.edge_ids.get_or_init(|| {
             let mut result = vec![0; self.edge_count];
             let mut cursor = incoming.offsets.clone();
-            for src in 0..self.node_count as NodeId {
+            for src in 0..self.node_count as NodeIndex {
                 let start = self.csr_offsets[src as usize] as usize;
                 let end = self.csr_offsets[src as usize + 1] as usize;
                 for index in start..end {
@@ -418,7 +390,7 @@ impl Repo {
                 check(start + offset + 1)?;
                 let dest = dest as usize;
                 let pos = cursor[dest] as usize;
-                srcs[pos] = src as NodeId;
+                srcs[pos] = src as NodeIndex;
                 cursor[dest] += 1;
             }
         }
@@ -479,8 +451,8 @@ impl Repo {
             .peekable();
         let first = nodes
             .peek()
-            .copied()
-            .or_else(|| edges.peek().map(|row| row.0));
+            .cloned()
+            .or_else(|| edges.peek().map(|row| row.0.clone()));
         let topology = if matches!(first, Some(GraphId::Str(_))) {
             let string_id = |id| match id {
                 GraphId::Str(value) => Ok(value),
@@ -589,7 +561,7 @@ fn degrees_from_offsets(offsets: &[Offset]) -> Vec<usize> {
 
 struct Preprocessed {
     identity: Identity,
-    edge_endpoints: Vec<(NodeId, NodeId)>,
+    edge_endpoints: Vec<(NodeIndex, NodeIndex)>,
 }
 
 fn preprocess_graph(nodes: &RecordBatch, edges: &RecordBatch) -> Result<Preprocessed> {
@@ -721,9 +693,9 @@ fn preprocess_str(nodes: &RecordBatch, edges: &RecordBatch) -> Result<Preprocess
     )
 }
 
-fn collect_str<'a>(
-    nodes: impl Iterator<Item = Result<&'a str>>,
-    edges: impl Iterator<Item = Result<(&'a str, &'a str, &'a str)>>,
+fn collect_str<S: AsRef<str> + std::fmt::Debug>(
+    nodes: impl Iterator<Item = Result<S>>,
+    edges: impl Iterator<Item = Result<(S, S, S)>>,
 ) -> Result<Preprocessed> {
     let node_capacity = nodes.size_hint().0;
     let edge_capacity = edges.size_hint().0;
@@ -732,7 +704,7 @@ fn collect_str<'a>(
     for (row, id) in nodes.enumerate() {
         let id = id?;
         let internal = checked_id(row, "node")?;
-        let id = Arc::<str>::from(id);
+        let id = Arc::<str>::from(id.as_ref());
         if node_lookup.insert(id.clone(), internal).is_some() {
             bail!("duplicate node id {id:?}");
         }
@@ -744,15 +716,15 @@ fn collect_str<'a>(
     let mut edge_endpoints = Vec::with_capacity(edge_capacity);
     for (row, edge) in edges.enumerate() {
         let (id, src_external, dest_external) = edge?;
-        let id = Arc::<str>::from(id);
+        let id = Arc::<str>::from(id.as_ref());
         if !edge_lookup.insert(id.clone()) {
             bail!("duplicate edge id {id:?}");
         }
         let src = *node_lookup
-            .get(src_external)
+            .get(src_external.as_ref())
             .with_context(|| format!("edge row {row} references missing src {src_external:?}"))?;
         let dest = *node_lookup
-            .get(dest_external)
+            .get(dest_external.as_ref())
             .with_context(|| format!("edge row {row} references missing dest {dest_external:?}"))?;
         checked_id(row, "edge")?;
         edges_out.push(id);
@@ -907,18 +879,18 @@ mod tests {
 
         let repo = Repo::from_tables(nodes, edges).unwrap();
         assert_eq!(
-            outgoing_for(&repo, GraphId::Str("a")),
-            vec![GraphId::Str("b")]
+            outgoing_for(&repo, GraphId::Str("a".into())),
+            vec![GraphId::Str("b".into())]
         );
         assert_eq!(
-            outgoing_for(&repo, GraphId::Str("b")),
+            outgoing_for(&repo, GraphId::Str("b".into())),
             Vec::<GraphId<'_>>::new()
         );
         assert_eq!(
-            outgoing_for(&repo, GraphId::Str("c")),
-            vec![GraphId::Str("a"), GraphId::Str("d")]
+            outgoing_for(&repo, GraphId::Str("c".into())),
+            vec![GraphId::Str("a".into()), GraphId::Str("d".into())]
         );
-        assert_eq!(repo.external_edge(2), Some(GraphId::Str("c->d")));
+        assert_eq!(repo.external_edge(2), Some(GraphId::Str("c->d".into())));
     }
 
     #[test]

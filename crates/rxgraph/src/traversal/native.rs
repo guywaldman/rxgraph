@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use anyhow::{Context, Result as AnyResult};
 
 use crate::{
-    graph::{Edge, EdgeId, Graph, GraphId, Node, NodeId},
+    graph::{Edge, EdgeIndex, Graph, GraphId, Node, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, Transition,
         engine::{self, Candidate, PathEntry, SearchAdapter},
@@ -33,9 +33,9 @@ impl Graph {
             Ok(Node {
                 id: self
                     .repo
-                    .external_node(id as NodeId)
+                    .external_node(id as NodeIndex)
                     .expect("valid node ID"),
-                payload: self.node_at(id as NodeId)?,
+                payload: self.node_at(id as NodeIndex)?,
             })
         })
     }
@@ -45,22 +45,24 @@ impl Graph {
         &self,
     ) -> impl Iterator<Item = Result<Edge<'_, super::ArrowRow<'_>>, crate::GraphError>> + '_ {
         (0..self.node_count()).flat_map(move |src| {
-            self.repo.outgoing(src as NodeId).map(move |(edge, dest)| {
-                Ok(Edge {
-                    id: self.repo.external_edge(edge).expect("valid edge ID"),
-                    source: self
-                        .repo
-                        .external_node(src as NodeId)
-                        .expect("valid source ID"),
-                    destination: self.repo.external_node(dest).expect("valid destination ID"),
-                    payload: self.edge_at(edge)?,
+            self.repo
+                .outgoing(src as NodeIndex)
+                .map(move |(edge, dest)| {
+                    Ok(Edge {
+                        id: self.repo.external_edge(edge).expect("valid edge ID"),
+                        source: self
+                            .repo
+                            .external_node(src as NodeIndex)
+                            .expect("valid source ID"),
+                        destination: self.repo.external_node(dest).expect("valid destination ID"),
+                        payload: self.edge_at(edge)?,
+                    })
                 })
-            })
         })
     }
 
     /// Read any in-memory node payload by internal ID.
-    pub fn node_at(&self, id: NodeId) -> Result<super::ArrowRow<'_>, crate::GraphError> {
+    pub fn node_at(&self, id: NodeIndex) -> Result<super::ArrowRow<'_>, crate::GraphError> {
         if id as usize >= self.node_count() {
             return Err(crate::GraphError::message(format!(
                 "node row {id} is out of range"
@@ -70,7 +72,7 @@ impl Graph {
     }
 
     /// Read any in-memory edge payload by internal ID.
-    pub fn edge_at(&self, id: EdgeId) -> Result<super::ArrowRow<'_>, crate::GraphError> {
+    pub fn edge_at(&self, id: EdgeIndex) -> Result<super::ArrowRow<'_>, crate::GraphError> {
         if id as usize >= self.edge_count() {
             return Err(crate::GraphError::message(format!(
                 "edge row {id} is out of range"
@@ -80,7 +82,7 @@ impl Graph {
     }
 
     /// Return the external ID for an internal node ID.
-    pub fn external_node_at(&self, id: NodeId) -> Option<GraphId<'_>> {
+    pub fn node_id_at(&self, id: NodeIndex) -> Option<GraphId<'_>> {
         self.repo.external_node(id)
     }
 }
@@ -104,23 +106,29 @@ pub trait GraphStore {
 
     /// Resolve a start ID. The default accepts numeric row IDs and checks the dense
     /// node count when available. Override this for labels or sparse ID validation.
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>, crate::GraphError> {
+    fn node_index(&self, external: GraphId<'_>) -> Result<Option<NodeIndex>, crate::GraphError> {
         let GraphId::U64(id) = external else {
             return Ok(None);
         };
-        Ok(NodeId::try_from(id).ok().filter(|&id| {
+        Ok(NodeIndex::try_from(id).ok().filter(|&id| {
             self.dense_node_count()
                 .is_none_or(|count| (id as usize) < count)
         }))
     }
 
     /// External node ID for materialized paths, if the backend exposes one.
-    fn external_node(&self, _internal: NodeId) -> Result<Option<GraphId<'_>>, crate::GraphError> {
+    fn external_node(
+        &self,
+        _internal: NodeIndex,
+    ) -> Result<Option<GraphId<'_>>, crate::GraphError> {
         Ok(None)
     }
 
     /// External edge ID for materialized paths, if the backend exposes one.
-    fn external_edge(&self, _internal: EdgeId) -> Result<Option<GraphId<'_>>, crate::GraphError> {
+    fn external_edge(
+        &self,
+        _internal: EdgeIndex,
+    ) -> Result<Option<GraphId<'_>>, crate::GraphError> {
         Ok(None)
     }
 
@@ -136,7 +144,7 @@ pub trait GraphStore {
     }
 
     /// Outgoing topology for `src`.
-    fn outgoing(&self, _src: NodeId) -> Result<&[OutgoingEdge], crate::GraphError> {
+    fn outgoing(&self, _src: NodeIndex) -> Result<&[OutgoingEdge], crate::GraphError> {
         Err(crate::GraphError::message(
             "this store does not provide adjacency",
         ))
@@ -144,12 +152,12 @@ pub trait GraphStore {
 
     /// Borrow edge and destination columns in the same order as `outgoing`.
     /// The slices must have equal lengths. Return `None` to use `outgoing`.
-    fn outgoing_columns(&self, _src: NodeId) -> Option<(&[EdgeId], &[NodeId])> {
+    fn outgoing_columns(&self, _src: NodeIndex) -> Option<(&[EdgeIndex], &[NodeIndex])> {
         None
     }
 
     /// Optional hook for stores that can batch-load outgoing topology.
-    fn prefetch_outgoing(&self, _nodes: &[NodeId]) -> Result<(), crate::GraphError> {
+    fn prefetch_outgoing(&self, _nodes: &[NodeIndex]) -> Result<(), crate::GraphError> {
         Ok(())
     }
 
@@ -162,7 +170,7 @@ pub trait GraphStore {
     fn prefetch_payloads(
         &self,
         _graph: &Graph,
-        _sources: &[NodeId],
+        _sources: &[NodeIndex],
     ) -> Result<(), crate::GraphError> {
         Ok(())
     }
@@ -171,10 +179,10 @@ pub trait GraphStore {
     fn update_stats(&self, _stats: &mut SearchStats) {}
 
     /// Native node payload for `id`.
-    fn node(&self, id: NodeId) -> Result<&Self::Node, crate::GraphError>;
+    fn node(&self, id: NodeIndex) -> Result<&Self::Node, crate::GraphError>;
 
     /// Native edge payload for `id`.
-    fn edge(&self, id: EdgeId) -> Result<&Self::Edge, crate::GraphError>;
+    fn edge(&self, id: EdgeIndex) -> Result<&Self::Edge, crate::GraphError>;
 }
 
 /// Conservative bounds for a starting node or a candidate transition.
@@ -194,24 +202,24 @@ pub enum TargetCtx<'a, N, E, S> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutgoingEdge {
     /// Internal edge row ID.
-    pub edge: EdgeId,
+    pub edge: EdgeIndex,
     /// Internal destination node row ID.
-    pub dest: NodeId,
+    pub dest: NodeIndex,
 }
 
 /// Context passed to [`Kernel::initial_state`].
 pub struct StartCtx<'a, N, E> {
     store: StoreRef<'a, N, E>,
-    node: NodeId,
+    node: NodeIndex,
 }
 
 impl<'a, N, E> StartCtx<'a, N, E> {
-    fn new(store: StoreRef<'a, N, E>, node: NodeId) -> Self {
+    fn new(store: StoreRef<'a, N, E>, node: NodeIndex) -> Self {
         Self { store, node }
     }
 
     /// Internal node row ID.
-    pub fn id(&self) -> NodeId {
+    pub fn index(&self) -> NodeIndex {
         self.node
     }
 
@@ -221,28 +229,28 @@ impl<'a, N, E> StartCtx<'a, N, E> {
     }
 
     /// Read any node payload by internal ID. Lazy stores load it on demand.
-    pub fn node_at(&self, id: NodeId) -> Result<&'a N, crate::GraphError> {
+    pub fn node_at(&self, id: NodeIndex) -> Result<&'a N, crate::GraphError> {
         self.store.node(id)
     }
 
     /// Read any edge payload by internal ID. Lazy stores load it on demand.
-    pub fn edge_at(&self, id: EdgeId) -> Result<&'a E, crate::GraphError> {
+    pub fn edge_at(&self, id: EdgeIndex) -> Result<&'a E, crate::GraphError> {
         self.store.edge(id)
     }
 
     /// External ID for any node, when the store exposes one.
-    pub fn external_node_at(&self, id: NodeId) -> Result<Option<GraphId<'a>>, crate::GraphError> {
+    pub fn node_id_at(&self, id: NodeIndex) -> Result<Option<GraphId<'a>>, crate::GraphError> {
         self.store.external_node(id)
     }
 
     /// External node ID, if available.
-    pub fn external_id(&self) -> Result<Option<GraphId<'a>>, crate::GraphError> {
+    pub fn id(&self) -> Result<Option<GraphId<'a>>, crate::GraphError> {
         self.store.external_node(self.node)
     }
 
     /// Resolve an external node ID against this store.
-    pub fn resolve_node(&self, id: GraphId<'_>) -> Result<Option<NodeId>, crate::GraphError> {
-        self.store.resolve_node(id)
+    pub fn node_index(&self, id: GraphId<'_>) -> Result<Option<NodeIndex>, crate::GraphError> {
+        self.store.node_index(id)
     }
 
     /// Native node payload.
@@ -255,7 +263,7 @@ impl<'a, N, E> StartCtx<'a, N, E> {
         &self,
         index: &crate::ReachIndex,
         group: u32,
-        node: NodeId,
+        node: NodeIndex,
     ) -> Result<bool, crate::GraphError> {
         let graph = self
             .store
@@ -269,7 +277,7 @@ impl<'a, N, E> StartCtx<'a, N, E> {
         &self,
         index: &'i crate::ReachIndex,
         group: u32,
-    ) -> Result<&'i [NodeId], crate::GraphError> {
+    ) -> Result<&'i [NodeIndex], crate::GraphError> {
         let graph = self
             .store
             .graph()
@@ -281,9 +289,9 @@ impl<'a, N, E> StartCtx<'a, N, E> {
 /// Per-edge context passed to a native [`Kernel`].
 pub struct EdgeCtx<'store, 'state, N, E, S> {
     store: StoreRef<'store, N, E>,
-    src: NodeId,
-    dest: NodeId,
-    edge: EdgeId,
+    src: NodeIndex,
+    dest: NodeIndex,
+    edge: EdgeIndex,
     depth: usize,
     state: &'state S,
 }
@@ -301,17 +309,17 @@ impl<'store, 'state, N, E, S> EdgeCtx<'store, 'state, N, E, S> {
     }
 
     /// Internal source node row ID.
-    pub fn src_id(&self) -> NodeId {
+    pub fn src_index(&self) -> NodeIndex {
         self.src
     }
 
     /// Internal destination node row ID.
-    pub fn dest_id(&self) -> NodeId {
+    pub fn dest_index(&self) -> NodeIndex {
         self.dest
     }
 
     /// Internal edge row ID.
-    pub fn edge_id(&self) -> EdgeId {
+    pub fn edge_index(&self) -> EdgeIndex {
         self.edge
     }
 
@@ -321,40 +329,37 @@ impl<'store, 'state, N, E, S> EdgeCtx<'store, 'state, N, E, S> {
     }
 
     /// Read any node payload by internal ID. Lazy stores load it on demand.
-    pub fn node_at(&self, id: NodeId) -> Result<&'store N, crate::GraphError> {
+    pub fn node_at(&self, id: NodeIndex) -> Result<&'store N, crate::GraphError> {
         self.store.node(id)
     }
 
     /// Read any edge payload by internal ID. Lazy stores load it on demand.
-    pub fn edge_at(&self, id: EdgeId) -> Result<&'store E, crate::GraphError> {
+    pub fn edge_at(&self, id: EdgeIndex) -> Result<&'store E, crate::GraphError> {
         self.store.edge(id)
     }
 
     /// External ID for any node, when the store exposes one.
-    pub fn external_node_at(
-        &self,
-        id: NodeId,
-    ) -> Result<Option<GraphId<'store>>, crate::GraphError> {
+    pub fn node_id_at(&self, id: NodeIndex) -> Result<Option<GraphId<'store>>, crate::GraphError> {
         self.store.external_node(id)
     }
 
     /// External source node ID, if available.
-    pub fn src_external_id(&self) -> Result<Option<GraphId<'store>>, crate::GraphError> {
+    pub fn src_id(&self) -> Result<Option<GraphId<'store>>, crate::GraphError> {
         self.store.external_node(self.src)
     }
 
     /// Resolve an external node ID against this store.
-    pub fn resolve_node(&self, id: GraphId<'_>) -> Result<Option<NodeId>, crate::GraphError> {
-        self.store.resolve_node(id)
+    pub fn node_index(&self, id: GraphId<'_>) -> Result<Option<NodeIndex>, crate::GraphError> {
+        self.store.node_index(id)
     }
 
     /// External destination node ID, if available.
-    pub fn dest_external_id(&self) -> Result<Option<GraphId<'store>>, crate::GraphError> {
+    pub fn dest_id(&self) -> Result<Option<GraphId<'store>>, crate::GraphError> {
         self.store.external_node(self.dest)
     }
 
     /// External edge ID, if available.
-    pub fn edge_external_id(&self) -> Result<Option<GraphId<'store>>, crate::GraphError> {
+    pub fn edge_id(&self) -> Result<Option<GraphId<'store>>, crate::GraphError> {
         self.store.external_edge(self.edge)
     }
 
@@ -388,7 +393,7 @@ impl<'store, 'state, N, E, S> EdgeCtx<'store, 'state, N, E, S> {
         &self,
         index: &crate::ReachIndex,
         group: u32,
-        node: NodeId,
+        node: NodeIndex,
     ) -> Result<bool, crate::GraphError> {
         let graph = self
             .store
@@ -402,7 +407,7 @@ impl<'store, 'state, N, E, S> EdgeCtx<'store, 'state, N, E, S> {
         &self,
         index: &'i crate::ReachIndex,
         group: u32,
-    ) -> Result<&'i [NodeId], crate::GraphError> {
+    ) -> Result<&'i [NodeIndex], crate::GraphError> {
         let graph = self
             .store
             .graph()
@@ -423,7 +428,7 @@ pub trait Kernel {
     /// these callbacks cannot fail.
     type Error: std::error::Error + Send + Sync + 'static;
 
-    /// Initial state for a path that begins at `cx.id()`.
+    /// Initial state for a path that begins at `cx.index()`.
     fn initial_state(
         &self,
         cx: &StartCtx<'_, Self::Node, Self::Edge>,
@@ -440,7 +445,7 @@ pub trait Kernel {
     fn possible_targets<'a>(
         &'a self,
         _cx: &TargetCtx<'a, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeIndex]>>, Self::Error> {
         Ok(None)
     }
 
@@ -454,9 +459,9 @@ pub trait Kernel {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathNode<'a, N, S> {
     /// Internal node row ID.
-    pub id: NodeId,
-    /// External node ID, if available.
-    pub external_id: Option<GraphId<'a>>,
+    pub index: NodeIndex,
+    /// Node ID, if available.
+    pub id: Option<GraphId<'a>>,
     /// Native node payload.
     pub payload: &'a N,
     /// Optional path-local state at this node.
@@ -467,9 +472,9 @@ pub struct PathNode<'a, N, S> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathEdge<'a, E> {
     /// Internal edge row ID.
-    pub id: EdgeId,
-    /// External edge ID, if available.
-    pub external_id: Option<GraphId<'a>>,
+    pub index: EdgeIndex,
+    /// Edge ID, if available.
+    pub id: Option<GraphId<'a>>,
     /// Native edge payload.
     pub payload: &'a E,
 }
@@ -619,11 +624,11 @@ where
     type Path = P;
     type Cache = ();
 
-    fn resolve_node(&self, external: GraphId<'_>) -> AnyResult<Option<NodeId>> {
-        self.store.resolve_node(external).map_err(Into::into)
+    fn node_index(&self, external: GraphId<'_>) -> AnyResult<Option<NodeIndex>> {
+        self.store.node_index(external).map_err(Into::into)
     }
 
-    fn initial_state(&self, node: NodeId) -> AnyResult<Self::State> {
+    fn initial_state(&self, node: NodeIndex) -> AnyResult<Self::State> {
         let store: StoreRef<'store, K::Node, K::Edge> = self.store;
         let cx = StartCtx::new(store, node);
         self.kernel
@@ -631,7 +636,7 @@ where
             .map_err(|e| crate::error::KernelError(e).into())
     }
 
-    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> AnyResult<()> {
+    fn prefetch_outgoing(&self, nodes: &[NodeIndex]) -> AnyResult<()> {
         self.store.prefetch_outgoing(nodes).map_err(Into::into)
     }
 
@@ -643,7 +648,7 @@ where
         self.store.dense_node_count()
     }
 
-    fn out_degree(&self, node: NodeId) -> AnyResult<usize> {
+    fn out_degree(&self, node: NodeIndex) -> AnyResult<usize> {
         // Graph-backed stores already have the degree in their CSR offsets.
         // Asking for a whole outgoing slice can materialize it just to get its length.
         if let Some(graph) = self.store.graph()
@@ -656,13 +661,13 @@ where
 
     fn for_each_range<V>(
         &self,
-        node: NodeId,
+        node: NodeIndex,
         start: usize,
         end: usize,
         mut visit: V,
     ) -> AnyResult<()>
     where
-        V: FnMut(EdgeId, NodeId) -> AnyResult<bool>,
+        V: FnMut(EdgeIndex, NodeIndex) -> AnyResult<bool>,
     {
         if let Some((edges, dests)) = self.store.outgoing_columns(node) {
             for (&edge, &dest) in edges[start..end].iter().zip(&dests[start..end]) {
@@ -725,7 +730,7 @@ where
 {
     fn possible_start(
         &self,
-        node: NodeId,
+        node: NodeIndex,
         state: Option<&Self::State>,
     ) -> AnyResult<super::targets::TargetBound> {
         let cx = TargetCtx::Start {
@@ -850,7 +855,7 @@ fn materialize_native_projected<'store, G: GraphStore, S: Clone, T>(
 
 fn bind_path_payloads<G: GraphStore, S>(
     store: &G,
-    (nodes, edges): (Vec<NodeId>, Vec<EdgeId>),
+    (nodes, edges): (Vec<NodeIndex>, Vec<EdgeIndex>),
     state: S,
     history: Option<Vec<S>>,
 ) -> AnyResult<Path<'_, G::Node, G::Edge, S>> {
@@ -859,8 +864,8 @@ fn bind_path_payloads<G: GraphStore, S>(
         .into_iter()
         .map(|id| {
             Ok(PathNode {
-                id,
-                external_id: store.external_node(id)?,
+                index: id,
+                id: store.external_node(id)?,
                 payload: store.node(id)?,
                 state: history
                     .as_mut()
@@ -872,8 +877,8 @@ fn bind_path_payloads<G: GraphStore, S>(
         .into_iter()
         .map(|id| {
             Ok(PathEdge {
-                id,
-                external_id: store.external_edge(id)?,
+                index: id,
+                id: store.external_edge(id)?,
                 payload: store.edge(id)?,
             })
         })
@@ -915,16 +920,16 @@ mod tests {
 
     #[derive(Clone, Debug)]
     struct EdgeRow {
-        src: NodeId,
-        dest: NodeId,
+        src: NodeIndex,
+        dest: NodeIndex,
         payload: Transfer,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct RiskState {
         total_risk: u64,
-        seen: BTreeSet<NodeId>,
-        labels: BTreeMap<NodeId, &'static str>,
+        seen: BTreeSet<NodeIndex>,
+        labels: BTreeMap<NodeIndex, &'static str>,
     }
 
     #[derive(Clone, Debug)]
@@ -943,9 +948,9 @@ mod tests {
             cx: &StartCtx<'_, Self::Node, Self::Edge>,
         ) -> Result<Self::State, Self::Error> {
             let mut seen = BTreeSet::new();
-            seen.insert(cx.id());
+            seen.insert(cx.index());
             let mut labels = BTreeMap::new();
-            labels.insert(cx.id(), cx.node()?.label);
+            labels.insert(cx.index(), cx.node()?.label);
             Ok(RiskState {
                 total_risk: 0,
                 seen,
@@ -967,8 +972,8 @@ mod tests {
             }
             let mut next = cx.state().clone();
             next.total_risk += edge.risk;
-            next.seen.insert(cx.dest_id());
-            next.labels.insert(cx.dest_id(), dest.label);
+            next.seen.insert(cx.dest_index());
+            next.labels.insert(cx.dest_index(), dest.label);
             Ok(if dest.target {
                 Transition::Complete(next)
             } else {
@@ -980,20 +985,20 @@ mod tests {
     struct CountingStore {
         nodes: Vec<Account>,
         edges: Vec<EdgeRow>,
-        outgoing_index: Vec<Vec<EdgeId>>,
+        outgoing_index: Vec<Vec<EdgeIndex>>,
         node_cache: Vec<OnceLock<Account>>,
         edge_cache: Vec<OnceLock<Transfer>>,
         outgoing_cache: Vec<OnceLock<Vec<OutgoingEdge>>>,
-        node_loads: RefCell<BTreeSet<NodeId>>,
-        edge_loads: RefCell<BTreeSet<EdgeId>>,
-        outgoing_loads: RefCell<BTreeSet<NodeId>>,
+        node_loads: RefCell<BTreeSet<NodeIndex>>,
+        edge_loads: RefCell<BTreeSet<EdgeIndex>>,
+        outgoing_loads: RefCell<BTreeSet<NodeIndex>>,
     }
 
     impl CountingStore {
         fn new(nodes: Vec<Account>, edges: Vec<EdgeRow>) -> Self {
             let mut outgoing_index = vec![Vec::new(); nodes.len()];
             for (edge, row) in edges.iter().enumerate() {
-                outgoing_index[row.src as usize].push(edge as EdgeId);
+                outgoing_index[row.src as usize].push(edge as EdgeIndex);
             }
             let node_cache = (0..nodes.len()).map(|_| OnceLock::new()).collect();
             let edge_cache = (0..edges.len()).map(|_| OnceLock::new()).collect();
@@ -1120,15 +1125,15 @@ mod tests {
             )
         }
 
-        fn loaded_nodes(&self) -> BTreeSet<NodeId> {
+        fn loaded_nodes(&self) -> BTreeSet<NodeIndex> {
             self.node_loads.borrow().clone()
         }
 
-        fn loaded_edges(&self) -> BTreeSet<EdgeId> {
+        fn loaded_edges(&self) -> BTreeSet<EdgeIndex> {
             self.edge_loads.borrow().clone()
         }
 
-        fn loaded_outgoing(&self) -> BTreeSet<NodeId> {
+        fn loaded_outgoing(&self) -> BTreeSet<NodeIndex> {
             self.outgoing_loads.borrow().clone()
         }
     }
@@ -1141,7 +1146,7 @@ mod tests {
             Some(self.nodes.len())
         }
 
-        fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge], crate::GraphError> {
+        fn outgoing(&self, src: NodeIndex) -> Result<&[OutgoingEdge], crate::GraphError> {
             let src_index = src as usize;
             let source = self
                 .outgoing_index
@@ -1164,7 +1169,7 @@ mod tests {
             Ok(cached)
         }
 
-        fn node(&self, id: NodeId) -> Result<&Self::Node, crate::GraphError> {
+        fn node(&self, id: NodeIndex) -> Result<&Self::Node, crate::GraphError> {
             let id_index = id as usize;
             let source = self
                 .nodes
@@ -1180,7 +1185,7 @@ mod tests {
                 }))
         }
 
-        fn edge(&self, id: EdgeId) -> Result<&Self::Edge, crate::GraphError> {
+        fn edge(&self, id: EdgeIndex) -> Result<&Self::Edge, crate::GraphError> {
             let id_index = id as usize;
             let source = self
                 .edges
@@ -1214,11 +1219,11 @@ mod tests {
         assert_eq!(result.paths.len(), 1);
         let path = &result.paths[0];
         assert_eq!(
-            path.nodes.iter().map(|node| node.id).collect::<Vec<_>>(),
+            path.nodes.iter().map(|node| node.index).collect::<Vec<_>>(),
             vec![0, 1, 2]
         );
         assert_eq!(
-            path.edges.iter().map(|edge| edge.id).collect::<Vec<_>>(),
+            path.edges.iter().map(|edge| edge.index).collect::<Vec<_>>(),
             vec![0, 1]
         );
         assert_eq!(path.state.total_risk, 5);
@@ -1228,8 +1233,8 @@ mod tests {
             BTreeMap::from([(0, "start"), (1, "middle"), (2, "target")])
         );
         assert!(path.nodes.iter().all(|node| node.state.is_none()));
-        assert!(path.nodes.iter().all(|node| node.external_id.is_none()));
-        assert!(path.edges.iter().all(|edge| edge.external_id.is_none()));
+        assert!(path.nodes.iter().all(|node| node.id.is_none()));
+        assert!(path.edges.iter().all(|edge| edge.id.is_none()));
 
         assert_eq!(store.loaded_nodes(), BTreeSet::from([0, 1, 2]));
         assert_eq!(store.loaded_edges(), BTreeSet::from([0, 1]));
@@ -1240,13 +1245,13 @@ mod tests {
     #[test]
     fn default_start_resolution_checks_dense_bounds_and_id_width() {
         let store = CountingStore::line();
-        assert_eq!(store.resolve_node(GraphId::U64(1)).unwrap(), Some(1));
+        assert_eq!(store.node_index(GraphId::U64(1)).unwrap(), Some(1));
         for id in [
-            GraphId::Str("middle"),
+            GraphId::Str("middle".into()),
             GraphId::U64(store.nodes.len() as u64),
-            GraphId::U64(u64::from(NodeId::MAX) + 1),
+            GraphId::U64(u64::from(NodeIndex::MAX) + 1),
         ] {
-            assert_eq!(store.resolve_node(id).unwrap(), None);
+            assert_eq!(store.node_index(id).unwrap(), None);
         }
     }
 
@@ -1283,7 +1288,7 @@ mod tests {
             result.paths[0]
                 .nodes
                 .iter()
-                .map(|node| node.id)
+                .map(|node| node.index)
                 .collect::<Vec<_>>(),
             vec![0, 1, 2]
         );
@@ -1358,21 +1363,24 @@ mod tests {
             result.paths[0]
                 .nodes
                 .iter()
-                .map(|node| node.external_id)
+                .map(|node| node.id.clone())
                 .collect::<Vec<_>>(),
             vec![
-                Some(GraphId::Str("a")),
-                Some(GraphId::Str("b")),
-                Some(GraphId::Str("c"))
+                Some(GraphId::Str("a".into())),
+                Some(GraphId::Str("b".into())),
+                Some(GraphId::Str("c".into()))
             ]
         );
         assert_eq!(
             result.paths[0]
                 .edges
                 .iter()
-                .map(|edge| edge.external_id)
+                .map(|edge| edge.id.clone())
                 .collect::<Vec<_>>(),
-            vec![Some(GraphId::Str("ab")), Some(GraphId::Str("bc"))]
+            vec![
+                Some(GraphId::Str("ab".into())),
+                Some(GraphId::Str("bc".into()))
+            ]
         );
     }
 }

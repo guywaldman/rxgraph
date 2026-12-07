@@ -26,7 +26,7 @@ fare and returns a route to `"airport"` within the budget.
 ...     initial_state={"fare": 0},
 ...     visit=fare <= 5,
 ...     next_state={"fare": fare},
-...     stop=rxg.col("dest.id") == rxg.lit(graph.node_id("airport")),
+...     stop=rxg.col("dest.id") == rxg.lit("airport"),
 ... )
 >>> result = graph.search(start_nodes=["home"], kernel=kernel)
 >>> result.paths[0].nodes
@@ -47,7 +47,11 @@ Use `Graph()` with `add_node` and `add_edge` to build incrementally. Edge
 endpoints are added automatically. Graphs built with `from_edges` can also be
 modified using `add_node`, `add_edge`, `remove_node`, and `remove_edge`.
 The native graph rebuilds on the next read after a change. `Graph` is directed
-and `DiGraph` adds reverse edges.
+and `BidirectionalGraph` adds reverse edges. Homogeneous string or unsigned
+integer node labels are used directly as IDs, including in search expressions
+and named-kernel parameters. For mixed or other hashable labels, use
+`graph.node_id(label)` when passing an ID to an expression or native kernel.
+Those mapped IDs can change when the graph is mutated.
 
 ```python
 graph = rxg.Graph()
@@ -61,7 +65,7 @@ for edge in graph.edges():
 ```
 
 Iterators retain a snapshot of mutable graphs. Lazy graph payloads are read in
-batches as iteration advances. `DiGraph.edges()` includes both directions.
+batches as iteration advances. `BidirectionalGraph.edges()` includes both directions.
 Use `graph.to_dot()` for a Graphviz DOT representation labeled with node and edge IDs.
 
 For columnar data, pass Polars DataFrames to `Graph(nodes, edges)` or use
@@ -79,13 +83,13 @@ use std::result::Result;
 use rxgraph::{Graph, GraphId};
 
 fn main() -> Result<(), rxgraph::GraphError> {
-    let graph = Graph::from_topology(
+    let graph = Graph::from_parts(
         ["home", "station", "airport"],
         [("train-1", "home", "station"), ("train-2", "station", "airport")],
     )?;
     assert_eq!(
         graph.shortest_path("home", "airport")?,
-        Some(vec![GraphId::Str("home"), GraphId::Str("station"), GraphId::Str("airport")]),
+        Some(vec![GraphId::from("home"), GraphId::from("station"), GraphId::from("airport")]),
     );
     Ok(())
 }

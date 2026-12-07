@@ -1,6 +1,6 @@
 use crate::{
-    DslKernel, Evaluation, Graph, GraphId, OwnedGraphId, SearchOptions, SearchResult, SearchStats,
-    StateRow, TargetOptions, TraversalStrategy, Value,
+    DslKernel, Evaluation, Graph, GraphId, SearchOptions, SearchResult, SearchStats, StateRow,
+    TargetOptions, TraversalStrategy, Value,
     plugin::{OwnedSearchResult, ParquetPaths, TypedPayloadCache, TypedSource},
     traversal::{try_build_kernel, try_build_typed_kernel},
 };
@@ -453,7 +453,7 @@ impl PyGraph {
         start: PyGraphId,
         max_depth: Option<usize>,
     ) -> PyResult<Py<PyAny>> {
-        if let OwnedGraphId::U64(value) = &start.0
+        if let GraphId::U64(value) = &start.0
             && let Some(ids) = self
                 .inner
                 .bfs_u64(*value, max_depth)
@@ -476,7 +476,7 @@ impl PyGraph {
         start: PyGraphId,
         max_depth: Option<usize>,
     ) -> PyResult<Py<PyAny>> {
-        if let OwnedGraphId::U64(value) = &start.0
+        if let GraphId::U64(value) = &start.0
             && let Some(ids) = self
                 .inner
                 .dfs_u64(*value, max_depth)
@@ -497,7 +497,7 @@ impl PyGraph {
         let numeric: Option<Vec<_>> = targets
             .iter()
             .map(|target| match &target.0 {
-                OwnedGraphId::U64(value) => Some(*value),
+                GraphId::U64(value) => Some(*value),
                 _ => None,
             })
             .collect();
@@ -523,7 +523,7 @@ impl PyGraph {
         let numeric: Option<Vec<_>> = sources
             .iter()
             .map(|source| match &source.0 {
-                OwnedGraphId::U64(value) => Some(*value),
+                GraphId::U64(value) => Some(*value),
                 _ => None,
             })
             .collect();
@@ -550,7 +550,7 @@ impl PyGraph {
         source: PyGraphId,
         target: PyGraphId,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if let (OwnedGraphId::U64(source), OwnedGraphId::U64(target)) = (&source.0, &target.0)
+        if let (GraphId::U64(source), GraphId::U64(target)) = (&source.0, &target.0)
             && let Some(path) = self
                 .inner
                 .shortest_path_u64(*source, *target)
@@ -826,8 +826,8 @@ impl From<SearchStats> for PySearchStats {
 #[pyclass(name = "SearchPath", frozen, skip_from_py_object)]
 #[derive(Clone)]
 struct PySearchPath {
-    nodes: Vec<OwnedGraphId>,
-    edges: Vec<OwnedGraphId>,
+    nodes: Vec<GraphId<'static>>,
+    edges: Vec<GraphId<'static>>,
     state: StateRow,
     intermediate_states: Option<Vec<StateRow>>,
 }
@@ -878,17 +878,17 @@ impl PySearchPath {
     }
 }
 
-struct PyGraphId(OwnedGraphId);
+struct PyGraphId(GraphId<'static>);
 
 impl FromPyObject<'_, '_> for PyGraphId {
     type Error = PyErr;
 
     fn extract(obj: Borrowed<'_, '_, PyAny>) -> Result<Self, Self::Error> {
         if let Ok(value) = obj.extract::<u64>() {
-            return Ok(Self(OwnedGraphId::U64(value)));
+            return Ok(Self(GraphId::U64(value)));
         }
         if let Ok(value) = obj.extract::<String>() {
-            return Ok(Self(OwnedGraphId::Str(value)));
+            return Ok(Self(GraphId::Str(value.into())));
         }
         Err(PyTypeError::new_err("graph IDs must be int or str"))
     }
@@ -914,30 +914,30 @@ fn ids_to_py(py: Python<'_>, ids: Vec<GraphId<'_>>) -> PyResult<Py<PyAny>> {
     }
 }
 
-fn owned_ids_into_py(py: Python<'_>, ids: Vec<OwnedGraphId>) -> PyResult<Py<PyAny>> {
+fn owned_ids_into_py(py: Python<'_>, ids: Vec<GraphId<'static>>) -> PyResult<Py<PyAny>> {
     ids.into_iter()
         .map(|id| match id {
-            OwnedGraphId::U64(n) => n.into_py_any(py),
-            OwnedGraphId::Str(s) => s.into_py_any(py),
+            GraphId::U64(n) => n.into_py_any(py),
+            GraphId::Str(s) => s.into_py_any(py),
         })
         .collect::<PyResult<Vec<_>>>()?
         .into_py_any(py)
 }
 
-fn owned_ids_to_py(py: Python<'_>, ids: &[OwnedGraphId]) -> PyResult<Py<PyAny>> {
-    if ids.iter().all(|id| matches!(id, OwnedGraphId::U64(_))) {
+fn owned_ids_to_py(py: Python<'_>, ids: &[GraphId<'static>]) -> PyResult<Py<PyAny>> {
+    if ids.iter().all(|id| matches!(id, GraphId::U64(_))) {
         ids.iter()
             .map(|id| match id {
-                OwnedGraphId::U64(value) => *value,
-                OwnedGraphId::Str(_) => unreachable!(),
+                GraphId::U64(value) => *value,
+                GraphId::Str(_) => unreachable!(),
             })
             .collect::<Vec<_>>()
             .into_py_any(py)
     } else {
         ids.iter()
             .map(|id| match id {
-                OwnedGraphId::Str(value) => value.clone(),
-                OwnedGraphId::U64(_) => unreachable!(),
+                GraphId::Str(value) => value.clone(),
+                GraphId::U64(_) => unreachable!(),
             })
             .collect::<Vec<_>>()
             .into_py_any(py)

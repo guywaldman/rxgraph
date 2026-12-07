@@ -21,8 +21,8 @@ use parquet::arrow::ArrowWriter;
 use pretty_assertions::assert_eq;
 use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    ArrowRow, ArrowStruct, DslExpr as e, DslKernel, Graph, GraphId, OwnedGraphId, SearchOptions,
-    StateRow, TraversalStrategy, Value, native,
+    ArrowRow, ArrowStruct, DslExpr as e, DslKernel, Graph, GraphId, SearchOptions, StateRow,
+    TraversalStrategy, Value, native,
     plugin::{ParquetPaths, PayloadField, TypedKernel},
 };
 
@@ -34,7 +34,7 @@ struct BudgetState {
 struct WeightedBudget {
     weight_col: String,
     budget: u64,
-    target: OwnedGraphId,
+    target: GraphId<'static>,
 }
 
 impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
@@ -43,7 +43,7 @@ impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
     fn initial_state(
         &self,
         _graph: &Graph,
-        _start: rxgraph::NodeId,
+        _start: rxgraph::NodeIndex,
     ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(BudgetState { spent: 0 })
     }
@@ -267,7 +267,11 @@ fn registry_kernel_accepts_string_target_on_string_graph() -> AnyResult<()> {
     assert_eq!(result.paths.len(), 1);
     assert_eq!(
         result.paths[0].nodes,
-        vec![GraphId::Str("a"), GraphId::Str("b"), GraphId::Str("d")]
+        vec![
+            GraphId::Str("a".into()),
+            GraphId::Str("b".into()),
+            GraphId::Str("d".into())
+        ]
     );
     assert_eq!(spent(&result.paths[0].state), 4);
     Ok(())
@@ -479,7 +483,7 @@ impl native::Kernel for CompoundBudget {
             return Ok(rxgraph::Transition::Reject);
         }
         let state = CompoundState { spent: next_spent };
-        Ok(if cx.dest_external_id()? == Some(GraphId::U64(2)) {
+        Ok(if cx.dest_id()? == Some(GraphId::U64(2)) {
             rxgraph::Transition::Complete(state)
         } else {
             rxgraph::Transition::Continue(state)
@@ -548,15 +552,11 @@ fn typed_kernel_decodes_compound_edge_payloads() -> AnyResult<()> {
     assert_eq!(result.paths.len(), 1);
     assert_eq!(
         result.paths[0].nodes,
-        vec![
-            OwnedGraphId::U64(0),
-            OwnedGraphId::U64(1),
-            OwnedGraphId::U64(2),
-        ]
+        vec![GraphId::U64(0), GraphId::U64(1), GraphId::U64(2),]
     );
     assert_eq!(
         result.paths[0].edges,
-        vec![OwnedGraphId::U64(10), OwnedGraphId::U64(11)]
+        vec![GraphId::U64(10), GraphId::U64(11)]
     );
     assert_eq!(spent(&result.paths[0].state), 9);
     Ok(())

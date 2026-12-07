@@ -208,9 +208,9 @@ mod tests {
         assert_eq!(result.paths.len(), 1);
         assert_eq!(
             result.paths[0].nodes,
-            vec![GraphId::Str("a"), GraphId::Str("b")]
+            vec![GraphId::Str("a".into()), GraphId::Str("b".into())]
         );
-        assert_eq!(result.paths[0].edges, vec![GraphId::Str("ab")]);
+        assert_eq!(result.paths[0].edges, vec![GraphId::Str("ab".into())]);
         assert_eq!(result.stats.evaluated_edges, 2);
         assert_eq!(result.stats.accepted_edges, 1);
         assert_eq!(result.stats.rejected_edges, 1);
@@ -243,7 +243,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(result.paths.len(), 1);
-        assert_eq!(result.paths[0].edges, vec![GraphId::Str("ab")]);
+        assert_eq!(result.paths[0].edges, vec![GraphId::Str("ab".into())]);
     }
 
     #[test]
@@ -323,7 +323,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(result.paths.len(), 1);
-        assert_eq!(result.paths[0].edges, vec![GraphId::Str("ab")]);
+        assert_eq!(result.paths[0].edges, vec![GraphId::Str("ab".into())]);
     }
 
     #[test]
@@ -352,7 +352,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(result.paths.len(), 1);
-        assert_eq!(result.paths[0].edges, vec![GraphId::Str("ab")]);
+        assert_eq!(result.paths[0].edges, vec![GraphId::Str("ab".into())]);
     }
 
     #[test]

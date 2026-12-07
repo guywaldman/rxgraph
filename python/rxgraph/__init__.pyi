@@ -97,7 +97,7 @@ class Graph:
     @property
     def edge_count(self) -> int: ...
     def node_id(self, label: Hashable) -> GraphId:
-        """Return the graph ID used by the engine for a node label."""
+        """Return the graph ID for a label; it may change after graph mutation."""
         ...
     def search(
         self,
@@ -130,9 +130,9 @@ class Graph:
         * Named native kernel: ``kernel`` (registered Rust kernel name) and ``params``.
           The DSL args must not be set in this mode.
 
-        ``params`` node-label values under the conventional keys
-        ``target``/``source``/``start``/``node`` are translated to engine IDs when
-        the value is a known node label; other values pass through unchanged.
+        ``params`` are passed unchanged to the named kernel. Homogeneous string
+        or unsigned integer labels are graph IDs. For other labels, use
+        ``node_id(label)`` when a kernel expects an ID.
 
         ``timeout`` limits traversal time in seconds. Expiry raises ``TimeoutError``.
 
@@ -219,7 +219,7 @@ class Graph:
         """Return weakly connected components, ignoring edge direction."""
         ...
 
-class DiGraph(Graph):
+class BidirectionalGraph(Graph):
     """Arrow-backed bidirectional graph."""
 
     def __init__(

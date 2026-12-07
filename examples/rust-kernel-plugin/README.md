@@ -270,6 +270,6 @@ A typed kernel's `transition` receives a
 | Accessor | Returns | Notes |
 | --- | --- | --- |
 | `state()` | `&State` | Parent state for the candidate edge. |
-| `src_id()` / `dest_id()` / `edge_id()` | `NodeId` / `NodeId` / `EdgeId` | Internal row ids. |
-| `src_external_id()` / `dest_external_id()` / `edge_external_id()` | `Result<Option<GraphId>>` | External ids, if present. |
+| `src_index()` / `dest_index()` / `edge_index()` | `NodeIndex` / `NodeIndex` / `EdgeIndex` | Internal row ids. |
+| `src_id()` / `dest_id()` / `edge_id()` | `Result<Option<GraphId>>` | External ids, if present. |
 | `src()` / `dest()` / `edge()` | `Result<&Node>` / `Result<&Node>` / `Result<&Edge>` | Native structs decoded via `TryFrom<ArrowRow<'_>>`. |

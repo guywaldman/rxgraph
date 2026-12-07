@@ -8,7 +8,7 @@ pub(crate) struct Cursor<S, C> {
     cfg: RunConfig,
     arena: Vec<PathEntry<S>>,
     frames: Vec<DfsFrame>,
-    pending_dfs: Option<NodeId>,
+    pending_dfs: Option<NodeIndex>,
     frontier: VecDeque<usize>,
     bfs_slots: BfsSlots,
     bfs_edge: usize,
@@ -128,7 +128,7 @@ impl<S: Clone, C> Cursor<S, C> {
             return Ok(false);
         };
         let node = adapter
-            .resolve_node(external.as_ref())?
+            .node_index(external.as_ref())?
             .with_context(|| format!("unknown start node {external}"))?;
         self.next_start += 1;
         self.arena.push(PathEntry {

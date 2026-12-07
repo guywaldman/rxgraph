@@ -20,7 +20,7 @@ struct Count {
 }
 impl Kernel for Count {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
@@ -173,7 +173,7 @@ fn deadline_interrupts_active_serial_and_parallel_searches() -> AnyResult<()> {
     struct SlowFirstEdge<'a>(&'a AtomicUsize);
     impl Kernel for SlowFirstEdge<'_> {
         type State = ();
-        fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), rxgraph::GraphError> {
+        fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<(), rxgraph::GraphError> {
             Ok(())
         }
         fn transition(&self, _: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
@@ -258,7 +258,7 @@ fn native_store_cursor_retains_borrowed_payloads() -> AnyResult<()> {
     assert_eq!(stream.next().unwrap()?.len(), 1);
     assert!(stream.next().is_none());
     drop(stream);
-    assert_eq!(first[0].nodes[1].external_id, Some(GraphId::U64(1)));
+    assert_eq!(first[0].nodes[1].id, Some(GraphId::U64(1)));
     Ok(())
 }
 

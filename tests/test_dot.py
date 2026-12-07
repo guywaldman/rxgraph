@@ -15,11 +15,11 @@ def test_dot_labels_escaping_parallel_edges_and_isolated_nodes():
 
 
 def test_dot_uses_bidirectional_topology_and_logical_edge_ids():
-    graph = rx.DiGraph.from_edges([("a", "b")])
+    graph = rx.BidirectionalGraph.from_edges([("a", "b")])
     dot = graph.to_dot()
     assert dot.count(" -> ") == 2
     assert dot.count('[label="0"]') == 2
-    assert repr(graph) == "DiGraph(nodes=2, edges=2)"
+    assert repr(graph) == "BidirectionalGraph(nodes=2, edges=2)"
 
 
 def test_dot_works_with_lazy_tables():
