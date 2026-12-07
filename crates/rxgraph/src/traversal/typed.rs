@@ -70,7 +70,77 @@ impl std::fmt::Debug for ArrowRow<'_> {
     }
 }
 
+// Row and struct views expose the same typed field reads. The lookup remains
+// statically dispatched, and each view retains its own missing-field behavior.
+macro_rules! field_accessors {
+    ($lookup:ident) => {
+        /// Reads `field` as `u64`, accepting lossless integer coercions.
+        pub fn u64(&self, field: &str) -> Result<Option<u64>, crate::GraphError> {
+            read_u64(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as `i64`, accepting lossless integer coercions.
+        pub fn i64(&self, field: &str) -> Result<Option<i64>, crate::GraphError> {
+            read_i64(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as `f64`.
+        pub fn f64(&self, field: &str) -> Result<Option<f64>, crate::GraphError> {
+            read_f64(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as `bool`.
+        pub fn bool(&self, field: &str) -> Result<Option<bool>, crate::GraphError> {
+            read_bool(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as an owned string.
+        pub fn string(&self, field: &str) -> Result<Option<String>, crate::GraphError> {
+            read_string(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as a DSL value, including nested list and struct values.
+        pub fn value(&self, field: &str) -> Result<Value, crate::GraphError> {
+            arrow_value::array_row_to_value(self.$lookup(field)?.as_ref(), self.row)
+                .map_err(Into::into)
+        }
+
+        /// Reads `field` as a list value.
+        pub fn list(&self, field: &str) -> Result<Option<Vec<Value>>, crate::GraphError> {
+            self.value(field)?.into_list()
+        }
+
+        /// Reads `field` as a typed Arrow list view.
+        pub fn list_items(&self, field: &str) -> Result<Option<ArrowList>, crate::GraphError> {
+            read_list(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as a struct value, preserving Arrow field order.
+        pub fn struct_fields(
+            &self,
+            field: &str,
+        ) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
+            self.value(field)?.into_struct()
+        }
+
+        /// Reads `field` as a typed Arrow struct row view.
+        pub fn struct_(&self, field: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
+            read_struct(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as a custom struct decoded from [`ArrowStruct`].
+        pub fn struct_as<T>(&self, field: &str) -> Result<Option<T>, crate::GraphError>
+        where
+            T: for<'row> TryFrom<ArrowStruct<'row>, Error = crate::GraphError>,
+        {
+            self.struct_(field)?.map(T::try_from).transpose()
+        }
+    };
+}
+
 impl<'a> ArrowRow<'a> {
+    field_accessors!(column);
+
     /// Builds a row view over `batch[row]`.
     pub fn new(batch: &'a RecordBatch, row: usize) -> Self {
         Self { batch, row }
@@ -86,32 +156,12 @@ impl<'a> ArrowRow<'a> {
         self.batch.schema_ref()
     }
 
-    /// Reads `col` as `u64`, accepting lossless integer coercions.
-    pub fn u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
-        read_u64(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
     /// Reads `col` as `u64`; absent or null columns return `None`.
     pub fn opt_u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
         match self.optional_column(col) {
             Some(array) => read_u64(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
-    }
-
-    /// Reads `col` as `i64`, accepting lossless integer coercions.
-    pub fn i64(&self, col: &str) -> Result<Option<i64>, crate::GraphError> {
-        read_i64(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
-    /// Reads `col` as `f64`.
-    pub fn f64(&self, col: &str) -> Result<Option<f64>, crate::GraphError> {
-        read_f64(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
-    /// Reads `col` as `bool`.
-    pub fn bool(&self, col: &str) -> Result<Option<bool>, crate::GraphError> {
-        read_bool(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as `bool`; absent or null columns return `None`.
@@ -122,33 +172,12 @@ impl<'a> ArrowRow<'a> {
         }
     }
 
-    /// Reads `col` as an owned string.
-    pub fn string(&self, col: &str) -> Result<Option<String>, crate::GraphError> {
-        read_string(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
     /// Reads `col` as a string; absent or null columns return `None`.
     pub fn opt_string(&self, col: &str) -> Result<Option<String>, crate::GraphError> {
         match self.optional_column(col) {
             Some(array) => read_string(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
-    }
-
-    /// Reads `col` as a DSL value, including nested list and struct values.
-    pub fn value(&self, col: &str) -> Result<Value, crate::GraphError> {
-        let array = self.column(col)?;
-        arrow_value::array_row_to_value(array.as_ref(), self.row).map_err(Into::into)
-    }
-
-    /// Reads `col` as a list value.
-    pub fn list(&self, col: &str) -> Result<Option<Vec<Value>>, crate::GraphError> {
-        self.value(col)?.into_list()
-    }
-
-    /// Reads `col` as a typed Arrow list view.
-    pub fn list_items(&self, col: &str) -> Result<Option<ArrowList>, crate::GraphError> {
-        read_list(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as an Arrow list; absent or null columns return `None`.
@@ -159,33 +188,12 @@ impl<'a> ArrowRow<'a> {
         }
     }
 
-    /// Reads `col` as a struct value, preserving Arrow field order.
-    pub fn struct_fields(
-        &self,
-        col: &str,
-    ) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
-        self.value(col)?.into_struct()
-    }
-
-    /// Reads `col` as a typed Arrow struct row view.
-    pub fn struct_(&self, col: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
-        read_struct(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
     /// Reads `col` as an Arrow struct; absent or null columns return `None`.
     pub fn opt_struct(&self, col: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
         match self.optional_column(col) {
             Some(array) => read_struct(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
-    }
-
-    /// Reads `col` as a custom struct decoded from [`ArrowStruct`].
-    pub fn struct_as<T>(&self, col: &str) -> Result<Option<T>, crate::GraphError>
-    where
-        T: for<'row> TryFrom<ArrowStruct<'row>, Error = crate::GraphError>,
-    {
-        self.struct_(col)?.map(T::try_from).transpose()
     }
 
     fn column(&self, col: &str) -> AnyResult<&ArrayRef> {
@@ -213,70 +221,11 @@ pub struct ArrowStruct<'a> {
 }
 
 impl<'a> ArrowStruct<'a> {
+    field_accessors!(field);
+
     /// Whether this struct has `field`.
     pub fn has(&self, field: &str) -> bool {
         self.array.fields().find(field).is_some()
-    }
-
-    /// Reads `field` as `u64`, accepting lossless integer coercions.
-    pub fn u64(&self, field: &str) -> Result<Option<u64>, crate::GraphError> {
-        read_u64(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as `i64`, accepting lossless integer coercions.
-    pub fn i64(&self, field: &str) -> Result<Option<i64>, crate::GraphError> {
-        read_i64(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as `f64`.
-    pub fn f64(&self, field: &str) -> Result<Option<f64>, crate::GraphError> {
-        read_f64(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as `bool`.
-    pub fn bool(&self, field: &str) -> Result<Option<bool>, crate::GraphError> {
-        read_bool(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as an owned string.
-    pub fn string(&self, field: &str) -> Result<Option<String>, crate::GraphError> {
-        read_string(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as a DSL value, including nested list and struct values.
-    pub fn value(&self, field: &str) -> Result<Value, crate::GraphError> {
-        arrow_value::array_row_to_value(self.field(field)?.as_ref(), self.row).map_err(Into::into)
-    }
-
-    /// Reads `field` as a list value.
-    pub fn list(&self, field: &str) -> Result<Option<Vec<Value>>, crate::GraphError> {
-        self.value(field)?.into_list()
-    }
-
-    /// Reads `field` as a typed Arrow list view.
-    pub fn list_items(&self, field: &str) -> Result<Option<ArrowList>, crate::GraphError> {
-        read_list(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as a struct value, preserving Arrow field order.
-    pub fn struct_fields(
-        &self,
-        field: &str,
-    ) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
-        self.value(field)?.into_struct()
-    }
-
-    /// Reads `field` as a typed Arrow struct row view.
-    pub fn struct_(&self, field: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
-        read_struct(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as a custom struct decoded from [`ArrowStruct`].
-    pub fn struct_as<T>(&self, field: &str) -> Result<Option<T>, crate::GraphError>
-    where
-        T: for<'row> TryFrom<ArrowStruct<'row>, Error = crate::GraphError>,
-    {
-        self.struct_(field)?.map(T::try_from).transpose()
     }
 
     fn field(&self, name: &str) -> AnyResult<&ArrayRef> {
