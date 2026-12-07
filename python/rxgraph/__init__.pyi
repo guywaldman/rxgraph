@@ -168,13 +168,13 @@ class Graph:
     def shortest_path(self, source: Hashable, target: Hashable) -> list[Any] | None:
         """Return an unweighted directed shortest path, if one exists."""
         ...
-    def out_degrees(self) -> list[int]:
+    def out_degrees(self) -> dict[Hashable, int]:
         """Return out-degree for each node in node insertion order."""
         ...
-    def in_degrees(self) -> list[int]:
+    def in_degrees(self) -> dict[Hashable, int]:
         """Return in-degree for each node in node insertion order."""
         ...
-    def degrees(self) -> list[int]:
+    def degrees(self) -> dict[Hashable, int]:
         """Return total directed degree for each node in node insertion order."""
         ...
     def weakly_connected_components(self) -> list[list[Any]]:

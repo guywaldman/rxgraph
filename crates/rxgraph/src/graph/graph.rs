@@ -19,7 +19,7 @@ use anyhow::anyhow;
 use arrow::record_batch::RecordBatch;
 
 use crate::{
-    graph::{GraphId, NodeIndex, repo::Repo},
+    graph::{EdgeIndex, EdgeRef, GraphId, NodeIndex, NodeRef, repo::Repo},
     traversal::{ParquetPaths, read_parquet_tables, read_parquet_topology},
 };
 
@@ -105,13 +105,13 @@ impl<T> fmt::Display for Dot<'_, T> {
                 f,
                 graph
                     .repo
-                    .external_node(node as NodeIndex)
+                    .external_node(NodeIndex(node as u32))
                     .expect("valid node ID"),
             )?;
             writeln!(f, "\"];")?;
         }
         for source in 0..graph.node_count() {
-            for (edge, dest) in graph.repo.outgoing(source as NodeIndex) {
+            for (edge, dest) in graph.repo.outgoing(NodeIndex(source as u32)) {
                 write!(f, "    n{source} -> n{dest} [label=\"")?;
                 dot_label(f, graph.repo.external_edge(edge).expect("valid edge ID"))?;
                 writeln!(f, "\"];")?;
@@ -313,16 +313,21 @@ impl<T> Graph<T> {
         self.repo.edge_count()
     }
 
-    /// Resolves an external graph ID to the dense internal node ID used by
-    /// traversal contexts and reachability indexes.
-    pub fn node_index<'id>(&self, id: impl Into<GraphId<'id>>) -> Option<NodeIndex> {
-        self.repo.internal_node(id.into().as_ref())
+    /// Resolve a node ID or index to the graph-local index used by contexts.
+    pub fn node_index<'id>(&self, id: impl Into<NodeRef<'id>>) -> Option<NodeIndex> {
+        self.resolve_node(id.into().as_ref())
     }
 
-    /// Topology-only breadth-first traversal from an external node ID.
+    /// Return the external ID for a node identified by its ID or index.
+    pub fn node_id_at<'id>(&self, node: impl Into<NodeRef<'id>>) -> Option<GraphId<'_>> {
+        self.resolve_node(node.into())
+            .and_then(|index| self.repo.external_node(index))
+    }
+
+    /// Topology-only breadth-first traversal from a node ID or index.
     pub fn bfs<'id>(
         &self,
-        start: impl Into<GraphId<'id>>,
+        start: impl Into<NodeRef<'id>>,
         max_depth: Option<usize>,
     ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
         let start = start.into();
@@ -339,7 +344,7 @@ impl<T> Graph<T> {
     /// Nodes are visited once globally; the starting node has no incoming callback.
     pub(crate) fn bfs_observe<'graph, 'id>(
         &'graph self,
-        start: impl Into<GraphId<'id>>,
+        start: impl Into<NodeRef<'id>>,
         max_depth: Option<usize>,
         mut visit: impl FnMut(crate::traversal::Candidate),
     ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
@@ -348,15 +353,15 @@ impl<T> Graph<T> {
         let mut seen = vec![false; self.node_count()];
         let mut queue = vec![(start, 0usize)];
         let mut index = 0;
-        seen[start as usize] = true;
+        seen[usize::from(start)] = true;
         while let Some(&(node, depth)) = queue.get(index) {
             index += 1;
             if max_depth.is_some_and(|limit| depth >= limit) {
                 continue;
             }
             for (edge, dest) in self.repo.outgoing(node) {
-                if !seen[dest as usize] {
-                    seen[dest as usize] = true;
+                if !seen[usize::from(dest)] {
+                    seen[usize::from(dest)] = true;
                     visit(crate::traversal::Candidate {
                         src: node,
                         edge,
@@ -388,10 +393,10 @@ impl<T> Graph<T> {
         self.materialize_nodes_u64(self.walk_breadth_first(start, max_depth))
     }
 
-    /// Topology-only depth-first traversal from an external node ID.
+    /// Topology-only depth-first traversal from a node ID or index.
     pub fn dfs<'id>(
         &self,
-        start: impl Into<GraphId<'id>>,
+        start: impl Into<NodeRef<'id>>,
         max_depth: Option<usize>,
     ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
         let start = start.into();
@@ -408,7 +413,7 @@ impl<T> Graph<T> {
     /// Nodes are visited once globally; the starting node has no incoming callback.
     pub(crate) fn dfs_observe<'graph, 'id>(
         &'graph self,
-        start: impl Into<GraphId<'id>>,
+        start: impl Into<NodeRef<'id>>,
         max_depth: Option<usize>,
         mut visit: impl FnMut(crate::traversal::Candidate),
     ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
@@ -418,10 +423,10 @@ impl<T> Graph<T> {
         let mut stack = vec![(start, 0usize, None)];
         let mut order = Vec::new();
         while let Some((node, depth, incoming)) = stack.pop() {
-            if seen[node as usize] {
+            if seen[usize::from(node)] {
                 continue;
             }
-            seen[node as usize] = true;
+            seen[usize::from(node)] = true;
             if let Some((src, edge)) = incoming {
                 visit(crate::traversal::Candidate {
                     src,
@@ -436,7 +441,7 @@ impl<T> Graph<T> {
             }
             let (edges, dests) = self.repo.outgoing_slice(node);
             for (&edge, &dest) in edges.iter().zip(dests).rev() {
-                if !seen[dest as usize] {
+                if !seen[usize::from(dest)] {
                     stack.push((dest, depth + 1, Some((node, edge))));
                 }
             }
@@ -464,7 +469,7 @@ impl<T> Graph<T> {
     /// Targets are excluded, even when reachable through a cycle. Duplicate
     /// targets are ignored; missing targets return an error. Uses the cached
     /// incoming CSR without constructing a reversed graph.
-    pub fn ancestors_many<'id, I: Clone + Into<GraphId<'id>>>(
+    pub fn ancestors_many<'id, I: Clone + Into<NodeRef<'id>>>(
         &self,
         targets: &[I],
     ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
@@ -504,7 +509,7 @@ impl<T> Graph<T> {
     ///
     /// Sources are excluded, even when reachable through a cycle. Duplicate
     /// sources are ignored; missing sources return an error. Uses outgoing CSR.
-    pub fn descendants_many<'id, I: Clone + Into<GraphId<'id>>>(
+    pub fn descendants_many<'id, I: Clone + Into<NodeRef<'id>>>(
         &self,
         sources: &[I],
     ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
@@ -540,11 +545,11 @@ impl<T> Graph<T> {
         self.materialize_nodes_u64(self.walk_many(sources, false))
     }
 
-    /// Shortest unweighted directed path between two external node IDs.
+    /// Shortest unweighted directed path between two node IDs or indexes.
     pub fn shortest_path<'id>(
         &self,
-        source: impl Into<GraphId<'id>>,
-        target: impl Into<GraphId<'id>>,
+        source: impl Into<NodeRef<'id>>,
+        target: impl Into<NodeRef<'id>>,
     ) -> Result<Option<Vec<GraphId<'_>>>, crate::GraphError> {
         let source = source.into();
         let target = target.into();
@@ -559,13 +564,13 @@ impl<T> Graph<T> {
         let mut parent = vec![None; self.node_count()];
         let mut frontier = vec![source];
         let mut head = 0;
-        visited[source as usize] = 1;
+        visited[usize::from(source)] = 1;
 
         while let Some(&node) = frontier.get(head) {
             head += 1;
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
-                let dest_idx = dest as usize;
+                let dest_idx = usize::from(dest);
                 if visited[dest_idx] != 0 {
                     continue;
                 }
@@ -609,13 +614,13 @@ impl<T> Graph<T> {
         let mut parent = vec![NodeIndex::MAX; self.node_count()];
         let mut frontier = vec![source];
         let mut head = 0;
-        visited[source as usize] = 1;
+        visited[usize::from(source)] = 1;
 
         while let Some(&node) = frontier.get(head) {
             head += 1;
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
-                let dest_idx = dest as usize;
+                let dest_idx = usize::from(dest);
                 if visited[dest_idx] != 0 {
                     continue;
                 }
@@ -632,19 +637,29 @@ impl<T> Graph<T> {
         Ok(Some(None))
     }
 
-    /// Out-degree per internal node row order.
-    pub fn out_degrees(&self) -> Vec<usize> {
-        self.repo.out_degrees()
+    /// Out-degree for each node, paired with its graph ID in node order.
+    pub fn out_degrees(&self) -> impl ExactSizeIterator<Item = (GraphId<'_>, usize)> + '_ {
+        self.degrees_with_ids(self.repo.out_degrees())
     }
 
-    /// In-degree per internal node row order.
-    pub fn in_degrees(&self) -> Vec<usize> {
-        self.repo.in_degrees()
+    /// In-degree for each node, paired with its graph ID in node order.
+    pub fn in_degrees(&self) -> impl ExactSizeIterator<Item = (GraphId<'_>, usize)> + '_ {
+        self.degrees_with_ids(self.repo.in_degrees())
     }
 
-    /// In-degree plus out-degree per internal node row order.
-    pub fn degrees(&self) -> Vec<usize> {
-        self.repo.degrees()
+    /// In-degree plus out-degree for each node, paired with its graph ID in node order.
+    pub fn degrees(&self) -> impl ExactSizeIterator<Item = (GraphId<'_>, usize)> + '_ {
+        self.degrees_with_ids(self.repo.degrees())
+    }
+
+    fn degrees_with_ids(
+        &self,
+        degrees: Vec<usize>,
+    ) -> impl ExactSizeIterator<Item = (GraphId<'_>, usize)> + '_ {
+        degrees
+            .into_iter()
+            .enumerate()
+            .map(|(index, degree)| (self.external_node(NodeIndex(index as u32)), degree))
     }
 
     /// Weakly connected components, materialized as external node IDs.
@@ -661,7 +676,7 @@ impl<T> Graph<T> {
 
             let mut component = Vec::new();
             frontier.clear();
-            frontier.push(start as NodeIndex);
+            frontier.push(NodeIndex(start as u32));
             let mut head = 0;
             visited[start] = 1;
 
@@ -670,15 +685,15 @@ impl<T> Graph<T> {
                 component.push(self.external_node(node));
 
                 for (_, dest) in self.repo.outgoing(node) {
-                    if visited[dest as usize] == 0 {
-                        visited[dest as usize] = 1;
+                    if visited[usize::from(dest)] == 0 {
+                        visited[usize::from(dest)] = 1;
                         frontier.push(dest);
                     }
                 }
 
                 for src in self.repo.incoming(node) {
-                    if visited[src as usize] == 0 {
-                        visited[src as usize] = 1;
+                    if visited[usize::from(src)] == 0 {
+                        visited[usize::from(src)] = 1;
                         frontier.push(src);
                     }
                 }
@@ -707,29 +722,29 @@ impl<T> Graph<T> {
 
             let mut component = Vec::new();
             frontier.clear();
-            frontier.push(start as NodeIndex);
+            frontier.push(NodeIndex(start as u32));
             let mut head = 0;
             visited[start] = 1;
 
             while let Some(&node) = frontier.get(head) {
                 head += 1;
                 component.push(if self.repo.is_contiguous_u64() {
-                    node as u64
+                    u64::from(node)
                 } else {
                     self.repo.external_node_u64(node)?
                 });
 
                 let (_, dests) = self.repo.outgoing_slice(node);
                 for &dest in dests {
-                    if visited[dest as usize] == 0 {
-                        visited[dest as usize] = 1;
+                    if visited[usize::from(dest)] == 0 {
+                        visited[usize::from(dest)] = 1;
                         frontier.push(dest);
                     }
                 }
 
                 for src in self.repo.incoming(node) {
-                    if visited[src as usize] == 0 {
-                        visited[src as usize] = 1;
+                    if visited[usize::from(src)] == 0 {
+                        visited[usize::from(src)] = 1;
                         frontier.push(src);
                     }
                 }
@@ -741,13 +756,23 @@ impl<T> Graph<T> {
         Some(components)
     }
 
-    fn required_internal_node(
-        &self,
-        external: GraphId<'_>,
-    ) -> Result<NodeIndex, crate::GraphError> {
-        self.repo
-            .internal_node(external.clone())
-            .ok_or_else(|| anyhow!("node id {external} is not present in the graph").into())
+    pub(crate) fn resolve_node(&self, node: NodeRef<'_>) -> Option<NodeIndex> {
+        match node {
+            NodeRef::Id(id) => self.repo.internal_node(id),
+            NodeRef::Index(index) => (usize::from(index) < self.node_count()).then_some(index),
+        }
+    }
+
+    pub(crate) fn resolve_edge(&self, edge: EdgeRef<'_>) -> Option<EdgeIndex> {
+        match edge {
+            EdgeRef::Id(id) => self.repo.internal_edge(id),
+            EdgeRef::Index(index) => (usize::from(index) < self.edge_count()).then_some(index),
+        }
+    }
+
+    fn required_internal_node(&self, node: NodeRef<'_>) -> Result<NodeIndex, crate::GraphError> {
+        self.resolve_node(node.as_ref())
+            .ok_or_else(|| anyhow!("node id {node} is not present in the graph").into())
     }
 
     fn external_node(&self, node: NodeIndex) -> GraphId<'_> {
@@ -778,7 +803,7 @@ impl<T> Graph<T> {
     #[cfg(any(feature = "python", test))]
     fn node_to_u64(&self, node: NodeIndex) -> Result<u64, crate::GraphError> {
         if self.repo.is_contiguous_u64() {
-            return Ok(node as u64);
+            return Ok(u64::from(node));
         }
         self.repo
             .external_node_u64(node)
@@ -795,7 +820,7 @@ impl<T> Graph<T> {
         let mut order = Vec::new();
         let mut frontier = vec![(start, 0usize)];
         let mut head = 0;
-        visited[start as usize] = 1;
+        visited[usize::from(start)] = 1;
 
         while let Some(&(node, depth)) = frontier.get(head) {
             head += 1;
@@ -805,8 +830,8 @@ impl<T> Graph<T> {
             }
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
-                if visited[dest as usize] == 0 {
-                    visited[dest as usize] = 1;
+                if visited[usize::from(dest)] == 0 {
+                    visited[usize::from(dest)] = 1;
                     frontier.push((dest, depth + 1));
                 }
             }
@@ -820,14 +845,14 @@ impl<T> Graph<T> {
         let mut frontier = Vec::with_capacity(self.node_count().min(1024));
         let mut head = 0;
         frontier.push(start);
-        visited[start as usize] = 1;
+        visited[usize::from(start)] = 1;
 
         while let Some(&node) = frontier.get(head) {
             head += 1;
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
-                if visited[dest as usize] == 0 {
-                    visited[dest as usize] = 1;
+                if visited[usize::from(dest)] == 0 {
+                    visited[usize::from(dest)] = 1;
                     frontier.push(dest);
                 }
             }
@@ -843,8 +868,8 @@ impl<T> Graph<T> {
         let mut visited = vec![false; self.node_count()];
         let mut frontier = Vec::new();
         for seed in seeds {
-            if !visited[seed as usize] {
-                visited[seed as usize] = true;
+            if !visited[usize::from(seed)] {
+                visited[usize::from(seed)] = true;
                 frontier.push(seed);
             }
         }
@@ -853,8 +878,8 @@ impl<T> Graph<T> {
         while let Some(&node) = frontier.get(head) {
             head += 1;
             let mut visit = |neighbor: NodeIndex| {
-                if !visited[neighbor as usize] {
-                    visited[neighbor as usize] = true;
+                if !visited[usize::from(neighbor)] {
+                    visited[usize::from(neighbor)] = true;
                     frontier.push(neighbor);
                 }
             };
@@ -878,10 +903,10 @@ impl<T> Graph<T> {
         let mut stack = vec![(start, 0usize)];
 
         while let Some((node, depth)) = stack.pop() {
-            if visited[node as usize] != 0 {
+            if visited[usize::from(node)] != 0 {
                 continue;
             }
-            visited[node as usize] = 1;
+            visited[usize::from(node)] = 1;
             order.push(node);
             if max_depth.is_some_and(|max| depth >= max) {
                 continue;
@@ -889,7 +914,7 @@ impl<T> Graph<T> {
 
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests.iter().rev() {
-                if visited[dest as usize] == 0 {
+                if visited[usize::from(dest)] == 0 {
                     stack.push((dest, depth + 1));
                 }
             }
@@ -909,7 +934,7 @@ impl<T> Graph<T> {
 
         while node != source {
             path.push(self.external_node(node));
-            node = parent[node as usize].expect("target has a parent chain");
+            node = parent[usize::from(node)].expect("target has a parent chain");
         }
         path.push(self.external_node(source));
         path.reverse();
@@ -928,17 +953,17 @@ impl<T> Graph<T> {
 
         while node != source {
             path.push(if self.repo.is_contiguous_u64() {
-                node as u64
+                u64::from(node)
             } else {
                 self.repo
                     .external_node_u64(node)
                     .context("internal node must map to u64 id")?
             });
-            node = parent[node as usize];
+            node = parent[usize::from(node)];
             debug_assert_ne!(node, NodeIndex::MAX);
         }
         path.push(if self.repo.is_contiguous_u64() {
-            source as u64
+            u64::from(source)
         } else {
             self.repo
                 .external_node_u64(source)

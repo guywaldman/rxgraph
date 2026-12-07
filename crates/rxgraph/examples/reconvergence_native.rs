@@ -115,7 +115,7 @@ where
 {
     let mut validator = audit.then(|| Validator::new(data, payload));
     let run = SearchOptions {
-        start_nodes: data.starts.clone(),
+        start_nodes: data.starts.iter().cloned().map(Into::into).collect(),
         strategy: if spec.bfs {
             TraversalStrategy::BreadthFirst
         } else {

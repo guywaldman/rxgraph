@@ -25,7 +25,7 @@ impl Kernel for Count {
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        if self.fail && cx.dest() == 2 {
+        if self.fail && cx.dest_index() == rxgraph::NodeIndex(2) {
             return Err(rxgraph::GraphError::message(
                 "intentional transition failure",
             ));

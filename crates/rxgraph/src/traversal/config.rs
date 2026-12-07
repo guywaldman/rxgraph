@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::GraphId;
+use crate::NodeRef;
 
 use super::{TargetOptions, engine::RunConfig};
 
@@ -17,8 +17,8 @@ pub enum TraversalStrategy {
 /// Configuration shared by Rust graph searches.
 #[derive(Debug, Clone)]
 pub struct SearchOptions {
-    /// External node IDs where traversal starts.
-    pub start_nodes: Vec<GraphId<'static>>,
+    /// Graph IDs or graph-local indexes where traversal starts.
+    pub start_nodes: Vec<NodeRef<'static>>,
     /// Maximum accepted-edge depth. The default is unlimited.
     pub max_depth: Option<usize>,
     /// Maximum returned path count. Parallel workers can finish in-flight work
@@ -68,7 +68,7 @@ impl Default for SearchOptions {
 
 impl SearchOptions {
     /// Sets the starting nodes and uses default traversal options.
-    pub fn new<'id>(starts: impl IntoIterator<Item = impl Into<GraphId<'id>>>) -> Self {
+    pub fn new<'id>(starts: impl IntoIterator<Item = impl Into<NodeRef<'id>>>) -> Self {
         Self {
             start_nodes: starts
                 .into_iter()

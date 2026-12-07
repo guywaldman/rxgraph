@@ -273,7 +273,7 @@ fn execute_large<const COUNT: bool>(
         reject_depth: None,
     };
     let run = SearchOptions {
-        start_nodes: data.starts.clone(),
+        start_nodes: data.starts.iter().cloned().map(Into::into).collect(),
         strategy: TraversalStrategy::DepthFirst,
         parallel,
         ..Default::default()

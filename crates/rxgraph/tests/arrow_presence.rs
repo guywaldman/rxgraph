@@ -123,16 +123,16 @@ fn graph_rows_expose_presence_for_untyped_kernels() -> AnyResult<()> {
         ("cost", UInt64, [5])
     )?;
     let graph = Graph::from_arrow(nodes, edges)?;
-    let node = graph.node_at(1)?;
+    let node = graph.node_at(rxgraph::NodeIndex(1))?;
     assert!(node.has("name"));
     assert!(!node.has("cost"));
     assert_eq!(node.opt_string("name")?, Some("b".into()));
-    let edge = graph.edge_at(0)?;
+    let edge = graph.edge_at(rxgraph::EdgeIndex(0))?;
     assert!(edge.has("cost"));
     assert!(!edge.has("name"));
     assert_eq!(edge.opt_u64("cost")?, Some(5));
-    assert!(graph.node_at(2).is_err());
-    assert!(graph.edge_at(1).is_err());
+    assert!(graph.node_at(rxgraph::NodeIndex(2)).is_err());
+    assert!(graph.edge_at(rxgraph::EdgeIndex(1)).is_err());
     Ok(())
 }
 

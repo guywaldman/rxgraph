@@ -223,8 +223,8 @@ impl<const W: usize, const COUNT: bool> Kernel for Memo<'_, W, COUNT> {
         &self,
         cx: &EdgeCtx<'_, Self::State>,
     ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
-        let key = (cx.edge(), *cx.state());
-        let mut cache = self.shards[cx.edge() as usize % self.shards.len()]
+        let key = (cx.edge_index(), *cx.state());
+        let mut cache = self.shards[usize::from(cx.edge_index()) % self.shards.len()]
             .lock()
             .unwrap();
         if let Some(transition) = cache.get(&key) {
@@ -267,7 +267,7 @@ impl<const W: usize, const COUNT: bool> Kernel for WorkerMemo<'_, W, COUNT> {
                 });
             }
             let cache = slot.as_mut().unwrap().map.downcast_mut::<Map<W>>().unwrap();
-            let key = (cx.edge(), *cx.state());
+            let key = (cx.edge_index(), *cx.state());
             if let Some(transition) = cache.get(&key) {
                 return Ok(transition.clone());
             }

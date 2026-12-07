@@ -26,22 +26,22 @@ pub(crate) fn build_csr(node_count: usize, edges: &[(NodeIndex, NodeIndex)]) -> 
     let mut offsets = vec![0 as Offset; node_count + 1];
 
     for &(src, _dest) in edges {
-        offsets[src as usize + 1] += 1;
+        offsets[usize::from(src) + 1] += 1;
     }
 
     for i in 1..offsets.len() {
         offsets[i] += offsets[i - 1];
     }
 
-    let mut edge_ids = vec![0; edges.len()];
-    let mut dests = vec![0; edges.len()];
+    let mut edge_ids = vec![EdgeIndex(0); edges.len()];
+    let mut dests = vec![NodeIndex(0); edges.len()];
     let mut cursor = offsets.clone();
 
     for (edge_id, &(src, dest)) in edges.iter().enumerate() {
-        let pos = cursor[src as usize] as usize;
-        edge_ids[pos] = edge_id as EdgeIndex;
+        let pos = cursor[usize::from(src)] as usize;
+        edge_ids[pos] = EdgeIndex(edge_id as u32);
         dests[pos] = dest;
-        cursor[src as usize] += 1;
+        cursor[usize::from(src)] += 1;
     }
 
     Ok(Csr {
@@ -71,7 +71,16 @@ mod tests {
 
     #[test]
     fn builds_csr_grouped_by_src() {
-        let csr = build_csr(4, &[(0, 1), (2, 3), (0, 2), (3, 0)]).unwrap();
+        let csr = build_csr(
+            4,
+            &[
+                (crate::NodeIndex(0), crate::NodeIndex(1)),
+                (crate::NodeIndex(2), crate::NodeIndex(3)),
+                (crate::NodeIndex(0), crate::NodeIndex(2)),
+                (crate::NodeIndex(3), crate::NodeIndex(0)),
+            ],
+        )
+        .unwrap();
 
         assert_eq!(csr.offsets, vec![0, 2, 2, 3, 4]);
         assert_eq!(csr.edge_ids, vec![0, 2, 1, 3]);

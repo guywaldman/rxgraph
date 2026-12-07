@@ -121,3 +121,12 @@ def test_id_mode_changes_when_mutating_labels():
     assert graph.bfs("a") == ["a", "b"]
     graph.remove_node(42)
     assert graph.node_id("b") == "b"
+
+
+def test_degrees_use_original_labels_and_follow_mutations() -> None:
+    graph = rxg.Graph.from_edges([(0, "b"), ("b", "b")], nodes=["isolated"])
+    assert graph.out_degrees() == {0: 1, "b": 1, "isolated": 0}
+    assert graph.in_degrees() == {0: 0, "b": 2, "isolated": 0}
+    assert graph.degrees() == {0: 1, "b": 3, "isolated": 0}
+    graph.remove_node("b")
+    assert graph.degrees() == {0: 0, "isolated": 0}

@@ -13,7 +13,7 @@ impl ColumnarKernel for ColumnarGoal {
         Ok(())
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, ()>) -> Result<Transition<()>, GraphError> {
-        Ok(if cx.dest() == 2 {
+        Ok(if cx.dest_index() == rxgraph::NodeIndex(2) {
             Transition::Complete(())
         } else {
             Transition::Continue(())

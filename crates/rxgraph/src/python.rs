@@ -1,6 +1,6 @@
 use crate::{
-    Evaluation, Graph, GraphId, SearchOptions, SearchResult, SearchStats, StateRow, TargetOptions,
-    TraversalStrategy, Value,
+    Evaluation, Graph, GraphId, NodeIndex, SearchOptions, SearchResult, SearchStats, StateRow,
+    TargetOptions, TraversalStrategy, Value,
     plugin::{OwnedSearchResult, ParquetPaths, TypedPayloadCache, TypedSource},
     traversal::{try_build_kernel, try_build_typed_kernel},
 };
@@ -132,7 +132,7 @@ impl PyNodeIterator {
         slf
     }
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<(usize, Py<PyAny>)>> {
-        let Some(id) = self.graph.repo.external_node(self.index as u32) else {
+        let Some(id) = self.graph.repo.external_node(NodeIndex(self.index as u32)) else {
             return Ok(None);
         };
         let item = (self.index, python_id(py, id)?);
@@ -157,15 +157,18 @@ impl PyEdgeIterator {
     }
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyEdgeRow>> {
         while self.source < self.graph.node_count() {
-            let (edges, destinations) = self.graph.repo.outgoing_slice(self.source as u32);
+            let (edges, destinations) = self
+                .graph
+                .repo
+                .outgoing_slice(NodeIndex(self.source as u32));
             if let Some(&edge) = edges.get(self.index) {
                 let repo = &self.graph.repo;
                 let result = (
-                    edge,
+                    edge.0,
                     python_id(py, repo.external_edge(edge).expect("valid edge"))?,
                     python_id(
                         py,
-                        repo.external_node(self.source as u32)
+                        repo.external_node(NodeIndex(self.source as u32))
                             .expect("valid source"),
                     )?,
                     python_id(
@@ -295,7 +298,7 @@ impl PyGraph {
         let optimizations = parse_optimizations(optimizations)?;
         let params_json = py_dict_to_json(params)?;
         let run = SearchOptions {
-            start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
+            start_nodes: start_nodes.into_iter().map(|id| id.0.into()).collect(),
             max_depth,
             max_paths,
             timeout: parse_timeout(timeout)?,
@@ -370,7 +373,7 @@ impl PyGraph {
         }
         let params = py_dict_to_json(params)?;
         let run = SearchOptions {
-            start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
+            start_nodes: start_nodes.into_iter().map(|id| id.0.into()).collect(),
             max_depth,
             max_paths,
             timeout: parse_timeout(timeout)?,
@@ -525,16 +528,20 @@ impl PyGraph {
             .transpose()
     }
 
-    fn out_degrees(&self) -> Vec<usize> {
-        self.inner.out_degrees()
+    fn _has_node(&self, node: PyGraphId) -> bool {
+        self.inner.node_index(node.0).is_some()
     }
 
-    fn in_degrees(&self) -> Vec<usize> {
-        self.inner.in_degrees()
+    fn out_degrees(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        degrees_to_py(py, &self.inner, self.inner.repo.out_degrees())
     }
 
-    fn degrees(&self) -> Vec<usize> {
-        self.inner.degrees()
+    fn in_degrees(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        degrees_to_py(py, &self.inner, self.inner.repo.in_degrees())
+    }
+
+    fn degrees(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        degrees_to_py(py, &self.inner, self.inner.repo.degrees())
     }
 
     fn weakly_connected_components(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -570,6 +577,18 @@ impl PyGraph {
         self.typed_cache = TypedPayloadCache::default();
         Ok(())
     }
+}
+
+fn degrees_to_py(py: Python<'_>, graph: &Graph, values: Vec<usize>) -> PyResult<Py<PyAny>> {
+    let result = PyDict::new(py);
+    for (index, degree) in values.into_iter().enumerate() {
+        let id = graph
+            .repo
+            .external_node(NodeIndex(index as u32))
+            .expect("valid node ID");
+        result.set_item(python_id(py, id)?, degree)?;
+    }
+    Ok(result.into_any().unbind())
 }
 
 fn one_batch(table: PyTable, label: &str) -> PyResult<arrow::record_batch::RecordBatch> {

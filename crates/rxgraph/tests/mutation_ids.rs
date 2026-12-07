@@ -13,7 +13,7 @@ impl GraphStore for CountingStore {
     type Node = u32;
     type Edge = u32;
 
-    fn node(&self, id: u32) -> Result<&u32, GraphError> {
+    fn node(&self, id: rxgraph::NodeIndex) -> Result<&u32, GraphError> {
         self.node_reads.set(self.node_reads.get() + 1);
         if id == 1 {
             return Err(GraphError::message("unavailable node"));
@@ -21,7 +21,7 @@ impl GraphStore for CountingStore {
         Ok(&42)
     }
 
-    fn edge(&self, _: u32) -> Result<&u32, GraphError> {
+    fn edge(&self, _: rxgraph::EdgeIndex) -> Result<&u32, GraphError> {
         self.edge_reads.set(self.edge_reads.get() + 1);
         Ok(&7)
     }
@@ -108,7 +108,7 @@ fn generated_ids_can_be_used_and_replacement_rewires_edges() -> Result<(), Graph
         edge
     );
     assert_eq!(graph.edge_count(), 1);
-    assert_eq!(*graph.edge(0)?, 11);
+    assert_eq!(*graph.edge(rxgraph::EdgeIndex(0))?, 11);
     assert_eq!(graph.shortest_path(start.clone(), end.clone())?, None);
     assert_eq!(
         graph.shortest_path(end.clone(), start.clone())?,
@@ -163,6 +163,6 @@ fn invalid_explicit_node_id_panics_without_mutating_the_graph() -> Result<(), Gr
     }));
     assert!(result.is_err());
     assert_eq!(graph.node_count(), 1);
-    assert_eq!(*graph.node(0)?, 1);
+    assert_eq!(*graph.node(rxgraph::NodeIndex(0))?, 1);
     Ok(())
 }

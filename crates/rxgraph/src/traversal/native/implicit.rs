@@ -85,7 +85,7 @@ where
         }
         options.start_nodes = starts
             .into_iter()
-            .map(|node| self.intern(node).map(|id| u64::from(id).into()))
+            .map(|node| self.intern(node).map(Into::into))
             .collect::<Result<_, _>>()?;
         options.parallel = false;
         Ok(options)
@@ -190,28 +190,28 @@ where
         Ok(match external {
             GraphId::U64(id) => NodeIndex::try_from(id)
                 .ok()
-                .filter(|&id| self.nodes.get(id).is_some()),
+                .filter(|&id| self.nodes.get(id.0).is_some()),
             _ => None,
         })
     }
 
     fn node(&self, id: NodeIndex) -> Result<&N, GraphError> {
         self.nodes
-            .get(id)
+            .get(id.0)
             .map(|node| &node.payload)
             .ok_or_else(|| GraphError::message(format!("unknown node {id}")))
     }
 
     fn edge(&self, id: EdgeIndex) -> Result<&E, GraphError> {
         self.edges
-            .get(id)
+            .get(id.0)
             .ok_or_else(|| GraphError::message(format!("unknown edge {id}")))
     }
 
     fn outgoing(&self, src: NodeIndex) -> Result<&[OutgoingEdge], GraphError> {
         let node = self
             .nodes
-            .get(src)
+            .get(src.0)
             .ok_or_else(|| GraphError::message(format!("unknown node {src}")))?;
         if let Some(edges) = node.outgoing.get() {
             return Ok(edges);

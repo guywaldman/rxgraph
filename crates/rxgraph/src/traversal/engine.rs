@@ -29,6 +29,15 @@ pub(crate) trait SearchAdapter {
     type Cache;
 
     fn node_index(&self, external: GraphId<'_>) -> Result<Option<NodeIndex>>;
+    fn resolve_node(&self, node: crate::NodeRef<'_>) -> Result<Option<NodeIndex>> {
+        match node {
+            crate::NodeRef::Id(id) => self.node_index(id),
+            crate::NodeRef::Index(index) => Ok(self
+                .dense_node_count()
+                .is_none_or(|count| usize::from(index) < count)
+                .then_some(index)),
+        }
+    }
     fn initial_state(&self, node: NodeIndex) -> Result<Self::State>;
     fn dense_node_count(&self) -> Option<usize> {
         None
@@ -120,14 +129,14 @@ impl VisitFingerprint {
 #[inline]
 fn visit_hashes(node: NodeIndex) -> [usize; 2] {
     [
-        (node & 0xff) as usize,
-        (node.wrapping_mul(0x9e37_79b1) >> 24) as usize,
+        (node.0 & 0xff) as usize,
+        (node.0.wrapping_mul(0x9e37_79b1) >> 24) as usize,
     ]
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct RunConfig {
-    pub(super) start_nodes: Vec<crate::GraphId<'static>>,
+    pub(super) start_nodes: Vec<crate::NodeRef<'static>>,
     max_depth: usize,
     pub(super) max_paths: Option<usize>,
     pub(super) deadline: Deadline,
@@ -256,7 +265,7 @@ where
     for (i, external) in cfg.start_nodes.iter().enumerate() {
         cfg.deadline.check_every(i)?;
         let node = adapter
-            .node_index(external.as_ref())?
+            .resolve_node(external.as_ref())?
             .with_context(|| format!("unknown start node {external}"))?;
         frontier.push_back(arena.len());
         arena.push(PathEntry {

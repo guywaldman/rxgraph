@@ -17,10 +17,66 @@ use crate::{
 };
 
 /// Graph-local node index used for traversal and storage.
-pub type NodeIndex = u32;
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeIndex(pub u32);
 
 /// Graph-local edge index used for traversal and storage.
-pub type EdgeIndex = u32;
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EdgeIndex(pub u32);
+
+macro_rules! index_conversions {
+    ($type:ident) => {
+        impl $type {
+            pub const MAX: Self = Self(u32::MAX);
+        }
+        impl From<u32> for $type {
+            fn from(value: u32) -> Self {
+                Self(value)
+            }
+        }
+        impl TryFrom<usize> for $type {
+            type Error = std::num::TryFromIntError;
+            fn try_from(value: usize) -> Result<Self, Self::Error> {
+                Ok(Self(u32::try_from(value)?))
+            }
+        }
+        impl TryFrom<u64> for $type {
+            type Error = std::num::TryFromIntError;
+            fn try_from(value: u64) -> Result<Self, Self::Error> {
+                Ok(Self(u32::try_from(value)?))
+            }
+        }
+        impl PartialEq<u32> for $type {
+            fn eq(&self, other: &u32) -> bool {
+                self.0 == *other
+            }
+        }
+        impl From<$type> for u32 {
+            fn from(value: $type) -> Self {
+                value.0
+            }
+        }
+        impl From<$type> for usize {
+            fn from(value: $type) -> Self {
+                value.0 as usize
+            }
+        }
+        impl From<$type> for u64 {
+            fn from(value: $type) -> Self {
+                u64::from(value.0)
+            }
+        }
+        impl fmt::Display for $type {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+index_conversions!(NodeIndex);
+index_conversions!(EdgeIndex);
 
 pub const ID_COL: &str = "id";
 pub const TYPE_COL: &str = "type";
@@ -85,6 +141,44 @@ impl fmt::Display for GraphId<'_> {
     }
 }
 
+macro_rules! graph_reference {
+    ($(#[$doc:meta])* $name:ident, $index:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        pub enum $name<'a> { Id(GraphId<'a>), Index($index) }
+        impl $name<'_> {
+            pub fn as_ref(&self) -> $name<'_> {
+                match self { Self::Id(id) => $name::Id(id.as_ref()), Self::Index(index) => $name::Index(*index) }
+            }
+            pub fn into_owned(self) -> $name<'static> {
+                match self { Self::Id(id) => $name::Id(id.into_owned()), Self::Index(index) => $name::Index(index) }
+            }
+        }
+        impl<'a> From<GraphId<'a>> for $name<'a> { fn from(id: GraphId<'a>) -> Self { Self::Id(id) } }
+        impl<'a> From<$index> for $name<'a> { fn from(index: $index) -> Self { Self::Index(index) } }
+        impl<'a> From<u64> for $name<'a> { fn from(id: u64) -> Self { Self::Id(id.into()) } }
+        impl<'a> From<&'a str> for $name<'a> { fn from(id: &'a str) -> Self { Self::Id(id.into()) } }
+        impl<'a> From<&'a String> for $name<'a> { fn from(id: &'a String) -> Self { Self::Id(id.into()) } }
+        impl<'a> From<String> for $name<'a> { fn from(id: String) -> Self { Self::Id(id.into()) } }
+        impl fmt::Display for $name<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self { Self::Id(id) => id.fmt(f), Self::Index(index) => write!(f, "index {index}") }
+            }
+        }
+    };
+}
+
+graph_reference!(
+    /// A node identified by its graph ID or graph-local index.
+    NodeRef,
+    NodeIndex
+);
+graph_reference!(
+    /// An edge identified by its graph ID or graph-local index.
+    EdgeRef,
+    EdgeIndex
+);
+
 #[derive(Debug)]
 pub(crate) struct Repo {
     /// Stable identity of this topology, even if the Graph value is moved.
@@ -97,6 +191,7 @@ pub(crate) struct Repo {
     edge_count: usize,
 
     identity: Identity,
+    edge_lookup: OnceLock<EdgeLookup>,
     nodes: RecordBatch,
     edges: RecordBatch,
 
@@ -136,6 +231,12 @@ enum Identity {
     },
 }
 
+#[derive(Debug)]
+enum EdgeLookup {
+    U64(HashMap<u64, EdgeIndex>),
+    Str(HashMap<Arc<str>, EdgeIndex>),
+}
+
 impl Identity {
     #[cfg(any(feature = "python", test))]
     fn is_contiguous_u64(&self) -> bool {
@@ -146,7 +247,7 @@ impl Identity {
     fn internal_node_u64(&self, external: u64) -> Option<NodeIndex> {
         match self {
             Self::U64Contiguous { node_count, .. } if (external as usize) < *node_count => {
-                Some(external as NodeIndex)
+                Some(NodeIndex(external as u32))
             }
             Self::U64 { node_lookup, .. } => node_lookup.get(&external).copied(),
             _ => None,
@@ -156,10 +257,10 @@ impl Identity {
     #[cfg(any(feature = "python", test))]
     fn external_node_u64(&self, internal: NodeIndex) -> Option<u64> {
         match self {
-            Self::U64Contiguous { node_count, .. } if (internal as usize) < *node_count => {
-                Some(internal as u64)
+            Self::U64Contiguous { node_count, .. } if (usize::from(internal)) < *node_count => {
+                Some(u64::from(internal))
             }
-            Self::U64 { nodes, .. } => nodes.get(internal as usize).copied(),
+            Self::U64 { nodes, .. } => nodes.get(usize::from(internal)).copied(),
             _ => None,
         }
     }
@@ -169,7 +270,7 @@ impl Identity {
             (Self::U64Contiguous { node_count, .. }, GraphId::U64(value))
                 if (value as usize) < *node_count =>
             {
-                Some(value as NodeIndex)
+                Some(NodeIndex(value as u32))
             }
             (Self::U64 { node_lookup, .. }, GraphId::U64(value)) => {
                 node_lookup.get(&value).copied()
@@ -183,26 +284,26 @@ impl Identity {
 
     fn external_node(&self, internal: NodeIndex) -> Option<GraphId<'_>> {
         match self {
-            Self::U64Contiguous { node_count, .. } if (internal as usize) < *node_count => {
-                Some(GraphId::U64(internal as u64))
+            Self::U64Contiguous { node_count, .. } if (usize::from(internal)) < *node_count => {
+                Some(GraphId::U64(u64::from(internal)))
             }
             Self::U64Contiguous { .. } => None,
-            Self::U64 { nodes, .. } => nodes.get(internal as usize).copied().map(GraphId::U64),
+            Self::U64 { nodes, .. } => nodes.get(usize::from(internal)).copied().map(GraphId::U64),
             Self::Str { nodes, .. } => nodes
-                .get(internal as usize)
+                .get(usize::from(internal))
                 .map(|value| GraphId::Str(value.as_ref().into())),
         }
     }
 
     fn external_edge(&self, internal: EdgeIndex) -> Option<GraphId<'_>> {
         match self {
-            Self::U64Contiguous { edge_count, .. } if (internal as usize) < *edge_count => {
-                Some(GraphId::U64(internal as u64))
+            Self::U64Contiguous { edge_count, .. } if (usize::from(internal)) < *edge_count => {
+                Some(GraphId::U64(u64::from(internal)))
             }
             Self::U64Contiguous { .. } => None,
-            Self::U64 { edges, .. } => edges.get(internal as usize).copied().map(GraphId::U64),
+            Self::U64 { edges, .. } => edges.get(usize::from(internal)).copied().map(GraphId::U64),
             Self::Str { edges, .. } => edges
-                .get(internal as usize)
+                .get(usize::from(internal))
                 .map(|value| GraphId::Str(value.as_ref().into())),
         }
     }
@@ -220,6 +321,43 @@ impl Repo {
             self.identity,
             Identity::U64Contiguous { .. } | Identity::U64 { .. }
         )
+    }
+
+    pub(crate) fn internal_edge(&self, id: GraphId<'_>) -> Option<EdgeIndex> {
+        match (&self.identity, id) {
+            (Identity::U64Contiguous { edge_count, .. }, GraphId::U64(id)) => {
+                (id < *edge_count as u64).then_some(EdgeIndex(id as u32))
+            }
+            (Identity::U64 { edges, .. }, GraphId::U64(id)) => {
+                let EdgeLookup::U64(lookup) = self.edge_lookup.get_or_init(|| {
+                    EdgeLookup::U64(
+                        edges
+                            .iter()
+                            .enumerate()
+                            .map(|(index, &id)| (id, EdgeIndex(index as u32)))
+                            .collect(),
+                    )
+                }) else {
+                    unreachable!()
+                };
+                lookup.get(&id).copied()
+            }
+            (Identity::Str { edges, .. }, GraphId::Str(id)) => {
+                let EdgeLookup::Str(lookup) = self.edge_lookup.get_or_init(|| {
+                    EdgeLookup::Str(
+                        edges
+                            .iter()
+                            .enumerate()
+                            .map(|(index, id)| (Arc::clone(id), EdgeIndex(index as u32)))
+                            .collect(),
+                    )
+                }) else {
+                    unreachable!()
+                };
+                lookup.get(id.as_ref()).copied()
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn node_count(&self) -> usize {
@@ -281,7 +419,7 @@ impl Repo {
 
 impl Repo {
     pub(crate) fn outgoing(&self, node: NodeIndex) -> impl Iterator<Item = (EdgeIndex, NodeIndex)> {
-        let i = node as usize;
+        let i = usize::from(node);
         let start = self.csr_offsets[i] as usize;
         let end = self.csr_offsets[i + 1] as usize;
 
@@ -292,7 +430,7 @@ impl Repo {
     }
 
     pub(crate) fn outgoing_slice(&self, node: NodeIndex) -> (&[EdgeIndex], &[NodeIndex]) {
-        let i = node as usize;
+        let i = usize::from(node);
         let start = self.csr_offsets[i] as usize;
         let end = self.csr_offsets[i + 1] as usize;
         (&self.edge_ids[start..end], &self.csr_dests[start..end])
@@ -300,7 +438,7 @@ impl Repo {
 
     pub(crate) fn incoming(&self, node: NodeIndex) -> impl Iterator<Item = NodeIndex> {
         let incoming = self.incoming_csr();
-        let i = node as usize;
+        let i = usize::from(node);
         let start = incoming.offsets[i] as usize;
         let end = incoming.offsets[i + 1] as usize;
         incoming.srcs[start..end].iter().copied()
@@ -319,7 +457,7 @@ impl Repo {
     }
 
     pub(crate) fn out_degree(&self, node: NodeIndex) -> usize {
-        let i = node as usize;
+        let i = usize::from(node);
         (self.csr_offsets[i + 1] - self.csr_offsets[i]) as usize
     }
 }
@@ -331,13 +469,13 @@ impl Repo {
     ) -> impl Iterator<Item = (EdgeIndex, NodeIndex)> {
         let incoming = self.incoming_csr();
         let edge_ids = incoming.edge_ids.get_or_init(|| {
-            let mut result = vec![0; self.edge_count];
+            let mut result = vec![EdgeIndex(0); self.edge_count];
             let mut cursor = incoming.offsets.clone();
-            for src in 0..self.node_count as NodeIndex {
-                let start = self.csr_offsets[src as usize] as usize;
-                let end = self.csr_offsets[src as usize + 1] as usize;
+            for src in 0..self.node_count {
+                let start = self.csr_offsets[src] as usize;
+                let end = self.csr_offsets[src + 1] as usize;
                 for index in start..end {
-                    let dest = self.csr_dests[index] as usize;
+                    let dest = usize::from(self.csr_dests[index]);
                     let pos = cursor[dest] as usize;
                     result[pos] = self.edge_ids[index];
                     cursor[dest] += 1;
@@ -345,7 +483,7 @@ impl Repo {
             }
             result
         });
-        let i = node as usize;
+        let i = usize::from(node);
         let start = incoming.offsets[i] as usize;
         let end = incoming.offsets[i + 1] as usize;
         edge_ids[start..end]
@@ -373,14 +511,14 @@ impl Repo {
         let mut offsets = vec![0 as Offset; self.node_count + 1];
         for (index, &dest) in self.csr_dests.iter().enumerate() {
             check(index)?;
-            offsets[dest as usize + 1] += 1;
+            offsets[usize::from(dest) + 1] += 1;
         }
         for i in 1..offsets.len() {
             check(i)?;
             offsets[i] += offsets[i - 1];
         }
 
-        let mut srcs = vec![0; self.csr_dests.len()];
+        let mut srcs = vec![NodeIndex(0); self.csr_dests.len()];
         let mut cursor = offsets.clone();
         for src in 0..self.node_count {
             check(src)?;
@@ -388,9 +526,9 @@ impl Repo {
             let end = self.csr_offsets[src + 1] as usize;
             for (offset, &dest) in self.csr_dests[start..end].iter().enumerate() {
                 check(start + offset + 1)?;
-                let dest = dest as usize;
+                let dest = usize::from(dest);
                 let pos = cursor[dest] as usize;
-                srcs[pos] = src as NodeIndex;
+                srcs[pos] = NodeIndex(src as u32);
                 cursor[dest] += 1;
             }
         }
@@ -516,6 +654,7 @@ impl Repo {
             edge_ids,
             incoming: OnceLock::new(),
             identity,
+            edge_lookup: OnceLock::new(),
             out_degrees: OnceLock::new(),
             in_degrees: OnceLock::new(),
             degrees: OnceLock::new(),
@@ -612,7 +751,7 @@ fn collect_u64(
     let mut nodes_out = Vec::with_capacity(node_capacity);
     for (row, id) in nodes.enumerate() {
         let id = id?;
-        let internal = checked_id(row, "node")?;
+        let internal = NodeIndex(checked_id(row, "node")?);
         if node_lookup.insert(id, internal).is_some() {
             bail!("duplicate node id {id}");
         }
@@ -703,7 +842,7 @@ fn collect_str<S: AsRef<str> + std::fmt::Debug>(
     let mut nodes_out = Vec::with_capacity(node_capacity);
     for (row, id) in nodes.enumerate() {
         let id = id?;
-        let internal = checked_id(row, "node")?;
+        let internal = NodeIndex(checked_id(row, "node")?);
         let id = Arc::<str>::from(id.as_ref());
         if node_lookup.insert(id.clone(), internal).is_some() {
             bail!("duplicate node id {id:?}");
@@ -859,7 +998,10 @@ mod tests {
         assert!(interrupted.is_err());
         assert!(repo.incoming.get().is_none());
         repo.try_prepare_incoming(|_| Ok(()))?;
-        assert_eq!(repo.incoming(2).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(
+            repo.incoming(crate::NodeIndex(2)).collect::<Vec<_>>(),
+            [0, 1]
+        );
         repo.try_prepare_incoming(|_| panic!("expected cached index"))
     }
 
@@ -890,7 +1032,10 @@ mod tests {
             outgoing_for(&repo, GraphId::Str("c".into())),
             vec![GraphId::Str("a".into()), GraphId::Str("d".into())]
         );
-        assert_eq!(repo.external_edge(2), Some(GraphId::Str("c->d".into())));
+        assert_eq!(
+            repo.external_edge(crate::EdgeIndex(2)),
+            Some(GraphId::Str("c->d".into()))
+        );
     }
 
     #[test]
@@ -908,7 +1053,10 @@ mod tests {
             outgoing_for(&repo, GraphId::U64(10)),
             vec![GraphId::U64(20)]
         );
-        assert_eq!(repo.external_edge(1), Some(GraphId::U64(200)));
+        assert_eq!(
+            repo.external_edge(crate::EdgeIndex(1)),
+            Some(GraphId::U64(200))
+        );
     }
 
     #[test]

@@ -25,7 +25,7 @@ impl Kernel for ManyTargets {
         Ok(())
     }
     fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
-        Ok(if u64::from(cx.dest()) > CHAIN {
+        Ok(if u64::from(cx.dest_index()) > CHAIN {
             Transition::Complete(())
         } else {
             Transition::Continue(())
@@ -36,9 +36,11 @@ impl Kernel for ManyTargets {
         cx: &TargetCtx<'_, ()>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         Ok((match cx {
-            TargetCtx::Start { .. } => {
-                Some((1..=TARGETS).map(|n| (CHAIN + n) as NodeIndex).collect())
-            }
+            TargetCtx::Start { .. } => Some(
+                (1..=TARGETS)
+                    .map(|n| rxgraph::NodeIndex((CHAIN + n) as u32))
+                    .collect(),
+            ),
             TargetCtx::Edge { .. } => None,
         })
         .map(Cow::Owned))

@@ -191,32 +191,32 @@ impl FraudStore {
         ];
         let transfers = vec![
             TransferRow {
-                src: 0,
-                dest: 1,
+                src: rxgraph::NodeIndex(0),
+                dest: rxgraph::NodeIndex(1),
                 transfer: Transfer {
                     risk: 2,
                     allowed: true,
                 },
             },
             TransferRow {
-                src: 1,
-                dest: 2,
+                src: rxgraph::NodeIndex(1),
+                dest: rxgraph::NodeIndex(2),
                 transfer: Transfer {
                     risk: 4,
                     allowed: true,
                 },
             },
             TransferRow {
-                src: 1,
-                dest: 4,
+                src: rxgraph::NodeIndex(1),
+                dest: rxgraph::NodeIndex(4),
                 transfer: Transfer {
                     risk: 1,
                     allowed: true,
                 },
             },
             TransferRow {
-                src: 3,
-                dest: 2,
+                src: rxgraph::NodeIndex(3),
+                dest: rxgraph::NodeIndex(2),
                 transfer: Transfer {
                     risk: 1,
                     allowed: true,
@@ -229,7 +229,7 @@ impl FraudStore {
     fn new(accounts: Vec<Account>, transfers: Vec<TransferRow>) -> Self {
         let mut outgoing_index = vec![Vec::new(); accounts.len()];
         for (edge, transfer) in transfers.iter().enumerate() {
-            outgoing_index[transfer.src as usize].push(edge);
+            outgoing_index[usize::from(transfer.src)].push(edge);
         }
         let account_cache = (0..accounts.len()).map(|_| OnceLock::new()).collect();
         let transfer_cache = (0..transfers.len()).map(|_| OnceLock::new()).collect();
@@ -267,7 +267,7 @@ impl GraphStore for FraudStore {
     fn node_index(&self, external: GraphId<'_>) -> Result<Option<NodeIndex>, rxgraph::GraphError> {
         Ok(match external {
             GraphId::U64(value) if (value as usize) < self.accounts.len() => {
-                Some(value as NodeIndex)
+                Some(rxgraph::NodeIndex(value as u32))
             }
             _ => None,
         })
@@ -277,18 +277,20 @@ impl GraphStore for FraudStore {
         &self,
         internal: NodeIndex,
     ) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
-        Ok(((internal as usize) < self.accounts.len()).then_some(GraphId::U64(internal as u64)))
+        Ok(((usize::from(internal)) < self.accounts.len())
+            .then_some(GraphId::U64(u64::from(internal))))
     }
 
     fn external_edge(
         &self,
         internal: rxgraph::EdgeIndex,
     ) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
-        Ok(((internal as usize) < self.transfers.len()).then_some(GraphId::U64(internal as u64)))
+        Ok(((usize::from(internal)) < self.transfers.len())
+            .then_some(GraphId::U64(u64::from(internal))))
     }
 
     fn outgoing(&self, src: NodeIndex) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
-        let src_index = src as usize;
+        let src_index = usize::from(src);
         let edge_ids = self
             .outgoing_index
             .get(src_index)
@@ -302,7 +304,7 @@ impl GraphStore for FraudStore {
                 edge_ids
                     .iter()
                     .map(|&edge| OutgoingEdge {
-                        edge: edge as rxgraph::EdgeIndex,
+                        edge: rxgraph::EdgeIndex(edge as u32),
                         dest: self.transfers[edge].dest,
                     })
                     .collect()
@@ -311,7 +313,7 @@ impl GraphStore for FraudStore {
     }
 
     fn node(&self, id: NodeIndex) -> Result<&Self::Node, rxgraph::GraphError> {
-        let index = id as usize;
+        let index = usize::from(id);
         let account = self
             .accounts
             .get(index)
@@ -327,7 +329,7 @@ impl GraphStore for FraudStore {
     }
 
     fn edge(&self, id: rxgraph::EdgeIndex) -> Result<&Self::Edge, rxgraph::GraphError> {
-        let index = id as usize;
+        let index = usize::from(id);
         let transfer = self
             .transfers
             .get(index)
@@ -337,7 +339,7 @@ impl GraphStore for FraudStore {
             .get(index)
             .context("transfer cache row is missing")?
             .get_or_init(|| {
-                self.transfer_loads.borrow_mut().insert(id);
+                self.transfer_loads.borrow_mut().insert(id.0);
                 transfer.transfer.clone()
             }))
     }

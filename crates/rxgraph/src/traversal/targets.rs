@@ -76,7 +76,7 @@ pub(crate) fn normalize_target(
             .iter()
             .copied()
             .map(|id| {
-                if count.is_some_and(|count| id as usize >= count) {
+                if count.is_some_and(|count| usize::from(id) >= count) {
                     bail!("unknown target node {id}");
                 }
                 Ok(id)
@@ -167,10 +167,10 @@ impl Reverse {
     pub(crate) fn reachable(&self, node: NodeIndex, targets: &TargetBound) -> bool {
         match (self, targets) {
             (_, Some(ids)) if ids.is_empty() => false,
-            (Self::Coarse(keep), _) => keep[node as usize],
+            (Self::Coarse(keep), _) => keep[usize::from(node)],
             (Self::PerTarget { ids, masks }, bound) => {
                 let Some(bound) = bound else {
-                    return masks[node as usize] != 0;
+                    return masks[usize::from(node)] != 0;
                 };
                 let mut active = 0u64;
                 for target in bound.iter() {
@@ -178,7 +178,7 @@ impl Reverse {
                         active |= 1 << index;
                     }
                 }
-                masks[node as usize] & active != 0
+                masks[usize::from(node)] & active != 0
             }
         }
     }
@@ -199,7 +199,7 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
     for (index, external) in run.start_nodes.iter().enumerate() {
         deadline.check_every(index)?;
         let start = adapter
-            .node_index(external.as_ref())?
+            .resolve_node(external.as_ref())?
             .with_context(|| format!("unknown start node {external}"))?;
         let Some(ids) = adapter.possible_start(start, None)? else {
             return Ok(None);
@@ -211,7 +211,7 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
     let count = adapter
         .dense_node_count()
         .context("reverse preprocessing requires a dense, enumerable topology")?;
-    if targets.iter().any(|&node| node as usize >= count) {
+    if targets.iter().any(|&node| usize::from(node) >= count) {
         bail!("target node is out of range");
     }
     if deadline.enabled()
@@ -226,15 +226,15 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
         let mut incoming = vec![Vec::new(); count];
         for src in 0..count {
             deadline.check_every(src)?;
-            let degree = adapter.out_degree(src as NodeIndex)?;
+            let degree = adapter.out_degree(NodeIndex(src as u32))?;
             let mut visited = 0;
-            adapter.for_each_range(src as NodeIndex, 0, degree, |_, dest| {
+            adapter.for_each_range(NodeIndex(src as u32), 0, degree, |_, dest| {
                 visited += 1;
                 deadline.check_every(visited)?;
                 let sources = incoming
-                    .get_mut(dest as usize)
+                    .get_mut(usize::from(dest))
                     .context("edge destination outside dense topology")?;
-                sources.push(src as NodeIndex);
+                sources.push(NodeIndex(src as u32));
                 Ok(true)
             })?;
         }
@@ -247,7 +247,7 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
         for (index, &target) in targets.iter().enumerate() {
             let bit = 1u64 << index;
             let mut queue = vec![target];
-            masks[target as usize] |= bit;
+            masks[usize::from(target)] |= bit;
             let mut head = 0;
             while let Some(&node) = queue.get(head) {
                 deadline.check_every(head)?;
@@ -260,13 +260,13 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
                         incoming
                             .as_ref()
                             .into_iter()
-                            .flat_map(|v| v[node as usize].iter().copied()),
+                            .flat_map(|v| v[usize::from(node)].iter().copied()),
                     )
                     .enumerate()
                 {
                     deadline.check_every(index + 1)?;
-                    if masks[source as usize] & bit == 0 {
-                        masks[source as usize] |= bit;
+                    if masks[usize::from(source)] & bit == 0 {
+                        masks[usize::from(source)] |= bit;
                         queue.push(source);
                     }
                 }
@@ -281,8 +281,8 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
         let mut queue = Vec::new();
         for (index, target) in targets.into_iter().enumerate() {
             deadline.check_every(index)?;
-            if !keep[target as usize] {
-                keep[target as usize] = true;
+            if !keep[usize::from(target)] {
+                keep[usize::from(target)] = true;
                 queue.push(target);
             }
         }
@@ -298,13 +298,13 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
                     incoming
                         .as_ref()
                         .into_iter()
-                        .flat_map(|v| v[node as usize].iter().copied()),
+                        .flat_map(|v| v[usize::from(node)].iter().copied()),
                 )
                 .enumerate()
             {
                 deadline.check_every(index + 1)?;
-                if !keep[source as usize] {
-                    keep[source as usize] = true;
+                if !keep[usize::from(source)] {
+                    keep[usize::from(source)] = true;
                     queue.push(source);
                 }
             }

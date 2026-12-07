@@ -24,11 +24,23 @@ impl Store {
             dense,
             edges: vec![
                 vec![
-                    OutgoingEdge { edge: 0, dest: 1 },
-                    OutgoingEdge { edge: 1, dest: 2 },
+                    OutgoingEdge {
+                        edge: rxgraph::EdgeIndex(0),
+                        dest: rxgraph::NodeIndex(1),
+                    },
+                    OutgoingEdge {
+                        edge: rxgraph::EdgeIndex(1),
+                        dest: rxgraph::NodeIndex(2),
+                    },
                 ],
-                vec![OutgoingEdge { edge: 2, dest: 3 }],
-                vec![OutgoingEdge { edge: 3, dest: 4 }],
+                vec![OutgoingEdge {
+                    edge: rxgraph::EdgeIndex(2),
+                    dest: rxgraph::NodeIndex(3),
+                }],
+                vec![OutgoingEdge {
+                    edge: rxgraph::EdgeIndex(3),
+                    dest: rxgraph::NodeIndex(4),
+                }],
                 vec![],
                 vec![],
             ],
@@ -40,21 +52,21 @@ impl GraphStore for Store {
     type Edge = ();
     fn node_index(&self, id: GraphId<'_>) -> Result<Option<NodeIndex>, rxgraph::GraphError> {
         Ok(match id {
-            GraphId::U64(id) if id < self.edges.len() as u64 => Some(id as NodeIndex),
+            GraphId::U64(id) if id < self.edges.len() as u64 => Some(rxgraph::NodeIndex(id as u32)),
             _ => None,
         })
     }
     fn external_node(&self, id: NodeIndex) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
-        Ok(Some(GraphId::U64(id as u64)))
+        Ok(Some(GraphId::U64(u64::from(id))))
     }
     fn external_edge(&self, id: EdgeIndex) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
-        Ok(Some(GraphId::U64(id as u64)))
+        Ok(Some(GraphId::U64(u64::from(id))))
     }
     fn dense_node_count(&self) -> Option<usize> {
         self.dense.then_some(self.edges.len())
     }
     fn outgoing(&self, id: NodeIndex) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
-        Ok(&self.edges[id as usize])
+        Ok(&self.edges[usize::from(id)])
     }
     fn node(&self, _: NodeIndex) -> Result<&(), rxgraph::GraphError> {
         Ok(&())
@@ -82,7 +94,7 @@ impl native::Kernel for Machine {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), (), u32>,
     ) -> Result<Transition<u32>, Self::Error> {
-        Ok(if cx.dest_index() == 3 {
+        Ok(if cx.dest_index() == rxgraph::NodeIndex(3) {
             Transition::Complete(cx.state() + 1)
         } else {
             Transition::Continue(cx.state() + 1)
@@ -132,7 +144,7 @@ impl native::Kernel for StateRefines {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), (), u32>,
     ) -> Result<Transition<u32>, Self::Error> {
-        Ok(if cx.dest_index() == 3 {
+        Ok(if cx.dest_index() == rxgraph::NodeIndex(3) {
             Transition::Complete(cx.state() + 1)
         } else {
             Transition::Continue(cx.state() + 1)
@@ -147,8 +159,8 @@ impl native::Kernel for StateRefines {
                 edge,
                 child: Some(1),
                 ..
-            } if edge.dest_index() == 2 => Ok(Some(Cow::Borrowed(&[]))),
-            _ => Ok(Some(Cow::Borrowed(&[3]))),
+            } if edge.dest_index() == rxgraph::NodeIndex(2) => Ok(Some(Cow::Borrowed(&[]))),
+            _ => Ok(Some(Cow::Borrowed(&[rxgraph::NodeIndex(3)]))),
         }
     }
 }
@@ -177,7 +189,7 @@ fn native_target_modes_match_search_and_stream() -> AnyResult<()> {
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
         for reverse in [false, true] {
             let kernel = Machine {
-                targets: vec![3],
+                targets: vec![rxgraph::NodeIndex(3)],
                 stateful: true,
                 post: post.clone(),
             };
@@ -234,7 +246,7 @@ fn native_post_transition_hook_is_optional() -> AnyResult<()> {
     for stateful in [false, true] {
         let post = Arc::new(AtomicUsize::new(0));
         let kernel = Machine {
-            targets: vec![3],
+            targets: vec![rxgraph::NodeIndex(3)],
             stateful,
             post: post.clone(),
         };
@@ -253,7 +265,7 @@ fn native_post_transition_hook_is_optional() -> AnyResult<()> {
 fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()> {
     let post = Arc::new(AtomicUsize::new(0));
     let unknown = Machine {
-        targets: vec![99],
+        targets: vec![rxgraph::NodeIndex(99)],
         stateful: false,
         post: post.clone(),
     };
@@ -265,7 +277,7 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()>
     .unwrap_err();
     assert!(err.to_string().contains("unknown target node"));
     let kernel = Machine {
-        targets: vec![3],
+        targets: vec![rxgraph::NodeIndex(3)],
         stateful: false,
         post,
     };
@@ -291,7 +303,7 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()>
 fn native_unknown_bounds_preserve_paths() -> AnyResult<()> {
     let store = Store::new(true);
     let kernel = Machine {
-        targets: vec![3],
+        targets: vec![rxgraph::NodeIndex(3)],
         stateful: false,
         post: Arc::new(AtomicUsize::new(0)),
     };

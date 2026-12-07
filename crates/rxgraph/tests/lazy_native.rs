@@ -30,12 +30,16 @@ impl Kernel for Example {
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        if self.fail && cx.edge() == 4 {
+        if self.fail && cx.edge_index() == rxgraph::EdgeIndex(4) {
             return Err(rxgraph::GraphError::message("intentional failure"));
         }
-        let next = *cx.state() + u64::from(cx.edge()) + 1;
+        let next = *cx.state() + u64::from(cx.edge_index()) + 1;
         Ok(
-            if cx.dest() == 3 || (cx.src() == 2 && cx.dest() == 1 && *cx.state() == 2) {
+            if cx.dest_index() == rxgraph::NodeIndex(3)
+                || (cx.src_index() == rxgraph::NodeIndex(2)
+                    && cx.dest_index() == rxgraph::NodeIndex(1)
+                    && *cx.state() == 2)
+            {
                 Transition::Complete(next)
             } else {
                 Transition::Continue(next)
@@ -47,19 +51,27 @@ impl Kernel for Example {
         cx: &TargetCtx<'_, u64>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         let targets = match cx {
-            TargetCtx::Start { .. } => Some(vec![1, 3]),
-            TargetCtx::Edge { edge, .. } if edge.edge() == 2 => Some(vec![]),
-            TargetCtx::Edge { edge, .. } if edge.dest() == 3 => Some(vec![3]),
+            TargetCtx::Start { .. } => Some(vec![rxgraph::NodeIndex(1), rxgraph::NodeIndex(3)]),
+            TargetCtx::Edge { edge, .. } if edge.edge_index() == rxgraph::EdgeIndex(2) => {
+                Some(vec![])
+            }
+            TargetCtx::Edge { edge, .. } if edge.dest_index() == rxgraph::NodeIndex(3) => {
+                Some(vec![rxgraph::NodeIndex(3)])
+            }
             TargetCtx::Edge {
                 edge,
                 parent: Some(value),
                 ..
-            } if edge.edge() == 0 && **value == 0 => Some(vec![3]),
+            } if edge.edge_index() == rxgraph::EdgeIndex(0) && **value == 0 => {
+                Some(vec![rxgraph::NodeIndex(3)])
+            }
             TargetCtx::Edge {
                 edge,
                 parent: Some(value),
                 ..
-            } if edge.edge() == 5 && **value != 2 => Some(vec![3]),
+            } if edge.edge_index() == rxgraph::EdgeIndex(5) && **value != 2 => {
+                Some(vec![rxgraph::NodeIndex(3)])
+            }
             _ => None,
         };
         Ok(targets.map(Cow::Owned))
@@ -292,7 +304,7 @@ impl Kernel for InvalidPostBound {
         cx: &TargetCtx<'_, u64>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         Ok((match cx {
-            TargetCtx::Start { .. } => Some(vec![1]),
+            TargetCtx::Start { .. } => Some(vec![rxgraph::NodeIndex(1)]),
             TargetCtx::Edge { child: Some(_), .. } => Some(vec![]),
             _ => None,
         })

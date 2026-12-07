@@ -203,7 +203,7 @@ fn empty_typed_graph_accepts_string_ids() -> AnyResult<()> {
     );
     let destination = graph.node_index("end").unwrap();
     let index = graph.reach_index(rxgraph::ReachSpec {
-        sets: vec![(1, vec![destination])],
+        sets: vec![(1, vec![destination.into()])],
         skip_edge: None,
     })?;
     assert!(index.reaches(&graph, 1, graph.node_index("start").unwrap())?);
@@ -332,9 +332,9 @@ fn typed_context_uses_graph_ids_and_explicit_indexes() -> AnyResult<()> {
     )?;
     let mut seen = false;
     graph.bfs_with("start", None, |cx| {
-        assert_eq!(cx.src_index(), 0);
-        assert_eq!(cx.dest_index(), 1);
-        assert_eq!(cx.edge_index(), 0);
+        assert_eq!(cx.src_index(), rxgraph::NodeIndex(0));
+        assert_eq!(cx.dest_index(), rxgraph::NodeIndex(1));
+        assert_eq!(cx.edge_index(), rxgraph::EdgeIndex(0));
         assert_eq!(cx.src_id().unwrap(), Some(GraphId::from("start")));
         assert_eq!(cx.dest_id().unwrap(), Some(GraphId::from("end")));
         assert_eq!(cx.edge_id().unwrap(), Some(GraphId::from("route")));

@@ -16,7 +16,7 @@ impl ColumnarKernel for YieldKernel {
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, usize>) -> Result<Transition<usize>, GraphError> {
         let state = cx.state() + 1;
-        Ok(if cx.dest() == 3 {
+        Ok(if cx.dest_index() == rxgraph::NodeIndex(3) {
             Transition::Complete(state)
         } else {
             Transition::Yield(state)
@@ -26,7 +26,11 @@ impl ColumnarKernel for YieldKernel {
         &'a self,
         _: &TargetCtx<'_, usize>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, GraphError> {
-        Ok(Some(Cow::Borrowed(&[1, 2, 3])))
+        Ok(Some(Cow::Borrowed(&[
+            rxgraph::NodeIndex(1),
+            rxgraph::NodeIndex(2),
+            rxgraph::NodeIndex(3),
+        ])))
     }
 }
 impl MemoizableKernel for YieldKernel {
@@ -320,7 +324,7 @@ fn typed_plugin_yields_in_eager_and_streaming_searches() -> Result<(), Box<dyn s
             let state = State {
                 depth: cx.state().depth + 1,
             };
-            Ok(if cx.dest_index() == 3 {
+            Ok(if cx.dest_index() == rxgraph::NodeIndex(3) {
                 Transition::Complete(state)
             } else {
                 Transition::Yield(state)
@@ -398,7 +402,7 @@ fn yielding_typed_kernel_reads_lazy_parquet_payloads() -> Result<(), Box<dyn std
             let state = State {
                 total: cx.state().total + cx.edge()?.0,
             };
-            Ok(if cx.dest_index() == 3 {
+            Ok(if cx.dest_index() == rxgraph::NodeIndex(3) {
                 Transition::Complete(state)
             } else {
                 Transition::Yield(state)

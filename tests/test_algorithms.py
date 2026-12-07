@@ -81,9 +81,9 @@ def test_multi_source_reachability_with_cycles_and_labels(labeled: bool) -> None
 def test_degrees_and_components() -> None:
     g = graph()
 
-    assert g.out_degrees() == [2, 1, 1, 0, 0]
-    assert g.in_degrees() == [0, 1, 1, 2, 0]
-    assert g.degrees() == [2, 2, 2, 2, 0]
+    assert g.out_degrees() == {10: 2, 20: 1, 30: 1, 40: 0, 50: 0}
+    assert g.in_degrees() == {10: 0, 20: 1, 30: 1, 40: 2, 50: 0}
+    assert g.degrees() == {10: 2, 20: 2, 30: 2, 40: 2, 50: 0}
     assert g.weakly_connected_components() == [[10, 20, 30, 40], [50]]
 
 

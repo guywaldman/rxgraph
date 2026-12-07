@@ -355,7 +355,7 @@ def run_topology(data: PreparedData, profile: Profile) -> dict[str, Any]:
     normalizers = {
         "bfs": lambda result: tuple(sorted(result)),
         "shortest_path": lambda result: (len(result), result[0], result[-1]),
-        "degrees": tuple,
+        "degrees": lambda result: tuple(result.values() if isinstance(result, dict) else result),
         "weak_components": lambda result: tuple(
             sorted(tuple(sorted(group)) for group in result)
         ),

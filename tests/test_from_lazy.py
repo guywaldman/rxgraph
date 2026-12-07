@@ -63,6 +63,17 @@ def test_from_lazy_matches_eager(strategy: str) -> None:
     assert _paths(lazy.search(**kw)) == _paths(eager.search(**kw))
 
 
+@pytest.mark.parametrize("lazy", [False, True])
+def test_node_id_rejects_unknown_table_backed_node(lazy: bool) -> None:
+    nodes, edges = _tables()
+    graph = rxg.Graph.from_lazy(nodes.lazy(), edges.lazy()) if lazy else rxg.Graph(nodes, edges)
+
+    assert graph.node_id(2) == 2
+    for missing in (99, -1, 1 << 64):
+        with pytest.raises(ValueError, match="node label"):
+            graph.node_id(missing)
+
+
 def test_from_lazy_projects_only_referenced_columns() -> None:
     nodes, edges = _tables()
     lazy = rxg.Graph.from_lazy(nodes.lazy(), edges.lazy())
@@ -106,7 +117,7 @@ def test_from_lazy_supports_topology_only_queries() -> None:
 
     assert lazy.bfs(0) == [0, 1, 2, 3]
     assert lazy.bfs(0) == [0, 1, 2, 3]
-    assert lazy.out_degrees() == [1, 1, 1, 0]
+    assert lazy.out_degrees() == {0: 1, 1: 1, 2: 1, 3: 0}
 
 
 def test_from_lazy_without_optional_type_column() -> None:

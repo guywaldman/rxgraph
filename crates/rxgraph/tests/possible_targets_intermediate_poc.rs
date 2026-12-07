@@ -45,7 +45,7 @@ impl Kernel for Exact {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
-        Ok(apply(cx.edge() as usize, *cx.state()))
+        Ok(apply(usize::from(cx.edge_index()), *cx.state()))
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

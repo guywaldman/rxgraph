@@ -1493,11 +1493,11 @@ where
     type Edge = E;
 
     fn node(&self, id: NodeIndex) -> Result<&N, crate::GraphError> {
-        self.nodes.get(id as usize).map_err(Into::into)
+        self.nodes.get(usize::from(id)).map_err(Into::into)
     }
 
     fn edge(&self, id: EdgeIndex) -> Result<&E, crate::GraphError> {
-        self.edges.get(id as usize).map_err(Into::into)
+        self.edges.get(usize::from(id)).map_err(Into::into)
     }
 
     fn prefetches_outgoing(&self) -> bool {
@@ -1518,7 +1518,7 @@ where
                         let (_, destinations) = graph.repo.outgoing_slice(src);
                         std::iter::once(src).chain(destinations.iter().copied())
                     })
-                    .map(|id| id as usize),
+                    .map(usize::from),
             )?;
         }
         if !self.edges.fields.is_empty() {
@@ -1526,7 +1526,7 @@ where
                 sources
                     .iter()
                     .flat_map(|&src| graph.repo.outgoing_slice(src).0.iter().copied())
-                    .map(|id| id as usize),
+                    .map(usize::from),
             )?;
         }
         Ok(())

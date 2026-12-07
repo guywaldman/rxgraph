@@ -264,9 +264,9 @@ mod tests {
         for i in 0..100_000 {
             path = Some(Arc::new(Frame {
                 parent: path,
-                src: i,
-                edge: i,
-                dest: i + 1,
+                src: crate::NodeIndex(i),
+                edge: crate::EdgeIndex(i),
+                dest: crate::NodeIndex(i + 1),
             }));
         }
         drop(path);

@@ -12,7 +12,7 @@ impl ColumnarKernel for DepthKernel {
         Ok(())
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, ()>) -> Result<Transition<()>, GraphError> {
-        Ok(if cx.dest() == 2 {
+        Ok(if cx.dest_index() == rxgraph::NodeIndex(2) {
             if cx.depth() == 3 {
                 Transition::Complete(())
             } else {
@@ -29,7 +29,7 @@ impl ColumnarKernel for DepthKernel {
         if let ColumnarTargetCtx::Edge { edge, .. } = cx {
             assert!(edge.depth() >= 1);
         }
-        Ok(Some(Cow::Borrowed(&[2])))
+        Ok(Some(Cow::Borrowed(&[rxgraph::NodeIndex(2)])))
     }
 }
 impl MemoizableKernel for DepthKernel {
@@ -120,7 +120,7 @@ fn depth_reaches_native_kernels_and_target_hooks() -> Result<(), Box<dyn std::er
             if let TargetCtx::Edge { edge, .. } = cx {
                 assert!(edge.depth() >= 1);
             }
-            Ok(Some(Cow::Borrowed(&[2])))
+            Ok(Some(Cow::Borrowed(&[rxgraph::NodeIndex(2)])))
         }
     }
     let graph = Graph::from_parts(

@@ -31,7 +31,11 @@ impl Kernel for HookSpy {
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok((match cx {
-            TargetCtx::Start { .. } => Some(vec![1, 2, 4]),
+            TargetCtx::Start { .. } => Some(vec![
+                rxgraph::NodeIndex(1),
+                rxgraph::NodeIndex(2),
+                rxgraph::NodeIndex(4),
+            ]),
             TargetCtx::Edge { .. } => None,
         })
         .map(Cow::Owned))
@@ -96,10 +100,12 @@ impl Kernel for K {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
-        let n = cx.state() + cx.edge() as u64 + 1;
-        Ok(if cx.dest() == 4 {
+        let n = cx.state() + u64::from(cx.edge_index()) + 1;
+        Ok(if cx.dest_index() == rxgraph::NodeIndex(4) {
             Transition::Reject
-        } else if cx.dest() == 3 || (cx.src() == 2 && cx.dest() == 1) {
+        } else if cx.dest_index() == rxgraph::NodeIndex(3)
+            || (cx.src_index() == rxgraph::NodeIndex(2) && cx.dest_index() == rxgraph::NodeIndex(1))
+        {
             Transition::Complete(n)
         } else {
             Transition::Continue(n)
@@ -110,16 +116,20 @@ impl Kernel for K {
         cx: &TargetCtx<'_, u64>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         Ok((match cx {
-            TargetCtx::Start { .. } => Some(vec![1, 3]),
+            TargetCtx::Start { .. } => Some(vec![rxgraph::NodeIndex(1), rxgraph::NodeIndex(3)]),
             TargetCtx::Edge {
                 edge, child: None, ..
-            } if edge.dest() == 4 => Some(vec![]),
+            } if edge.dest_index() == rxgraph::NodeIndex(4) => Some(vec![]),
             TargetCtx::Edge {
                 edge, child: None, ..
-            } if edge.dest() == 3 => Some(vec![3]),
+            } if edge.dest_index() == rxgraph::NodeIndex(3) => Some(vec![rxgraph::NodeIndex(3)]),
             TargetCtx::Edge {
                 edge, child: None, ..
-            } if edge.src() == 2 && edge.dest() == 1 => Some(vec![1]),
+            } if edge.src_index() == rxgraph::NodeIndex(2)
+                && edge.dest_index() == rxgraph::NodeIndex(1) =>
+            {
+                Some(vec![rxgraph::NodeIndex(1)])
+            }
             _ => None,
         })
         .map(Cow::Owned))
@@ -200,7 +210,7 @@ impl Kernel for Count {
         _: &TargetCtx<'_, ()>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(Some(Cow::Owned(vec![3])))
+        Ok(Some(Cow::Owned(vec![rxgraph::NodeIndex(3)])))
     }
 }
 #[test]
@@ -243,30 +253,35 @@ impl Kernel for Reconverging {
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.0.fetch_add(1, Ordering::Relaxed);
-        let state = if cx.src() == 0 {
-            cx.dest() as u64
+        let state = if cx.src_index() == rxgraph::NodeIndex(0) {
+            u64::from(cx.dest_index())
         } else {
             *cx.state()
         };
-        Ok(if cx.dest() == 3 || cx.dest() == 4 {
-            if cx.dest() as u64 == state + 2 {
-                Transition::Complete(state)
+        Ok(
+            if cx.dest_index() == rxgraph::NodeIndex(3) || cx.dest_index() == rxgraph::NodeIndex(4)
+            {
+                if u64::from(cx.dest_index()) == state + 2 {
+                    Transition::Complete(state)
+                } else {
+                    Transition::Reject
+                }
             } else {
-                Transition::Reject
-            }
-        } else {
-            Transition::Continue(state)
-        })
+                Transition::Continue(state)
+            },
+        )
     }
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         Ok((match cx {
-            TargetCtx::Start { .. } => Some(vec![3, 4]),
+            TargetCtx::Start { .. } => Some(vec![rxgraph::NodeIndex(3), rxgraph::NodeIndex(4)]),
             TargetCtx::Edge {
                 edge, child: None, ..
-            } if edge.src() == 0 => Some(vec![edge.dest() + 2]),
+            } if edge.src_index() == rxgraph::NodeIndex(0) => {
+                Some(vec![rxgraph::NodeIndex(edge.dest_index().0 + 2)])
+            }
             _ => None,
         })
         .map(Cow::Owned))
@@ -383,7 +398,7 @@ impl Kernel for ManyTargets {
         cx: &TargetCtx<'_, ()>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         Ok((if matches!(cx, TargetCtx::Start { .. }) {
-            Some((1..=10).collect())
+            Some((1..=10).map(rxgraph::NodeIndex).collect())
         } else {
             None
         })
@@ -494,7 +509,10 @@ impl Kernel for PreOnly {
         cx: &TargetCtx<'_, u64>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         match cx {
-            TargetCtx::Start { .. } => Ok(Some(Cow::Borrowed(&[1, 3]))),
+            TargetCtx::Start { .. } => Ok(Some(Cow::Borrowed(&[
+                rxgraph::NodeIndex(1),
+                rxgraph::NodeIndex(3),
+            ]))),
             TargetCtx::Edge { child, .. } => {
                 assert!(child.is_none(), "post-transition hook must be skipped");
                 Ok(None)

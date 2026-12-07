@@ -128,7 +128,7 @@ impl<S: Clone, C> Cursor<S, C> {
             return Ok(false);
         };
         let node = adapter
-            .node_index(external.as_ref())?
+            .resolve_node(external.as_ref())?
             .with_context(|| format!("unknown start node {external}"))?;
         self.next_start += 1;
         self.arena.push(PathEntry {

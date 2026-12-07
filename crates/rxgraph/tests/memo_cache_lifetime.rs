@@ -53,7 +53,7 @@ impl Kernel for TestKernel {
         &self,
         cx: &EdgeCtx<'_, State>,
     ) -> Result<Transition<State>, rxgraph::GraphError> {
-        if self.fail && cx.edge() == 1 {
+        if self.fail && cx.edge_index() == rxgraph::EdgeIndex(1) {
             return Err(rxgraph::GraphError::message("intentional failure"));
         }
         Ok(Transition::Complete(State::new(

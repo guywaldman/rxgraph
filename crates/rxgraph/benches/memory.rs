@@ -150,7 +150,7 @@ fn main() {
 
     // First degree query forces the lazy reverse CSR to materialize.
     measure("in_degrees (builds rev CSR)", || {
-        black_box(graph.in_degrees());
+        black_box(graph.in_degrees().count());
     });
 
     // Subsequent reverse-adjacency use is free (cached).

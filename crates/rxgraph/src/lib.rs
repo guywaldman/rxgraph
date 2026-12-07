@@ -15,7 +15,8 @@ mod value;
 
 pub use error::{GraphError, GraphErrorKind, SearchError};
 pub use graph::{
-    Dot, Edge, EdgeIndex, Graph, GraphId, GraphRows, Node, NodeIndex, ReachIndex, ReachSpec,
+    Dot, Edge, EdgeIndex, EdgeRef, Graph, GraphId, GraphRows, Node, NodeIndex, NodeRef, ReachIndex,
+    ReachSpec,
 };
 pub use traversal::native::{EdgeCtx, ImplicitGraph, Kernel, StartCtx, TargetCtx};
 pub use traversal::{

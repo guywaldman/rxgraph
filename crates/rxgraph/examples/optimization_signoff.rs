@@ -69,7 +69,7 @@ impl Fixture {
     fn targets(&self, mask: u8) -> Vec<NodeIndex> {
         (0..8)
             .filter(|i| mask & (1 << i) != 0)
-            .map(|i| (self.target_base + i) as NodeIndex)
+            .map(|i| rxgraph::NodeIndex((self.target_base + i) as u32))
             .collect()
     }
 }
@@ -95,7 +95,7 @@ fn possible(f: &Fixture, depth: u8, dest: NodeIndex) -> Option<u8> {
     if f.gate {
         return None;
     }
-    let dest = dest as u64;
+    let dest = u64::from(dest);
     if dest >= f.target_base {
         return Some(1 << (dest - f.target_base));
     }
@@ -143,15 +143,15 @@ impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
             self.calls.fetch_add(1, Ordering::Relaxed);
         }
         let folded = heavy(cx.state().score);
-        let dest = cx.dest() as u64;
+        let dest = u64::from(cx.dest_index());
         let terminal = dest >= self.data.target_base;
         if self.data.gate && !terminal && ((dest - 1) % WIDTH != folded % WIDTH) {
             return Ok(Transition::Reject);
         }
-        let mask = possible(self.data, cx.state().depth, cx.dest())
+        let mask = possible(self.data, cx.state().depth, cx.dest_index())
             .map_or(cx.state().mask, |m| m & cx.state().mask);
         let next = State {
-            score: folded.wrapping_add(cx.edge() as u64),
+            score: folded.wrapping_add(u64::from(cx.edge_index())),
             mask,
             depth: cx.state().depth + 1,
         };
@@ -174,12 +174,12 @@ impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
         }
         match cx {
             TargetCtx::Start { .. } => Ok(Some(Cow::Owned(self.data.targets(ALL)))),
-            TargetCtx::Edge { edge, .. } => {
-                Ok(
-                    possible(self.data, node_depth(edge.src() as u64), edge.dest())
-                        .map(|m| Cow::Owned(self.data.targets(m))),
-                )
-            }
+            TargetCtx::Edge { edge, .. } => Ok(possible(
+                self.data,
+                node_depth(u64::from(edge.src_index())),
+                edge.dest_index(),
+            )
+            .map(|m| Cow::Owned(self.data.targets(m)))),
         }
     }
 }

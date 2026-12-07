@@ -42,6 +42,18 @@ other limits through `SearchOptions`. `search_first` returns the shallowest
 matching path in stable order. For topology queries use `bfs`, `dfs`,
 `shortest_path`, degree methods, and `weakly_connected_components`.
 
+Node and edge lookups accept external IDs or graph-local `NodeIndex` and
+`EdgeIndex` values. Numeric IDs are `u64`; index wrappers keep them unambiguous.
+For example, `graph.node_at(10_u64)` looks up ID 10, while
+`graph.node_at(NodeIndex(10))` reads the eleventh node. Search start nodes and
+reachability queries accept the same node references. To mix IDs and indexes
+in one collection, give it an explicit `NodeRef` type:
+
+```rust,ignore
+let starts: [NodeRef; 2] = [10_u64.into(), NodeIndex(1).into()];
+let options = SearchOptions::new(starts);
+```
+
 Use `bfs_with` or `dfs_with` to observe the edges that discover nodes. These
 are ordinary traversals: nodes are visited once globally.
 

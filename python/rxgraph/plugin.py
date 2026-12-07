@@ -461,12 +461,19 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             return self._inner.edge_count
 
         def node_id(self, label: Hashable) -> int | str:
-            """Return the graph ID for a node label.
+            """Return the graph ID for a node label, or raise if it is absent.
 
             For mixed or other hashable labels, the ID can change after mutation.
-
-            :param label: Node label, or the raw integer/string ID for table-backed graphs.
             """
+            node_id = self._node_id(label)
+            if self._label_to_id is None and (
+                isinstance(node_id, int) and not 0 <= node_id <= (1 << 64) - 1
+                or not self._inner._has_node(node_id)
+            ):
+                raise ValueError(f"node label {label!r} is not present in the graph")
+            return node_id
+
+        def _node_id(self, label: Hashable) -> int | str:
             _ = self._inner
             if self._label_to_id is None:
                 if not isinstance(label, int | str):
@@ -520,7 +527,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 raise TypeError("search requires a named native kernel")
             kernel_params = dict(params or {})
             self._ensure_payload_columns(columns)
-            start_node_ids = [self.node_id(node) for node in start_nodes]
+            start_node_ids = [self._node_id(node) for node in start_nodes]
 
             inner = self._inner.search_kernel(
                 kernel,
@@ -582,7 +589,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             inner = self._inner.search_kernel_batches(
                 kernel,
                 kernel_params,
-                [self.node_id(node) for node in start_nodes],
+                [self._node_id(node) for node in start_nodes],
                 max_depth,
                 max_paths,
                 strategy,
@@ -674,7 +681,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             :param start: Node to start from.
             :param max_depth: Optional depth limit.
             """
-            return self._map_nodes(self._inner.bfs(self.node_id(start), max_depth))
+            return self._map_nodes(self._inner.bfs(self._node_id(start), max_depth))
 
         def dfs(self, start: Hashable, max_depth: int | None = None) -> list[Any]:
             """Depth-first node order from ``start``.
@@ -682,7 +689,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             :param start: Node to start from.
             :param max_depth: Optional depth limit.
             """
-            return self._map_nodes(self._inner.dfs(self.node_id(start), max_depth))
+            return self._map_nodes(self._inner.dfs(self._node_id(start), max_depth))
 
         def ancestors_many(self, targets: Iterable[Hashable]) -> list[Any]:
             """Return nodes that can reach any target, excluding targets, in BFS order.
@@ -690,7 +697,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             Duplicate targets are ignored; missing targets raise ValueError.
             """
             return self._map_nodes(
-                self._inner.ancestors_many([self.node_id(node) for node in targets])
+                self._inner.ancestors_many([self._node_id(node) for node in targets])
             )
 
         def descendants_many(self, sources: Iterable[Hashable]) -> list[Any]:
@@ -699,7 +706,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             Duplicate sources are ignored; missing sources raise ValueError.
             """
             return self._map_nodes(
-                self._inner.descendants_many([self.node_id(node) for node in sources])
+                self._inner.descendants_many([self._node_id(node) for node in sources])
             )
 
         def shortest_path(self, source: Hashable, target: Hashable) -> list[Any] | None:
@@ -708,19 +715,27 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             :param source: Start node.
             :param target: End node.
             """
-            path = self._inner.shortest_path(self.node_id(source), self.node_id(target))
+            path = self._inner.shortest_path(self._node_id(source), self._node_id(target))
             if path is None:
                 return None
             return self._map_nodes(path)
 
-        def out_degrees(self) -> list[int]:
-            return self._inner.out_degrees()
+        def out_degrees(self) -> dict[Hashable, int]:
+            """Return each node's outgoing degree keyed by its label."""
+            return self._map_degrees(self._inner.out_degrees())
 
-        def in_degrees(self) -> list[int]:
-            return self._inner.in_degrees()
+        def in_degrees(self) -> dict[Hashable, int]:
+            """Return each node's incoming degree keyed by its label."""
+            return self._map_degrees(self._inner.in_degrees())
 
-        def degrees(self) -> list[int]:
-            return self._inner.degrees()
+        def degrees(self) -> dict[Hashable, int]:
+            """Return each node's total degree keyed by its label."""
+            return self._map_degrees(self._inner.degrees())
+
+        def _map_degrees(self, degrees: dict[int | str, int]) -> dict[Hashable, int]:
+            if self._id_to_label is None:
+                return degrees
+            return {self._id_to_label[node]: degree for node, degree in degrees.items()}
 
         def weakly_connected_components(self) -> list[list[Any]]:
             return [

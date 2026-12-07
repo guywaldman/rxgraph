@@ -24,7 +24,7 @@ use arrow::{
 use std::result::Result;
 
 use crate::{
-    graph::{EdgeIndex, Graph, GraphId, NodeIndex},
+    graph::{EdgeIndex, Graph, GraphId, NodeIndex, NodeRef},
     traversal::Transition,
     value::{Value, arrow_value::ColumnReader},
 };
@@ -289,28 +289,43 @@ impl<'a, S> EdgeCtx<'a, S> {
     }
 
     /// Check whether a node can reach a named group in a reusable index.
-    pub fn reaches(
+    pub fn reaches<'id>(
         &self,
         index: &crate::graph::ReachIndex,
         group: u32,
-        node: NodeIndex,
+        node: impl Into<NodeRef<'id>>,
     ) -> Result<bool, crate::GraphError> {
         index.reaches(self.graph, group, node)
     }
 
-    /// Internal id of the edge's source node.
-    pub fn src(&self) -> NodeIndex {
+    /// Graph-local index of the source node.
+    pub fn src_index(&self) -> NodeIndex {
         self.src
     }
 
-    /// Internal id of the edge's destination node.
-    pub fn dest(&self) -> NodeIndex {
+    /// Graph-local index of the destination node.
+    pub fn dest_index(&self) -> NodeIndex {
         self.dest
     }
 
-    /// Internal id of the current edge.
-    pub fn edge(&self) -> EdgeIndex {
+    /// Graph-local index of the current edge.
+    pub fn edge_index(&self) -> EdgeIndex {
         self.edge
+    }
+
+    /// Source node payload.
+    pub fn src(&self) -> Result<super::ArrowRow<'_>, crate::GraphError> {
+        self.graph.node_at(self.src)
+    }
+
+    /// Destination node payload.
+    pub fn dest(&self) -> Result<super::ArrowRow<'_>, crate::GraphError> {
+        self.graph.node_at(self.dest)
+    }
+
+    /// Current edge payload.
+    pub fn edge(&self) -> Result<super::ArrowRow<'_>, crate::GraphError> {
+        self.graph.edge_at(self.edge)
     }
 
     /// Depth of the destination in this candidate path; the start is depth zero.
@@ -328,7 +343,7 @@ impl<'a, S> EdgeCtx<'a, S> {
     pub fn src_field<T: FieldValue>(&self, field: &NodeField<T>) -> Option<T> {
         field
             .0
-            .read(self.graph.repo.node_batch(), self.src as usize)
+            .read(self.graph.repo.node_batch(), usize::from(self.src))
     }
 
     /// Reads a pre-bound field from the destination node.
@@ -336,7 +351,7 @@ impl<'a, S> EdgeCtx<'a, S> {
     pub fn dest_field<T: FieldValue>(&self, field: &NodeField<T>) -> Option<T> {
         field
             .0
-            .read(self.graph.repo.node_batch(), self.dest as usize)
+            .read(self.graph.repo.node_batch(), usize::from(self.dest))
     }
 
     /// Reads a pre-bound field from the current edge.
@@ -344,7 +359,7 @@ impl<'a, S> EdgeCtx<'a, S> {
     pub fn edge_field<T: FieldValue>(&self, field: &EdgeField<T>) -> Option<T> {
         field
             .0
-            .read(self.graph.repo.edge_batch(), self.edge as usize)
+            .read(self.graph.repo.edge_batch(), usize::from(self.edge))
     }
 
     /// External id of the source node, if present.
@@ -365,21 +380,21 @@ impl<'a, S> EdgeCtx<'a, S> {
     /// Reads node payload column `col` for the source node.
     pub fn src_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
-            .node_value(self.graph.repo.node_batch(), col, self.src as usize)
+            .node_value(self.graph.repo.node_batch(), col, usize::from(self.src))
             .map_err(Into::into)
     }
 
     /// Reads node payload column `col` for the destination node.
     pub fn dest_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
-            .node_value(self.graph.repo.node_batch(), col, self.dest as usize)
+            .node_value(self.graph.repo.node_batch(), col, usize::from(self.dest))
             .map_err(Into::into)
     }
 
     /// Reads edge payload column `col` for the current edge.
     pub fn edge_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
-            .edge_value(self.graph.repo.edge_batch(), col, self.edge as usize)
+            .edge_value(self.graph.repo.edge_batch(), col, usize::from(self.edge))
             .map_err(Into::into)
     }
 
@@ -389,7 +404,7 @@ impl<'a, S> EdgeCtx<'a, S> {
     /// negative or non-integral values.
     pub fn edge_u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
         self.cache
-            .edge_u64(self.graph.repo.edge_batch(), col, self.edge as usize)
+            .edge_u64(self.graph.repo.edge_batch(), col, usize::from(self.edge))
             .map_err(Into::into)
     }
 }

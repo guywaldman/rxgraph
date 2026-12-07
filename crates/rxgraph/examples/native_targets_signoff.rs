@@ -105,7 +105,7 @@ impl<const COUNT: bool> Kernel for WithTargets<'_, COUNT> {
         cx: &TargetCtx<'_, State>,
     ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
         Ok(if matches!(cx, TargetCtx::Start { .. }) {
-            Some(Cow::Owned(vec![self.target as NodeIndex]))
+            Some(Cow::Owned(vec![NodeIndex(self.target as u32)]))
         } else {
             None
         })

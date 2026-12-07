@@ -432,7 +432,7 @@ impl<S: Clone, C> ParallelBfs<S, C> {
 mod tests {
     use super::*;
 
-    const DEPTH: NodeIndex = 48;
+    const DEPTH: NodeIndex = crate::NodeIndex(48);
     const FANOUT: usize = MIN_PAR_FRONTIER;
 
     // One continuing branch and one wide dead-end layer per depth.
@@ -447,7 +447,7 @@ mod tests {
         type Cache = ();
 
         fn node_index(&self, _: GraphId<'_>) -> Result<Option<NodeIndex>> {
-            Ok(Some(0))
+            Ok(Some(crate::NodeIndex(0)))
         }
         fn initial_state(&self, _: NodeIndex) -> Result<usize> {
             Ok(0)
@@ -456,7 +456,7 @@ mod tests {
             Ok(if node >= DEPTH {
                 0
             } else if self.loops {
-                1 + usize::from(matches!(node, 8 | 30))
+                1 + usize::from(matches!(node.0, 8 | 30))
             } else {
                 FANOUT + 1
             })
@@ -473,13 +473,13 @@ mod tests {
         {
             for index in start..end {
                 let dest = if index == 0 {
-                    node + 1
+                    crate::NodeIndex(node.0 + 1)
                 } else if self.loops {
                     node
                 } else {
-                    DEPTH + index as NodeIndex
+                    crate::NodeIndex(DEPTH.0 + index as u32)
                 };
-                let edge = node * (FANOUT + 1) as EdgeIndex + index as EdgeIndex;
+                let edge = crate::EdgeIndex(node.0 * (FANOUT + 1) as u32 + index as u32);
                 if !visit(edge, dest)? {
                     break;
                 }
@@ -543,8 +543,8 @@ mod tests {
                         1,
                     )?
                     .expect("spine reaches target");
-                let expected = (0..=DEPTH)
-                    .map(|node| (node, node as usize))
+                let expected = (0..=DEPTH.0)
+                    .map(|node| (crate::NodeIndex(node), node as usize))
                     .collect::<Vec<_>>();
                 assert_eq!(paths, vec![expected]);
                 let cursor = match &cursor {
@@ -555,8 +555,8 @@ mod tests {
                 if parallel {
                     assert!(cursor.stats.parallel_edges > 0);
                 }
-                assert!(cursor.stats.path_entries > FANOUT * (DEPTH as usize - 1));
-                assert!(cursor.arena.len() <= 2 * FANOUT + DEPTH as usize + 1);
+                assert!(cursor.stats.path_entries > FANOUT * (usize::from(DEPTH) - 1));
+                assert!(cursor.arena.len() <= 2 * FANOUT + usize::from(DEPTH) + 1);
             }
             Ok(())
         })
@@ -581,10 +581,10 @@ mod tests {
             [(false, false), (false, true), (true, false), (true, true)]
         {
             let mut expected = Vec::new();
-            for node in 0..=DEPTH {
-                expected.push((node, expected.len()));
+            for node in 0..=DEPTH.0 {
+                expected.push((crate::NodeIndex(node), expected.len()));
                 if (shallow_loop && node == 8) || (deep_loop && node == 30) {
-                    expected.push((node, expected.len()));
+                    expected.push((crate::NodeIndex(node), expected.len()));
                 }
             }
             assert_eq!(cursor.next_batch(&adapter, 1)?, Some(vec![expected]));
@@ -607,11 +607,14 @@ mod tests {
         let mut cursor = GraphCursor::new(run.into())?;
         let adapter = Branches {
             loops: false,
-            stop_at: 1,
+            stop_at: crate::NodeIndex(1),
         };
         assert_eq!(
             cursor.next_batch(&adapter, 1)?,
-            Some(vec![vec![(0, 0), (1, 1)]])
+            Some(vec![vec![
+                (crate::NodeIndex(0), 0),
+                (crate::NodeIndex(1), 1)
+            ]])
         );
         assert_eq!(cursor.stats().evaluated_edges, 1);
         assert!(cursor.next_batch(&adapter, 1)?.is_none());
@@ -632,9 +635,9 @@ mod tests {
             let mut cursor = GraphCursor::new(run.into())?;
             let adapter = Branches {
                 loops: false,
-                stop_at: 1,
+                stop_at: crate::NodeIndex(1),
             };
-            let path = vec![(0, 0), (1, 1)];
+            let path = vec![(crate::NodeIndex(0), 0), (crate::NodeIndex(1), 1)];
             assert_eq!(
                 cursor.next_batch(&adapter, 2)?,
                 Some(vec![path.clone(), path.clone()])

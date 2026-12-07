@@ -102,17 +102,24 @@ impl native::Kernel for Kernel {
                 std::thread::sleep(Duration::from_millis(20));
             }
             let mut targets = Vec::new();
-            for node in 0..graph.node_count() as NodeIndex {
+            for index in 0..graph.node_count() {
+                let node = rxgraph::NodeIndex(index as u32);
                 if cx.node_at(node)?.target {
                     targets.push(node);
                 }
             }
             // A non-current edge can be read while preparing graph-wide data.
-            assert!(cx.edge_at(4)?.cost == 5, "unexpected edge payload");
-            assert!(matches!(cx.node_id_at(5)?, Some(GraphId::U64(150))));
+            assert!(
+                cx.edge_at(rxgraph::EdgeIndex(4))?.cost == 5,
+                "unexpected edge payload"
+            );
+            assert!(matches!(
+                cx.node_id_at(rxgraph::NodeIndex(5))?,
+                Some(GraphId::U64(150))
+            ));
             Ok(Prepared {
                 index: graph.reach_index(ReachSpec {
-                    sets: vec![(7, targets)],
+                    sets: vec![(7, targets.into_iter().map(Into::into).collect())],
                     skip_edge: None,
                 })?,
             })
@@ -126,9 +133,12 @@ impl native::Kernel for Kernel {
         cx: &native::EdgeCtx<'_, '_, Node, Edge, State>,
     ) -> Result<Transition<State>, Self::Error> {
         assert!(cx.graph().is_some());
-        assert!(!cx.node_at(5)?.target);
-        assert!(cx.edge_at(4)?.cost == 5);
-        assert!(matches!(cx.node_id_at(5)?, Some(GraphId::U64(150))));
+        assert!(!cx.node_at(rxgraph::NodeIndex(5))?.target);
+        assert!(cx.edge_at(rxgraph::EdgeIndex(4))?.cost == 5);
+        assert!(matches!(
+            cx.node_id_at(rxgraph::NodeIndex(5))?,
+            Some(GraphId::U64(150))
+        ));
         if self.prune
             && !cx.reaches(
                 &self.prepared.get().context("kernel not prepared")?.index,
@@ -156,16 +166,22 @@ impl native::Kernel for Kernel {
             native::TargetCtx::Start { start, .. } => {
                 TARGET_START_HOOKS.fetch_add(1, Ordering::Relaxed);
                 assert!(start.graph().is_some());
-                assert!(!start.node_at(5)?.target);
-                assert!(start.edge_at(4)?.cost == 5);
-                assert!(matches!(start.node_id_at(5)?, Some(GraphId::U64(150))));
+                assert!(!start.node_at(rxgraph::NodeIndex(5))?.target);
+                assert!(start.edge_at(rxgraph::EdgeIndex(4))?.cost == 5);
+                assert!(matches!(
+                    start.node_id_at(rxgraph::NodeIndex(5))?,
+                    Some(GraphId::U64(150))
+                ));
             }
             native::TargetCtx::Edge { edge, .. } => {
                 TARGET_EDGE_HOOKS.fetch_add(1, Ordering::Relaxed);
                 assert!(edge.graph().is_some());
-                assert!(!edge.node_at(5)?.target);
-                assert!(edge.edge_at(4)?.cost == 5);
-                assert!(matches!(edge.node_id_at(5)?, Some(GraphId::U64(150))));
+                assert!(!edge.node_at(rxgraph::NodeIndex(5))?.target);
+                assert!(edge.edge_at(rxgraph::EdgeIndex(4))?.cost == 5);
+                assert!(matches!(
+                    edge.node_id_at(rxgraph::NodeIndex(5))?,
+                    Some(GraphId::U64(150))
+                ));
             }
         }
         Ok(None)

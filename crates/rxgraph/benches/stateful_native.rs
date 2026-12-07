@@ -118,7 +118,7 @@ impl Workload {
 
     fn run(&self, strategy: TraversalStrategy, parallel: bool, first: bool) -> SearchOptions {
         SearchOptions {
-            start_nodes: self.starts.clone(),
+            start_nodes: self.starts.iter().cloned().map(Into::into).collect(),
             max_depth: Some(self.depth),
             max_paths: Some(if first { 1 } else { self.starts.len() }),
             strategy,

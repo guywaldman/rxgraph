@@ -34,8 +34,9 @@ impl Kernel for TestKernel {
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        let state = cx.state() + 1 + u64::from(self.divergent && cx.edge() == 1);
-        Ok(match cx.dest() {
+        let state =
+            cx.state() + 1 + u64::from(self.divergent && cx.edge_index() == rxgraph::EdgeIndex(1));
+        Ok(match cx.dest_index().0 {
             5 => Transition::Reject,
             4 => Transition::Complete(state),
             _ => Transition::Continue(state),
@@ -249,7 +250,7 @@ impl Kernel for TrackedKernel {
         cx: &EdgeCtx<'_, Self::State>,
     ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
         let next = TrackedState::new(cx.state().value + 1, &self.0);
-        Ok(if cx.dest() == 3 {
+        Ok(if cx.dest_index() == rxgraph::NodeIndex(3) {
             Transition::Complete(next)
         } else {
             Transition::Continue(next)
@@ -351,7 +352,7 @@ impl Kernel for ErrorKernel {
         self.0.initial_state(graph, start)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
-        if cx.dest() == 5 {
+        if cx.dest_index() == rxgraph::NodeIndex(5) {
             return Err(rxgraph::GraphError::message("intentional failure"));
         }
         self.0.transition(cx)

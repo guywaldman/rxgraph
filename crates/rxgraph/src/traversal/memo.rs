@@ -102,7 +102,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
             return self.kernel.transition(cx);
         }
         let key = MemoKey::new(
-            cx.edge(),
+            cx.edge_index(),
             cx.depth(),
             self.kernel.state_key(cx.state()),
             &self.hash_builder,

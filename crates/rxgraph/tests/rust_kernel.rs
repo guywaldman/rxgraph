@@ -192,7 +192,10 @@ fn static_kernel_initial_state_is_zero() -> AnyResult<()> {
     };
     // initial_state ignores graph/start and starts at 0.
     use rxgraph::plugin::ColumnarKernel;
-    assert_eq!(kernel.initial_state(&graph, 0)?, BudgetState { spent: 0 });
+    assert_eq!(
+        kernel.initial_state(&graph, rxgraph::NodeIndex(0))?,
+        BudgetState { spent: 0 }
+    );
     Ok(())
 }
 

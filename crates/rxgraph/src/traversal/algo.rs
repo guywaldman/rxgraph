@@ -18,7 +18,7 @@ impl Graph {
     /// visited once globally; the starting node has no incoming callback.
     pub fn bfs_with<'id>(
         &self,
-        start: impl Into<crate::GraphId<'id>>,
+        start: impl Into<crate::NodeRef<'id>>,
         max_depth: Option<usize>,
         mut visit: impl FnMut(&EdgeCtx<'_, ()>),
     ) -> Result<Vec<crate::GraphId<'_>>, crate::GraphError> {
@@ -33,7 +33,7 @@ impl Graph {
     /// visited once globally; the starting node has no incoming callback.
     pub fn dfs_with<'id>(
         &self,
-        start: impl Into<crate::GraphId<'id>>,
+        start: impl Into<crate::NodeRef<'id>>,
         max_depth: Option<usize>,
         mut visit: impl FnMut(&EdgeCtx<'_, ()>),
     ) -> Result<Vec<crate::GraphId<'_>>, crate::GraphError> {
