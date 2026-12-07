@@ -6,20 +6,20 @@ Fast graph algorithms and stateful path search for Rust and Python.
 
 ```rust
 use std::result::Result;
-use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions};
+use rxgraph::{Graph, GraphId, SearchOptions, Transition};
 
 fn main() -> Result<(), rxgraph::GraphError> {
     let graph = Graph::from_parts(
         ["a", "b", "c"],
         [("ab", "a", "b"), ("bc", "b", "c")],
     )?;
-    let kernel = DslKernel::new(
-        e::bool_lit(true),
-        [],
-        e::dest_id().eq(e::string_lit("c")),
-        [],
-    );
-    let result = graph.search(kernel, SearchOptions::new(["a"]))?;
+    let result = graph.search_with((), |cx| {
+        Ok(if cx.dest_id() == Some(GraphId::from("c")) {
+            Transition::Complete(())
+        } else {
+            Transition::Continue(())
+        })
+    }, SearchOptions::new(["a"]))?;
     assert_eq!(
         result.paths[0].nodes,
         [GraphId::from("a"), GraphId::from("b"), GraphId::from("c")],
@@ -36,7 +36,7 @@ For columnar data, use `Graph::from_arrow` or `Graph::from_parquet`. Nodes
 need `id` and edges need `id`, `src`, and `dest`. Parquet also accepts
 `src_id` and `dest_id`. Extra columns are available to kernels.
 
-Use `graph.search(kernel, options)` with a `DslKernel` for columnar graphs
+Use `graph.search(kernel, options)` with a columnar kernel for Arrow graphs
 and a Rust `Kernel` for typed graphs. Set depth, path count, timeout, and
 other limits through `SearchOptions`. `search_first` returns the shallowest
 matching path in stable order. For topology queries use `bfs`, `dfs`,
@@ -78,10 +78,7 @@ must depend on the starting node. Columnar and implicit graphs also provide
 
 A kernel can return `Transition::Yield(state)` to emit a path and continue
 expanding it, or `Transition::Complete(state)` to emit it and stop that
-branch. For DSL searches, `.with_emit(expression)` provides the same behavior;
-`stop` still emits and stops. In Python, pass `emit=expression` to `search`
-or `Kernel`. If both expressions match, the path is emitted once and stops.
-`max_paths` counts yielded and completed paths, while `stats.stopped_paths`
+branch. `max_paths` counts yielded and completed paths, while `stats.stopped_paths`
 counts only completed paths.
 
 To limit how often each distinct cycle completes within a path, set
@@ -184,7 +181,7 @@ graph = rxg.Graph.from_edges([("a", "b"), ("b", "c")])
 assert graph.shortest_path("a", "c") == ["a", "b", "c"]
 ```
 
-See the [Python quickstart](../../README.md#python) for a stateful Polars
+See the [Python quickstart](../../README.md#python) for a stateful native-kernel
 search. To call a Rust kernel from Python, enable the `python` feature and
 register the kernel with `rxgraph::plugin!` or `rxgraph::typed_plugin!`.
 Typed plugins implement `rxgraph::plugin::TypedKernel` and decode payloads

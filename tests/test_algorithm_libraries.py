@@ -156,7 +156,7 @@ def test_benchmark_report_json_schema_is_versioned() -> None:
 
 def test_baseline_alias_and_validation() -> None:
     assert baseline_key("native/serial") == "native-bound/serial"
-    assert baseline_key("dsl/parallel") == "dsl/parallel"
+    assert baseline_key("native/parallel") == "native-bound/parallel"
     with pytest.raises(Exception, match="ENGINE/MODE"):
         baseline_key("native-bound")
     with pytest.raises(Exception, match="unknown baseline engine"):
@@ -170,8 +170,8 @@ def test_best_column_uses_each_implementation_fastest_sample() -> None:
             "graph": {"nodes": 2, "edges": 1},
             "cases": [
                 {
-                    "engine": "dsl",
-                    "execution": "serial",
+                    "engine": "native-bound",
+                    "execution": "parallel",
                     "operation": "dfs",
                     "samples_seconds": [0.5, 0.3, 0.4],
                     "median_seconds": 0.4,
@@ -193,7 +193,7 @@ def test_best_column_uses_each_implementation_fastest_sample() -> None:
 
     rows = core_display_rows(report, "native-bound/serial")
 
-    assert [row["best_seconds"] for row in rows] == [0.3, 0.2]
+    assert sorted(row["best_seconds"] for row in rows) == [0.2, 0.3]
 
 
 def test_python_parallel_edge_stats_reflect_actual_execution() -> None:
@@ -208,20 +208,20 @@ def test_python_parallel_edge_stats_reflect_actual_execution() -> None:
                 "id": list(range(starts)),
                 "src": list(range(starts)),
                 "dest": [target] * starts,
-                "allowed": [True] * starts,
+                "cost": [1] * starts,
             },
             schema={
                 "id": pl.UInt64,
                 "src": pl.UInt64,
                 "dest": pl.UInt64,
-                "allowed": pl.Boolean,
+                "cost": pl.UInt64,
             },
         ),
     )
     kwargs = {
         "start_nodes": list(range(starts)),
-        "visit": rxg.col("edge.allowed"),
-        "stop": rxg.col("dest.id") == target,
+        "kernel": "weighted_budget",
+        "params": {"weight_col": "cost", "budget": 1, "target": target},
         "max_paths": starts,
         "strategy": "bfs",
     }

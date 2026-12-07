@@ -87,7 +87,7 @@ def baseline_key(value: str) -> str:
     except ValueError as error:
         raise argparse.ArgumentTypeError("baseline must be ENGINE/MODE") from error
     engine = {"native": "native-bound"}.get(engine, engine)
-    if engine not in {"dsl", "native-bound"}:
+    if engine != "native-bound":
         raise argparse.ArgumentTypeError(f"unknown baseline engine {engine!r}")
     if execution not in {"serial", "parallel"}:
         raise argparse.ArgumentTypeError("baseline mode must be serial or parallel")
@@ -185,9 +185,6 @@ def run_core(
     for case in cases:
         case["median_seconds"] = statistics.median(case["samples_seconds"])
         case["p90_seconds"] = percentile90(case["samples_seconds"])
-        dsl = by_key.get(("dsl", case["operation"], case["execution"]))
-        if dsl:
-            case["dsl_speedup"] = dsl["median_seconds"] / case["median_seconds"]
         serial = by_key.get((case["engine"], case["operation"], "serial"))
         if case["execution"] == "parallel" and serial:
             case["same_engine_parallel_speedup"] = (
@@ -232,15 +229,8 @@ def annotate_core_categories(cases: list[dict[str, Any]], baseline: str) -> None
 
 
 def run_python_api(graph: rxg.Graph, profile: Profile) -> dict[str, Any]:
-    kwargs = dsl_kwargs(profile)
     typed = typed_kwargs(profile)
     cases = [
-        TimedCase(
-            "dsl/serial",
-            lambda: graph.search(**kwargs, parallel=False),
-            normalize_search,
-            stats=search_stats,
-        ),
         TimedCase(
             "typed-row/eager-cache/serial",
             lambda: graph.search(**typed, parallel=False),
@@ -249,15 +239,14 @@ def run_python_api(graph: rxg.Graph, profile: Profile) -> dict[str, Any]:
         ),
     ]
     if profile.name != "quick":
-        cases.insert(
-            1,
+        cases.append(
             TimedCase(
-                "dsl/parallel",
-                lambda: graph.search(**kwargs, parallel=True),
+                "typed-row/eager-cache/parallel",
+                lambda: graph.search(**typed, parallel=True),
                 normalize_search,
                 execution="parallel",
                 stats=search_stats,
-            ),
+            )
         )
     measurements = measure_cases(cases, warmups=profile.warmups, runs=profile.runs)
     baseline = measurements[0].median_seconds
@@ -265,22 +254,6 @@ def run_python_api(graph: rxg.Graph, profile: Profile) -> dict[str, Any]:
         "graph": {"nodes": graph.node_count, "edges": graph.edge_count},
         "rayon_threads": rxg.rayon_thread_count(),
         "cases": [as_json(measurement, baseline) for measurement in measurements],
-    }
-
-
-def dsl_kwargs(profile: Profile) -> dict[str, Any]:
-    spent = rxg.col("state.spent")
-    cost = rxg.col("edge.cost")
-    return {
-        "start_nodes": start_nodes(profile),
-        "visit": rxg.col("edge.allowed") & ((spent + cost) <= profile.search.depth),
-        "next_state": {"spent": spent + cost},
-        "stop": rxg.col("dest.id") == profile.search.node_count - 1,
-        "initial_state": {"spent": 0},
-        "max_depth": profile.search.depth,
-        "max_paths": profile.search.starts,
-        "strategy": "bfs",
-        "max_visits_per_node": 1,
     }
 
 
@@ -504,7 +477,9 @@ def core_display_rows(report: dict[str, Any], baseline: str) -> list[dict[str, A
 
 def python_display_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
     cases = report["python_api"]["cases"]
-    baseline = next(case for case in cases if case["name"] == "dsl/serial")
+    baseline = next(
+        case for case in cases if case["name"] == "typed-row/eager-cache/serial"
+    )
     winner = min(cases, key=lambda case: case["median_seconds"])
     setup_seconds = report["setup"]["graph_construction_seconds"]
     graph = report["python_api"]["graph"]
@@ -583,7 +558,7 @@ def core_categories(
 
 
 def core_sort_key(case: dict[str, Any]) -> tuple[int, int, float]:
-    engine_order = {"dsl": 0, "native-bound": 1}
+    engine_order = {"native-bound": 0}
     execution_order = {"serial": 0, "parallel": 1}
     return (
         engine_order[case["engine"]],

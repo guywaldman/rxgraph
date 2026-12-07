@@ -21,7 +21,8 @@ mod flight_routes {
         workload().graph()
     }
 
-    pub(super) fn kernel() -> rxgraph::DslKernel {
+    pub(super) fn kernel() -> impl rxgraph::plugin::ColumnarKernel<State: Send + Sync> + Clone + Sync
+    {
         workload().kernel()
     }
 

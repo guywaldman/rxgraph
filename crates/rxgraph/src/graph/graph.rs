@@ -2,7 +2,7 @@
 //!
 //! [`Graph`] owns validated Arrow node/edge tables plus compact CSR adjacency.
 //! Construction validates the identity schema once, maps external IDs to dense
-//! internal `u32` IDs, and leaves all non-topology columns in Arrow for DSL
+//! internal `u32` IDs, and leaves all non-topology columns in Arrow for kernel
 //! reads.
 //!
 //! The methods here are for topology-only queries: BFS/DFS reachability,
@@ -252,7 +252,7 @@ impl Graph {
     /// - edges: `id`, `src`, `dest`
     ///
     /// All identity columns must be uniformly `UInt64` or uniformly string.
-    /// Additional columns remain available to traversal DSL expressions.
+    /// Additional columns remain available to kernel access.
     pub fn from_arrow(nodes: RecordBatch, edges: RecordBatch) -> Result<Self, crate::GraphError> {
         Ok(Self {
             repo: Arc::new(

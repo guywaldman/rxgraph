@@ -123,7 +123,7 @@ def test_target_optimizations_validate_and_reject_unsupported():
         params={"budget": 10, "target": graph.node_id("target")},
         parallel=False,
     )
-    with pytest.raises(ValueError, match="named graph-native"):
+    with pytest.raises(TypeError, match="kernel"):
         graph.search(start_nodes=["a"], optimizations={})
     for method in (graph.search, graph.search_batches):
         with pytest.raises(ValueError, match="memoization.*typed kernels"):
@@ -255,3 +255,34 @@ def test_typed_target_optimizations_prune(evaluation, strategy):
     assert result.stats.evaluated_edges < baseline.stats.evaluated_edges
     with graph.search_batches(**kwargs, optimizations=options, batch_size=1) as stream:
         assert [path for batch in stream for path in batch] == baseline.paths
+
+
+@pytest.mark.parametrize("strategy", ["bfs", "dfs"])
+@pytest.mark.parametrize("parallel", [False, True])
+def test_native_yield_preserves_paths_and_history(strategy, parallel):
+    graph = plugin().Graph.from_edges([("a", "b"), ("b", "c"), ("c", "d")])
+    options = dict(
+        start_nodes=["a"],
+        kernel="bench_yield",
+        params={"budget": 100, "target": "d"},
+        strategy=strategy,
+        parallel=parallel,
+        intermediate_states=True,
+    )
+    result = graph.search(**options)
+    assert [p.nodes for p in result.paths] == [
+        ["a", "b"],
+        ["a", "b", "c"],
+        ["a", "b", "c", "d"],
+    ]
+    assert [p.state["spent"] for p in result.paths] == [1, 2, 3]
+    assert [s["spent"] for s in result.paths[0].intermediate_states] == [0, 1]
+    assert result.stats.stopped_paths == 1
+    assert len(graph.search(**options, max_paths=2).paths) == 2
+    assert len(graph.search(**options, max_depth=2).paths) == 2
+    with graph.search_batches(**options, batch_size=1) as stream:
+        assert [p for batch in stream for p in batch] == result.paths
+    first = graph.search_first(
+        **{k: v for k, v in options.items() if k not in ("strategy", "parallel")}
+    )
+    assert first.nodes == ["a", "b"]

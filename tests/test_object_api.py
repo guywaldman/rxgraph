@@ -41,7 +41,7 @@ def test_from_edges_accepts_integer_labels_that_are_not_internal_ids() -> None:
     assert graph.shortest_path(10, 30) == [10, 20, 30]
 
 
-def test_from_edges_traversal_uses_polars_reexports_and_returns_labels() -> None:
+def test_from_edges_traversal_returns_labels() -> None:
     graph = rxg.Graph.from_edges(
         [
             ("a", "b", {"price": 5, "kind": "route"}),
@@ -54,15 +54,10 @@ def test_from_edges_traversal_uses_polars_reexports_and_returns_labels() -> None
             ("c", {"closed": False}),
         ],
     )
-    s = lambda name: rxg.col(f"state.{name}")
-    d = lambda name: rxg.col(f"dest.{name}")
-    e = lambda name: rxg.col(f"edge.{name}")
     result = graph.search(
         start_nodes=["a"],
-        visit=(~d("closed")) & (e("kind") != "skip") & ((s("spent") + e("price")) < 20),
-        next_state={"spent": s("spent") + e("price")},
-        stop=rxg.col("dest.id") == rxg.lit(graph.node_id("c")),
-        initial_state={"spent": 0},
+        kernel="weighted_budget",
+        params={"weight_col": "price", "budget": 19, "target": "c"},
         max_depth=3,
         max_paths=10,
     )
@@ -98,9 +93,6 @@ def test_homogeneous_labels_are_graph_ids():
     integers = rxg.Graph.from_edges([(10, 20, {"cost": 1})])
     assert strings.node_id("b") == "b"
     assert integers.node_id(20) == 20
-    assert strings.search(
-        start_nodes=["a"], stop=rxg.col("dest.id") == rxg.lit("b")
-    ).paths[0].nodes == ["a", "b"]
     assert strings.search(
         start_nodes=["a"],
         kernel="weighted_budget",

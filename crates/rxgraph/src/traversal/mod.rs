@@ -18,9 +18,8 @@ mod targets;
 mod timeout;
 mod typed;
 
-use crate::{dsl::StateRow, graph::GraphId};
+use crate::{graph::GraphId, value::StateRow};
 
-pub use algo::SearchKernel;
 pub use config::{SearchOptions, TraversalStrategy};
 pub(crate) use engine::Candidate;
 pub use kernel::{EdgeCtx, EdgeField, FieldValue, Kernel, NodeField};
@@ -145,7 +144,7 @@ pub struct SearchStats {
     pub start_nodes: usize,
     /// Number of path states allocated or created.
     pub path_entries: usize,
-    /// Candidate edges evaluated by the DSL kernel.
+    /// Candidate edges evaluated by the kernel.
     pub evaluated_edges: usize,
     /// Candidate edges evaluated in Rayon-backed parallel work.
     ///
@@ -158,7 +157,7 @@ pub struct SearchStats {
     pub rejected_edges: usize,
     /// Candidate edges skipped before evaluation because of revisit limits.
     pub skipped_revisits: usize,
-    /// Paths emitted by `Complete` (or the DSL `stop` predicate).
+    /// Paths emitted by `Complete`.
     pub stopped_paths: usize,
     /// Maximum accepted-edge depth reached by any completed path state.
     pub max_depth: usize,

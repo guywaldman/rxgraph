@@ -352,29 +352,6 @@ fn typed_plugin_yields_in_eager_and_streaming_searches() -> Result<(), Box<dyn s
 }
 
 #[test]
-fn rust_dsl_can_emit_without_stopping() -> Result<(), Box<dyn std::error::Error>> {
-    use rxgraph::{DslExpr as E, DslKernel};
-    let kernel = DslKernel::new(
-        E::bool_lit(true),
-        [],
-        E::dest_id().eq(E::lit(rxgraph::Value::U64(3))),
-        [],
-    )
-    .with_emit(E::bool_lit(true));
-    let graph = graph();
-    let result = graph.search(kernel, options(TraversalStrategy::BreadthFirst, false))?;
-    assert_eq!(
-        result
-            .paths
-            .iter()
-            .map(|p| p.nodes.len())
-            .collect::<Vec<_>>(),
-        [2, 3, 4]
-    );
-    Ok(())
-}
-
-#[test]
 fn yielding_typed_kernel_reads_lazy_parquet_payloads() -> Result<(), Box<dyn std::error::Error>> {
     use arrow::array::record_batch;
     use parquet::arrow::ArrowWriter;

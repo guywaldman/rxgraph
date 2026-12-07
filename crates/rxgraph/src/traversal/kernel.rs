@@ -5,7 +5,7 @@
 //!
 //! The engine ([`Graph::search`](crate::Graph::search)) is generic
 //! over `K: Kernel`, so a kernel's per-edge calls are statically dispatched -
-//! there is no per-edge vtable. The DSL is implemented as just another kernel
+//! there is no per-edge vtable.
 //! (see `impl Kernel for BoundKernel`).
 //!
 //! [`EdgeCtx`] is the per-edge context handed to a kernel. Its typed payload
@@ -24,9 +24,9 @@ use arrow::{
 use std::result::Result;
 
 use crate::{
-    dsl::{Value, arrow_value::ColumnReader},
     graph::{EdgeIndex, Graph, GraphId, NodeIndex},
     traversal::Transition,
+    value::{Value, arrow_value::ColumnReader},
 };
 
 mod sealed {
@@ -169,6 +169,13 @@ impl PayloadCache {
         Self::value(&self.edge, batch, col, row)
     }
 
+    fn edge_u64(&self, batch: &RecordBatch, col: &str, row: usize) -> AnyResult<Option<u64>> {
+        Self::read(&self.edge, batch, col, |reader| match reader {
+            ColumnReader::U64(array) => Ok((!array.is_null(row)).then(|| array.value(row))),
+            reader => as_u64(reader.value(row)?),
+        })
+    }
+
     /// Read through the cached reader in place so a hit avoids cloning Arrow arrays.
     fn value(
         map: &RefCell<HashMap<String, ColumnReader>>,
@@ -176,11 +183,20 @@ impl PayloadCache {
         col: &str,
         row: usize,
     ) -> AnyResult<Value> {
+        Self::read(map, batch, col, |reader| reader.value(row))
+    }
+
+    fn read<T>(
+        map: &RefCell<HashMap<String, ColumnReader>>,
+        batch: &RecordBatch,
+        col: &str,
+        read: impl FnOnce(&ColumnReader) -> AnyResult<T>,
+    ) -> AnyResult<T> {
         if let Some(reader) = map.borrow().get(col) {
-            return reader.value(row);
+            return read(reader);
         }
         let reader = ColumnReader::bind(batch, col)?;
-        let result = reader.value(row);
+        let result = read(&reader);
         map.borrow_mut().insert(col.to_string(), reader);
         result
     }
@@ -372,7 +388,9 @@ impl<'a, S> EdgeCtx<'a, S> {
     /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
     /// negative or non-integral values.
     pub fn edge_u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
-        as_u64(self.edge_value(col)?).map_err(Into::into)
+        self.cache
+            .edge_u64(self.graph.repo.edge_batch(), col, self.edge as usize)
+            .map_err(Into::into)
     }
 }
 
@@ -413,8 +431,8 @@ mod tests {
         datatypes::{DataType, Field, Schema},
     };
 
-    use super::as_u64;
-    use crate::{Graph, dsl::Value};
+    use super::{PayloadCache, as_u64};
+    use crate::{Graph, value::Value};
 
     fn field_graph() -> Graph {
         let nodes = RecordBatch::try_new(
@@ -456,6 +474,35 @@ mod tests {
         assert!(as_u64(Value::F64(-1.0)).is_err());
         assert_eq!(as_u64(Value::Null).unwrap(), None);
         assert!(as_u64(Value::Bool(true)).is_err());
+    }
+
+    #[test]
+    fn cached_u64_reads_preserve_nulls_coercion_and_errors() {
+        use arrow::array::{Float64Array, Int64Array};
+        let batch = RecordBatch::try_from_iter(vec![
+            (
+                "u",
+                Arc::new(UInt64Array::from(vec![Some(7), None])) as ArrayRef,
+            ),
+            ("i", Arc::new(Int64Array::from(vec![Some(5), Some(-1)]))),
+            (
+                "f",
+                Arc::new(Float64Array::from(vec![Some(3.0), Some(3.5)])),
+            ),
+            ("b", Arc::new(BooleanArray::from(vec![Some(true), None]))),
+        ])
+        .unwrap();
+        let cache = PayloadCache::new();
+        for _ in 0..2 {
+            assert_eq!(cache.edge_u64(&batch, "u", 0).unwrap(), Some(7));
+            assert_eq!(cache.edge_u64(&batch, "u", 1).unwrap(), None);
+            assert_eq!(cache.edge_u64(&batch, "i", 0).unwrap(), Some(5));
+            assert!(cache.edge_u64(&batch, "i", 1).is_err());
+            assert_eq!(cache.edge_u64(&batch, "f", 0).unwrap(), Some(3));
+            assert!(cache.edge_u64(&batch, "f", 1).is_err());
+            assert!(cache.edge_u64(&batch, "b", 0).is_err());
+            assert!(cache.edge_u64(&batch, "missing", 0).is_err());
+        }
     }
 
     #[test]

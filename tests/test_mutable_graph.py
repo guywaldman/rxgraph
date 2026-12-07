@@ -35,19 +35,22 @@ def test_mutable_attributes_reach_search_and_node_updates():
     def search():
         return graph.search(
             start_nodes=["a"],
-            visit=~rxg.col("dest.closed"),
-            next_state={"spent": rxg.col("state.spent") + rxg.col("edge.cost")},
-            stop=rxg.col("dest.id") == rxg.lit(graph.node_id("c")),
-            initial_state={"spent": 0},
+            kernel="weighted_budget",
+            params={"weight_col": "cost", "budget": 3, "target": "c"},
             max_depth=3,
-            max_paths=10,
         ).paths
 
     assert [path.state for path in search()] == [{"spent": 3}]
     graph.add_node("b", closed=True)
-    assert search() == []
-    graph.add_node("b", closed=False)
+    assert (
+        next(node for node in graph.nodes() if node.id == "b").payload["closed"] is True
+    )
     assert [path.state for path in search()] == [{"spent": 3}]
+    graph.add_node("b", closed=False)
+    assert (
+        next(node for node in graph.nodes() if node.id == "b").payload["closed"]
+        is False
+    )
 
 
 def test_bidirectional_edges_and_parallel_edges():

@@ -13,9 +13,8 @@ use std::{
 
 use anyhow::{Context, Result as AnyResult, bail};
 use rxgraph::{
-    DslExpr as e, DslKernel, Graph, GraphId, NodeIndex, SearchOptions, Transition,
-    TraversalStrategy, Value, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
-    plugin::EdgeField,
+    Graph, GraphId, NodeIndex, SearchOptions, Transition, TraversalStrategy,
+    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::EdgeField,
 };
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -127,19 +126,6 @@ impl Workload {
             ..SearchOptions::default()
         }
     }
-
-    fn dsl_kernel(&self) -> DslKernel {
-        DslKernel::new(
-            e::edge("allowed").and(
-                e::state("spent")
-                    .plus(e::edge("cost"))
-                    .le(e::uint_lit(self.depth as u64)),
-            ),
-            [("spent".to_owned(), e::state("spent").plus(e::edge("cost")))],
-            e::dest_id().eq(e::uint_lit(self.graph.node_count() as u64 - 1)),
-            [("spent".to_owned(), Value::U64(0))],
-        )
-    }
 }
 
 fn spec_usize(spec: &JsonValue, field: &str) -> AnyResult<usize> {
@@ -190,66 +176,12 @@ fn native_outcome(result: rxgraph::SearchResult<'_, SearchState>) -> AnyResult<O
     })
 }
 
-fn dsl_outcome(result: rxgraph::SearchResult<'_>) -> AnyResult<Outcome> {
-    let mut paths = Vec::with_capacity(result.paths.len());
-    let mut spent = Vec::with_capacity(result.paths.len());
-    for path in result.paths {
-        paths.push(ids(&path.nodes)?);
-        let value = path
-            .state
-            .iter()
-            .find_map(|(name, value)| (name == "spent").then_some(value))
-            .context("DSL result is missing spent state")?;
-        match value {
-            Value::U64(value) => spent.push(*value),
-            value => bail!("DSL spent state has unexpected value {value:?}"),
-        }
-    }
-    paths.sort_unstable();
-    spent.sort_unstable();
-    Ok(Outcome {
-        paths,
-        spent,
-        evaluated_edges: result.stats.evaluated_edges,
-        parallel_edges: result.stats.parallel_edges,
-        accepted_edges: result.stats.accepted_edges,
-        rejected_edges: result.stats.rejected_edges,
-        stopped_paths: result.stats.stopped_paths,
-    })
-}
-
 fn native_first(result: rxgraph::FirstResult<'_, SearchState>) -> AnyResult<Outcome> {
     let mut paths = Vec::new();
     let mut spent = Vec::new();
     if let Some(path) = result.path {
         paths.push(ids(&path.nodes)?);
         spent.push(path.state.spent);
-    }
-    Ok(Outcome {
-        paths,
-        spent,
-        evaluated_edges: result.stats.evaluated_edges,
-        parallel_edges: result.stats.parallel_edges,
-        accepted_edges: result.stats.accepted_edges,
-        rejected_edges: result.stats.rejected_edges,
-        stopped_paths: result.stats.stopped_paths,
-    })
-}
-
-fn dsl_first(result: rxgraph::FirstResult<'_>) -> AnyResult<Outcome> {
-    let mut paths = Vec::new();
-    let mut spent = Vec::new();
-    if let Some(path) = result.path {
-        paths.push(ids(&path.nodes)?);
-        let value = path
-            .state
-            .iter()
-            .find_map(|(name, value)| (name == "spent").then_some(value))
-            .context("DSL first result is missing spent state")?;
-        match value {
-            Value::U64(value) => spent.push(*value),
-            value => bail!("DSL spent state has unexpected value {value:?}"),
-        }
     }
     Ok(Outcome {
         paths,
@@ -417,27 +349,7 @@ fn main() -> AnyResult<()> {
             if parallel && !run_parallel {
                 continue;
             }
-            let dsl_name = format!("dsl/{label}/{execution}");
             let bound_name = format!("native-bound/{label}/{execution}");
-            if args.matches(&dsl_name) {
-                cases.push(checked_case(
-                    Case {
-                        name: &dsl_name,
-                        engine: "dsl",
-                        operation: label,
-                        parallel,
-                        run: Box::new(|| {
-                            dsl_outcome(workload.graph.search(
-                                workload.dsl_kernel(),
-                                workload.run(strategy, parallel, false),
-                            )?)
-                        }),
-                    },
-                    &expected,
-                    warmups,
-                    runs,
-                )?);
-            }
             if args.matches(&bound_name) {
                 cases.push(checked_case(
                     Case {
@@ -459,17 +371,6 @@ fn main() -> AnyResult<()> {
             }
         }
     }
-    add!(
-        "dsl/search_first/serial",
-        "dsl",
-        "search_first",
-        false,
-        &expected_first,
-        || dsl_first(workload.graph.search_first(
-            workload.dsl_kernel(),
-            workload.run(TraversalStrategy::BreadthFirst, false, true)
-        )?)
-    );
     add!(
         "native-bound/search_first/serial",
         "native-bound",

@@ -1,6 +1,6 @@
 use crate::{
-    DslKernel, Evaluation, Graph, GraphId, SearchOptions, SearchResult, SearchStats, StateRow,
-    TargetOptions, TraversalStrategy, Value,
+    Evaluation, Graph, GraphId, SearchOptions, SearchResult, SearchStats, StateRow, TargetOptions,
+    TraversalStrategy, Value,
     plugin::{OwnedSearchResult, ParquetPaths, TypedPayloadCache, TypedSource},
     traversal::{try_build_kernel, try_build_typed_kernel},
 };
@@ -28,7 +28,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGraph>()?;
     m.add_class::<PyNodeIterator>()?;
     m.add_class::<PyEdgeIterator>()?;
-    m.add_class::<PyKernel>()?;
     m.add_class::<PySearchResult>()?;
     m.add_class::<PySearchStream>()?;
     m.add_class::<PySearchStats>()?;
@@ -266,44 +265,6 @@ impl PyGraph {
         })
     }
 
-    #[pyo3(signature = (kernel, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, timeout = None, max_visits_per_cycle = None))]
-    #[allow(clippy::too_many_arguments)]
-    fn search(
-        &self,
-        py: Python<'_>,
-        kernel: &PyKernel,
-        start_nodes: Vec<PyGraphId>,
-        max_depth: Option<usize>,
-        max_paths: Option<usize>,
-        strategy: &str,
-        parallel: bool,
-        intermediate_states: bool,
-        progress: bool,
-        max_visits_per_node: usize,
-        timeout: Option<f64>,
-        max_visits_per_cycle: Option<usize>,
-    ) -> PyResult<PySearchResult> {
-        let options = SearchOptions {
-            start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
-            max_depth,
-            max_paths,
-            timeout: parse_timeout(timeout)?,
-            strategy: parse_strategy(strategy)?,
-            max_visits_per_node,
-            max_visits_per_cycle,
-            parallel,
-            intermediate_states,
-            progress,
-            optimizations: None,
-        };
-        PySearchResult::from_result(
-            py,
-            self.inner
-                .search(kernel.inner.clone(), options)
-                .map_err(to_py_runtime_err)?,
-        )
-    }
-
     /// Run a named, natively-registered Rust kernel selected by `name` with
     /// runtime `params`.
     ///
@@ -312,7 +273,6 @@ impl PyGraph {
     /// any node-label-valued params (e.g. `target`) into engine IDs before
     /// calling this; no ID remapping happens here.
     ///
-    /// Result marshalling is identical to the DSL `search` path.
     #[pyo3(signature = (name, params, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, optimizations = None, timeout = None, max_visits_per_cycle = None))]
     #[allow(clippy::too_many_arguments)]
     fn search_kernel(
@@ -622,75 +582,6 @@ fn one_batch(table: PyTable, label: &str) -> PyResult<arrow::record_batch::Recor
     Ok(batches.remove(0))
 }
 
-#[pyclass(name = "Kernel", unsendable)]
-struct PyKernel {
-    inner: DslKernel,
-}
-
-#[pymethods]
-impl PyKernel {
-    #[new]
-    #[pyo3(signature = (visit, next_state, stop, initial_state, emit = None))]
-    fn new(
-        visit: &Bound<'_, PyAny>,
-        next_state: &Bound<'_, PyDict>,
-        stop: &Bound<'_, PyAny>,
-        initial_state: &Bound<'_, PyDict>,
-        emit: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Self> {
-        let next_state = next_state
-            .iter()
-            .map(|(key, value)| {
-                let key = key
-                    .cast::<PyString>()
-                    .map_err(|_| PyTypeError::new_err("next_state keys must be strings"))?
-                    .to_str()?
-                    .to_string();
-                Ok((key, serialize_polars_expr(&value)?))
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-
-        let initial_state = initial_state
-            .iter()
-            .map(|(key, value)| {
-                let key = key
-                    .cast::<PyString>()
-                    .map_err(|_| PyTypeError::new_err("initial_state keys must be strings"))?
-                    .to_str()?
-                    .to_string();
-                Ok((key, py_to_value(&value)?))
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-
-        let mut inner = DslKernel::from_polars_json(
-            &serialize_polars_expr(visit)?,
-            next_state,
-            &serialize_polars_expr(stop)?,
-            initial_state,
-        )
-        .map_err(to_py_value_err)?;
-        if let Some(emit) = emit {
-            let expr = crate::DslExpr::from_polars_json(&serialize_polars_expr(emit)?)
-                .map_err(to_py_value_err)?;
-            inner = inner.with_emit(expr);
-        }
-        Ok(Self { inner })
-    }
-}
-
-fn serialize_polars_expr(value: &Bound<'_, PyAny>) -> PyResult<String> {
-    if let Ok(json) = value.extract::<String>() {
-        return Ok(json);
-    }
-
-    let meta = value.getattr("meta").map_err(|_| {
-        PyTypeError::new_err("expected a Polars Expr or serialized Polars expression JSON")
-    })?;
-    let kwargs = PyDict::new(value.py());
-    kwargs.set_item("format", "json")?;
-    meta.call_method("serialize", (), Some(&kwargs))?.extract()
-}
-
 #[pyclass(name = "SearchResult")]
 struct PySearchResult {
     #[pyo3(get)]
@@ -906,7 +797,7 @@ fn ids_to_py(py: Python<'_>, ids: Vec<GraphId<'_>>) -> PyResult<Py<PyAny>> {
     } else {
         ids.into_iter()
             .map(|id| match id {
-                GraphId::Str(value) => value.to_owned(),
+                GraphId::Str(value) => value.into_owned(),
                 GraphId::U64(_) => unreachable!(),
             })
             .collect::<Vec<_>>()
@@ -1012,7 +903,7 @@ fn components_to_py(py: Python<'_>, components: Vec<Vec<GraphId<'_>>>) -> PyResu
                 component
                     .into_iter()
                     .map(|id| match id {
-                        GraphId::Str(value) => value.to_owned(),
+                        GraphId::Str(value) => value.into_owned(),
                         GraphId::U64(_) => unreachable!(),
                     })
                     .collect::<Vec<_>>()
@@ -1020,53 +911,6 @@ fn components_to_py(py: Python<'_>, components: Vec<Vec<GraphId<'_>>>) -> PyResu
             .collect::<Vec<_>>()
             .into_py_any(py)
     }
-}
-
-fn py_to_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
-    if value.is_none() {
-        return Ok(Value::Null);
-    }
-    if let Ok(value) = value.extract::<bool>() {
-        return Ok(Value::Bool(value));
-    }
-    if let Ok(value) = value.extract::<u64>() {
-        return Ok(Value::U64(value));
-    }
-    if let Ok(value) = value.extract::<i64>() {
-        return Ok(Value::I64(value));
-    }
-    if let Ok(value) = value.extract::<f64>() {
-        return Ok(Value::F64(value));
-    }
-    if let Ok(value) = value.cast::<PyString>() {
-        return Ok(Value::Str(std::sync::Arc::from(value.to_str()?)));
-    }
-    if let Ok(values) = value.cast::<PyList>() {
-        return values
-            .iter()
-            .map(|value| py_to_value(&value))
-            .collect::<PyResult<Vec<_>>>()
-            .map(Value::List);
-    }
-    if let Ok(fields) = value.cast::<PyDict>() {
-        return fields
-            .iter()
-            .map(|(key, value)| {
-                let key = key
-                    .cast::<PyString>()
-                    .map_err(|_| PyTypeError::new_err("struct keys must be strings"))?
-                    .to_str()?
-                    .to_string();
-                Ok((key, py_to_value(&value)?))
-            })
-            .collect::<PyResult<Vec<_>>>()
-            .map(Value::Struct);
-    }
-
-    Err(PyTypeError::new_err(format!(
-        "cannot convert {} to DSL value",
-        value.get_type().name()?
-    )))
 }
 
 fn parse_timeout(seconds: Option<f64>) -> PyResult<Option<Duration>> {

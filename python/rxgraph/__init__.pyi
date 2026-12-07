@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from os import PathLike
 from typing import Any, Literal, Self, TypeVar
 
-from polars import DataFrame, Expr, LazyFrame, col as col, lit as lit
+from polars import DataFrame, LazyFrame
 
 NodeLabel = TypeVar("NodeLabel", bound=Hashable)
 GraphId = int | str
@@ -103,12 +103,7 @@ class Graph:
         self,
         *,
         start_nodes: Iterable[Hashable],
-        visit: Expr | str | None = None,
-        next_state: Mapping[str, Expr | str] | None = None,
-        stop: Expr | str | None = None,
-        emit: Expr | str | None = None,
-        initial_state: Mapping[str, Any] | None = None,
-        kernel: Kernel | str | None = None,
+        kernel: str,
         params: Mapping[str, Any] | None = None,
         columns: Iterable[str] | None = None,
         max_depth: int | None = None,
@@ -122,35 +117,7 @@ class Graph:
         optimizations: Mapping[str, Any] | None = None,
         timeout: float | None = None,
     ) -> SearchResult:
-        """Run a stateful traversal.
-
-        Two mutually exclusive modes:
-
-        * DSL: pass a ``Kernel`` or supply ``visit``/``next_state``/``stop``/``emit``/``initial_state`` inline.
-        * Named native kernel: ``kernel`` (registered Rust kernel name) and ``params``.
-          The DSL args must not be set in this mode.
-
-        ``params`` are passed unchanged to the named kernel. Homogeneous string
-        or unsigned integer labels are graph IDs. For other labels, use
-        ``node_id(label)`` when a kernel expects an ID.
-
-        ``timeout`` limits traversal time in seconds. Expiry raises ``TimeoutError``.
-
-        ``emit`` returns a path and continues expanding it; ``stop`` returns
-        it and stops its branch. If both match, the path is returned once.
-
-        ``max_visits_per_cycle`` limits non-overlapping completions of each
-        directed simple edge cycle per path. Raise ``max_visits_per_node`` to
-        allow cycles; it defaults to one.
-
-        ``columns`` lists payload columns to load for ``from_lazy`` before a
-        legacy named kernel runs. File-backed ``from_parquet`` graphs use typed
-        native kernels and do not need ``columns``.
-
-        ``optimizations`` enables target-aware native kernels. Keys are
-        ``evaluation`` ("incremental" or "lazy"), ``reverse`` and
-        ``release_expanded`` (booleans), and ``memo_capacity`` (a nonnegative integer for memoizable registrations). Any mapping enables target bounds; ``memo_capacity=0`` disables caching. Positive capacity requires an in-memory graph kernel registered with ``boxed_memoizable_run``.
-        """
+        """Run a stateful traversal using a registered Rust kernel."""
         ...
     def search_batches(
         self,
@@ -175,12 +142,7 @@ class Graph:
         self,
         *,
         start_nodes: Iterable[Hashable],
-        visit: Expr | str | None = None,
-        next_state: Mapping[str, Expr | str] | None = None,
-        stop: Expr | str | None = None,
-        emit: Expr | str | None = None,
-        initial_state: Mapping[str, Any] | None = None,
-        kernel: Kernel | str | None = None,
+        kernel: str,
         params: Mapping[str, Any] | None = None,
         columns: Iterable[str] | None = None,
         max_depth: int | None = None,
@@ -245,34 +207,6 @@ class BidirectionalGraph(Graph):
         nodes: Iterable[NodeLabel | tuple[NodeLabel, Mapping[str, Any]]] | None = None,
     ) -> Self:
         """Build a bidirectional graph from Python node labels and edge tuples."""
-        ...
-
-class Kernel:
-    """Traversal kernel built from Polars expressions."""
-
-    visit: Expr | str
-    next_state: dict[str, Expr | str]
-    stop: Expr | str
-    emit: Expr | str | None
-    initial_state: dict[str, Any]
-
-    def __init__(
-        self,
-        visit: Expr | str | None = None,
-        next_state: Mapping[str, Expr | str] | None = None,
-        stop: Expr | str | None = None,
-        initial_state: Mapping[str, Any] | None = None,
-        *,
-        emit: Expr | str | None = None,
-    ) -> None:
-        """Create a kernel.
-
-        ``visit`` decides whether an edge is accepted, ``next_state`` computes
-        state updates for accepted edges, and ``stop`` decides whether an
-        accepted edge materializes a path and stops its branch. ``emit``
-        materializes a path and continues its branch. Defaults accept every
-        edge, leave state unchanged, never emit or stop, and start empty.
-        """
         ...
 
 class SearchStats:

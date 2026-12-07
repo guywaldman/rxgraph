@@ -78,7 +78,6 @@ def test_digraph_shortest_path() -> None:
 
 def test_digraph_traversal() -> None:
     MAX_BUDGET = 100
-    MAX_DIST = 2_000
 
     destinations, routes = generate_mock_data()
     graph = rxg.BidirectionalGraph.from_edges(
@@ -101,19 +100,14 @@ def test_digraph_traversal() -> None:
 
     result = graph.search(
         start_nodes=[destination.name for destination in destinations[:5]],
-        visit=(
-            (rxg.col("state.cost") + rxg.col("edge.cost") <= MAX_BUDGET)
-            & (rxg.col("state.dist") + rxg.col("edge.dist") <= MAX_DIST)
-            & rxg.col("dest.can_travel")
-        ),
-        next_state={
-            "cost": rxg.col("state.cost") + rxg.col("edge.cost"),
-            "dist": rxg.col("state.dist") + rxg.col("edge.dist"),
+        kernel="weighted_budget",
+        params={
+            "weight_col": "cost",
+            "budget": MAX_BUDGET,
+            "target": destinations[-1].name,
         },
-        initial_state={"cost": 0, "dist": 0},
         max_paths=5,
     )
 
     assert result.paths
-    assert all(path.state["cost"] <= MAX_BUDGET for path in result.paths)
-    assert all(path.state["dist"] <= MAX_DIST for path in result.paths)
+    assert all(path.state["spent"] <= MAX_BUDGET for path in result.paths)

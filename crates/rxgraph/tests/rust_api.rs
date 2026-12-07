@@ -1,5 +1,5 @@
 use anyhow::Result as AnyResult;
-use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions, Transition, native};
+use rxgraph::{Graph, GraphId, SearchOptions, Transition, native};
 use std::result::Result;
 
 #[test]
@@ -15,14 +15,15 @@ fn build_and_search_without_arrow() -> AnyResult<()> {
         [GraphId::Str("isolated".into())]
     );
 
-    let kernel = DslKernel::new(
-        e::bool_lit(true),
-        [],
-        e::dest_id().eq(e::string_lit("dest")),
-        [],
-    );
-    let result = graph.search(
-        kernel,
+    let result = graph.search_with(
+        (),
+        |cx| {
+            Ok(if cx.dest_id() == Some(GraphId::from("dest")) {
+                Transition::Complete(())
+            } else {
+                Transition::Continue(())
+            })
+        },
         SearchOptions {
             parallel: false,
             ..SearchOptions::new(["src"])
@@ -313,9 +314,11 @@ fn search_options_own_borrowed_string_ids() -> AnyResult<()> {
         let start = String::from("start");
         SearchOptions::new([start.as_str()])
     };
-    let kernel = DslKernel::new(e::bool_lit(true), [], e::bool_lit(true), []);
     assert_eq!(
-        graph.search(kernel, options)?.paths[0].nodes,
+        graph
+            .search_with((), |_| Ok(Transition::Complete(())), options)?
+            .paths[0]
+            .nodes,
         [GraphId::from("start"), GraphId::from("end")]
     );
     Ok(())

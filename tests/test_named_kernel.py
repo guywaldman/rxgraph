@@ -69,7 +69,7 @@ def test_named_kernel_target_accepts_raw_engine_id() -> None:
 def test_named_kernel_forbids_mixing_with_dsl() -> None:
     graph = _weighted_graph()
 
-    with pytest.raises(ValueError, match="either kernel or inline DSL"):
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
         graph.search(
             start_nodes=["a"],
             kernel="weighted_budget",

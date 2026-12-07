@@ -21,36 +21,24 @@ fare and returns a route to `"airport"` within the budget.
 ... ])
 >>> graph.shortest_path("home", "airport")
 ['home', 'airport']
->>> fare = rxg.col("state.fare") + rxg.col("edge.fare")
->>> kernel = rxg.Kernel(
-...     initial_state={"fare": 0},
-...     visit=fare <= 5,
-...     next_state={"fare": fare},
-...     stop=rxg.col("dest.id") == rxg.lit("airport"),
+>>> result = graph.search(
+...     start_nodes=["home"], kernel="weighted_budget",
+...     params={"weight_col": "fare", "budget": 5, "target": "airport"},
 ... )
->>> result = graph.search(start_nodes=["home"], kernel=kernel)
 >>> result.paths[0].nodes
 ['home', 'station', 'airport']
 >>> result.paths[0].state
-{'fare': 5}
-
->>> prefixes = graph.search(start_nodes=["home"], emit=rxg.lit(True))
->>> [path.nodes for path in prefixes.paths]
-[['home', 'station'], ['home', 'station', 'airport'], ['home', 'airport']]
+{'spent': 5}
 
 ```
-
-`emit` returns a matching path and continues exploring from it. `stop` returns
-the path and stops that branch.
 
 Use `Graph()` with `add_node` and `add_edge` to build incrementally. Edge
 endpoints are added automatically. Graphs built with `from_edges` can also be
 modified using `add_node`, `add_edge`, `remove_node`, and `remove_edge`.
 The native graph rebuilds on the next read after a change. `Graph` is directed
 and `BidirectionalGraph` adds reverse edges. Homogeneous string or unsigned
-integer node labels are used directly as IDs, including in search expressions
-and named-kernel parameters. For mixed or other hashable labels, use
-`graph.node_id(label)` when passing an ID to an expression or native kernel.
+integer node labels are used directly as IDs, including in named-kernel parameters. For mixed or other hashable labels, use
+`graph.node_id(label)` when passing an ID to a native kernel.
 Those mapped IDs can change when the graph is mutated.
 
 ```python
@@ -96,7 +84,7 @@ fn main() -> Result<(), rxgraph::GraphError> {
 ```
 
 Use `graph.search(kernel, options)` with a Rust `Kernel` on typed graphs
-or a `DslKernel` on columnar graphs.
+or a columnar kernel on Arrow-backed graphs.
 For a custom parallel BFS over Rust structs, the runnable example builds a
 graph with `Graph::from_parts`. The kernel reads station and route payloads
 from its context. `Graph::from_parquet_lazy` supplies typed payloads from files
@@ -138,5 +126,4 @@ payload loading errors. Edge iteration is grouped by source node.
 - [Search an infinite grid in Rust and Python](examples/rust-kernel-plugin/README.md#implicit-grid)
 - [Rust API, target-aware search, and streaming](crates/rxgraph/README.md)
 - [Expose a Rust kernel to Python](examples/rust-kernel-plugin/README.md)
-- [Python search with list and struct state](examples/nyc_taxi_zone_search.py)
 - [Native performance benchmarks](benches/native_acceptance.py)

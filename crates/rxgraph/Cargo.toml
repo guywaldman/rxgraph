@@ -33,7 +33,6 @@ pyo3-arrow = { workspace = true, optional = true }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-smallvec.workspace = true
 
 [features]
 # Exposes the PyO3 binding layer (`register`, the `plugin!` macro, and pyclasses)

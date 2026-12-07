@@ -6,7 +6,74 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use criterion::{Criterion, criterion_group, criterion_main};
-use rxgraph::{DslExpr as e, DslKernel, Graph, SearchOptions, TraversalStrategy, Value};
+use rxgraph::plugin::{ColumnarEdgeCtx, ColumnarKernel};
+use rxgraph::{Graph, GraphError, NodeIndex, SearchOptions, Transition, TraversalStrategy, Value};
+
+#[derive(Clone)]
+struct RiskState {
+    amount: u64,
+    hops: u64,
+    time: u64,
+    risk: i64,
+}
+struct RiskKernel {
+    depth: u64,
+    limit: u64,
+}
+impl ColumnarKernel for RiskKernel {
+    type State = RiskState;
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<RiskState, GraphError> {
+        Ok(RiskState {
+            amount: 0,
+            hops: 0,
+            time: 0,
+            risk: 0,
+        })
+    }
+    fn transition(
+        &self,
+        cx: &ColumnarEdgeCtx<'_, RiskState>,
+    ) -> Result<Transition<RiskState>, GraphError> {
+        let state = cx.state();
+        if matches!(cx.edge_value("kind")?, Value::Str(ref kind) if kind.as_ref() == "noise")
+            || cx.edge_value("flagged")? != Value::Bool(false)
+            || cx.edge_value("success")? != Value::Bool(true)
+            || cx.dest_value("frozen")? != Value::Bool(false)
+            || state.hops >= self.depth
+        {
+            return Ok(Transition::Reject);
+        }
+        let amount = cx.edge_u64("amount")?.unwrap_or(0);
+        if state.amount + amount > self.limit {
+            return Ok(Transition::Reject);
+        }
+        let time = cx.edge_u64("time")?.unwrap_or(0);
+        if time < state.time {
+            return Ok(Transition::Reject);
+        }
+        let risk = match cx.dest_value("risk")? {
+            Value::I64(v) => v,
+            other => return Err(GraphError::message(format!("invalid risk: {other:?}"))),
+        };
+        if state.risk + risk > 85 {
+            return Ok(Transition::Reject);
+        }
+        let next = RiskState {
+            amount: state.amount + amount,
+            hops: state.hops + 1,
+            time: time + 1,
+            risk: state.risk + risk,
+        };
+        Ok(
+            if matches!(cx.dest_value("segment")?, Value::Str(ref segment) if segment.as_ref() == "cashout")
+            {
+                Transition::Complete(next)
+            } else {
+                Transition::Continue(next)
+            },
+        )
+    }
+}
 
 fn bench_payment_risk(c: &mut Criterion) {
     let workload = Workload::new(500_000);
@@ -89,41 +156,11 @@ impl Workload {
         }
     }
 
-    fn kernel(self) -> DslKernel {
-        let visit = e::edge("kind")
-            .ne(e::string_lit("noise"))
-            .and(e::edge("flagged").eq(e::bool_lit(false)))
-            .and(e::edge("success").eq(e::bool_lit(true)))
-            .and(e::dest("frozen").eq(e::bool_lit(false)))
-            .and(e::state("hops").lt(e::int_lit(self.depth() as i64)))
-            .and(
-                e::state("amount")
-                    .plus(e::edge("amount"))
-                    .le(e::int_lit(self.limit() as i64)),
-            )
-            .and(e::edge("time").ge(e::state("time")))
-            .and(e::state("risk").plus(e::dest("risk")).le(e::int_lit(85)));
-        let stop = e::dest("segment").eq(e::string_lit("cashout"));
-
-        DslKernel::new(
-            visit,
-            [
-                (
-                    "amount".to_string(),
-                    e::state("amount").plus(e::edge("amount")),
-                ),
-                ("hops".to_string(), e::state("hops").plus(e::int_lit(1))),
-                ("time".to_string(), e::edge("time").plus(e::int_lit(1))),
-                ("risk".to_string(), e::state("risk").plus(e::dest("risk"))),
-            ],
-            stop,
-            [
-                ("amount".to_string(), Value::U64(0)),
-                ("hops".to_string(), Value::U64(0)),
-                ("time".to_string(), Value::U64(0)),
-                ("risk".to_string(), Value::I64(0)),
-            ],
-        )
+    fn kernel(self) -> RiskKernel {
+        RiskKernel {
+            depth: self.depth() as u64,
+            limit: self.limit(),
+        }
     }
 
     fn accounts_table(self) -> RecordBatch {

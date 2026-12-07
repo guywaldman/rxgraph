@@ -233,7 +233,7 @@ impl Repo {
     /// Replaces the payload (attribute) tables without rebuilding topology.
     ///
     /// Used by lazy graphs to swap in column-projected payload batches for a single search.
-    /// The new batches must keep the original row order and count: DSL column reads index
+    /// The new batches must keep the original row order and count: column reads index
     /// payload arrays by internal node/edge ID, which equals the Arrow row position.
     /// Identity (`id`/`src`/`dest`) is resolved from the precomputed mapping, not these
     /// batches, so topology columns are discarded if callers include them.

@@ -34,7 +34,6 @@ use parquet::arrow::arrow_reader::{
 use rayon::prelude::*;
 
 use crate::{
-    dsl::{StateRow, Value, arrow_value},
     graph::{EdgeIndex, Graph, GraphId, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, TargetOptions,
@@ -44,6 +43,7 @@ use crate::{
         stream::SearchCursor,
         timeout::Deadline,
     },
+    value::{StateRow, Value, arrow_value},
 };
 
 /// A projected Arrow row handed to `TryFrom<ArrowRow<'_>>`.
@@ -99,7 +99,7 @@ macro_rules! field_accessors {
             read_string(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
         }
 
-        /// Reads `field` as a DSL value, including nested list and struct values.
+        /// Reads `field` as a value, including nested list and struct values.
         pub fn value(&self, field: &str) -> Result<Value, crate::GraphError> {
             arrow_value::array_row_to_value(self.$lookup(field)?.as_ref(), self.row)
                 .map_err(Into::into)
@@ -285,13 +285,13 @@ impl ArrowList {
         read_string(self.array.as_ref(), index, "list item").map_err(Into::into)
     }
 
-    /// Reads `index` as a DSL value, including nested list and struct values.
+    /// Reads `index` as a value, including nested list and struct values.
     pub fn value(&self, index: usize) -> Result<Value, crate::GraphError> {
         self.check_index(index)?;
         arrow_value::array_row_to_value(self.array.as_ref(), index).map_err(Into::into)
     }
 
-    /// Reads every list item as a DSL value.
+    /// Reads every list item as a value.
     pub fn values(&self) -> Result<Vec<Value>, crate::GraphError> {
         (0..self.len()).map(|index| self.value(index)).collect()
     }

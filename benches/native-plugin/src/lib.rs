@@ -148,6 +148,28 @@ impl native::Kernel for Budget {
         Ok(Some(Cow::Owned(vec![target])))
     }
 }
+// Exercise yielding and completed paths through the Python plugin boundary.
+#[derive(Clone)]
+struct Yielding(Budget);
+impl Kernel for Yielding {
+    type State = State;
+    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<State, rxgraph::GraphError> {
+        Ok(self.0.initial())
+    }
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, State>,
+    ) -> Result<Transition<State>, rxgraph::GraphError> {
+        let mut state = cx.state().clone();
+        state.spent += 1;
+        Ok(if cx.dest_id() == Some(self.0.target.as_ref()) {
+            Transition::Complete(state)
+        } else {
+            Transition::Yield(state)
+        })
+    }
+}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_yield",make:|p|Ok(rxgraph::plugin::boxed_run(Yielding(Budget::from_params(p)?)))}}
 rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_arrow",make:|p|Ok(rxgraph::plugin::boxed_run(Budget::from_params(p)?))}}
 rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_memo",make:|p|Ok(rxgraph::plugin::boxed_memoizable_run(Budget::from_params(p)?))}}
 rxgraph::plugin::inventory::submit! {rxgraph::plugin::TypedKernelEntry {name:"bench_typed",make:|p|Ok(rxgraph::plugin::boxed_typed_run(Budget::from_params(p)?))}}

@@ -1,5 +1,10 @@
 # Public API review
 
+This review records proposals made before the expression DSL was removed.
+`DslKernel`, `DslExpr`, Python `Kernel`, `col`, `lit`, and inline expression
+search arguments are no longer supported. Python search requires a registered
+native kernel; Rust search accepts native or columnar kernels.
+
 Build topology, attach payloads, and search with a kernel and options. A
 materialized graph can own its payloads or load them through a provider.
 An implicit graph supplies adjacency on demand. Both can use a typed

@@ -45,50 +45,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
     TYPE_COL = "type"
 
     SearchStats = _rxgraph.SearchStats
-    col = pl.col
-    lit = pl.lit
     rayon_thread_count = _rxgraph.rayon_thread_count
-    DEFAULT_KERNEL_VISIT = pl.lit(True)
-    DEFAULT_KERNEL_STOP = pl.lit(False)
-    DEFAULT_SEARCH_STOP = pl.lit(True)
-
-    class Kernel:
-        """Traversal kernel built from Polars expressions."""
-
-        __slots__ = ("visit", "next_state", "stop", "initial_state", "emit")
-
-        def __init__(
-            self,
-            visit: Any | None = None,
-            next_state: Mapping[str, Any] | None = None,
-            stop: Any | None = None,
-            initial_state: Mapping[str, Any] | None = None,
-            *,
-            emit: Any | None = None,
-        ) -> None:
-            """
-            Create a traversal kernel (defines the logic for visiting and aggregating when traversing the graph).
-
-            :param visit: Predicate per candidate edge. Defaults to true (accepting every edge).
-            :param next_state: Returns the next state, with each field in the dict being a Polars expression. Evaluated after each accepted edge.
-            :param stop: Emit the accepted path and stop expanding it when this expression is true.
-            :param emit: Emit the accepted path and continue expanding it when this expression is true.
-            :param initial_state: Dict with each field value (scalar/list/struct) being a Polars expression, representing the starting state values
-            """
-            self.visit = DEFAULT_KERNEL_VISIT if visit is None else visit
-            self.next_state = dict(next_state or {})
-            self.stop = DEFAULT_KERNEL_STOP if stop is None else stop
-            self.initial_state = dict(initial_state or {})
-            self.emit = emit
-
-        def _to_inner(self) -> _rxgraph.Kernel:
-            return _rxgraph.Kernel(
-                self.visit,
-                self.next_state,
-                self.stop,
-                self.initial_state,
-                **({"emit": self.emit} if self.emit is not None else {}),
-            )
 
     @dataclass
     class Node:
@@ -528,12 +485,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             self,
             *,
             start_nodes: Iterable[Hashable],
-            visit: Any | None = None,
-            next_state: Mapping[str, Any] | None = None,
-            stop: Any | None = None,
-            emit: Any | None = None,
-            initial_state: Mapping[str, Any] | None = None,
-            kernel: Kernel | str | None = None,
+            kernel: str,
             params: Mapping[str, Any] | None = None,
             columns: Iterable[str] | None = None,
             max_depth: int | None = None,
@@ -547,89 +499,33 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             optimizations: Mapping[str, Any] | None = None,
             timeout: float | None = None,
         ) -> "SearchResult":
-            """Run a stateful traversal.
+            """Run a stateful traversal using a registered Rust kernel.
 
-            Two mutually exclusive modes are supported:
-
-            * **DSL** (default): pass a reusable ``Kernel`` or supply
-              ``visit``/``next_state``/``stop``/``emit``/``initial_state`` inline.
-            * **Named native kernel**: pass ``kernel`` (the name of a registered Rust
-              kernel, e.g. ``"weighted_budget"``) and ``params``. In this mode the DSL
-              args (``visit``/``next_state``/``stop``/``emit``/``initial_state``) must not be
-              provided.
-
-            :param visit: (DSL) Predicate per candidate edge. Defaults to true (accepting every edge).
-            :param next_state: (DSL) Returns the next state, with each field in the dict being a Polars expression. Evaluated after each accepted edge.
-            :param stop: (DSL) Emit the accepted path and stop expanding it when true.
-            :param emit: (DSL) Emit the accepted path and continue expanding it when true.
-            :param initial_state: (DSL) Dict with each field value (scalar/list/struct) being a Polars expression, representing the starting state values
-            :param kernel: A DSL Kernel or the name of a registered Rust kernel.
-            :param params: Runtime parameters passed unchanged to the named kernel.
-                Homogeneous string or unsigned integer labels are graph IDs.
-                For other labels, use ``node_id(label)`` when a kernel expects an ID.
-            :param columns: (legacy ``from_lazy`` named kernels only) Payload
-                columns to load before the search. File-backed ``from_parquet`` graphs
-                use typed native kernels and do not need this.
+            :param kernel: Registered kernel name.
+            :param params: Parameters passed to the kernel. For non-string and
+                non-unsigned-integer labels, use ``node_id`` when an ID is needed.
+            :param columns: Payload columns to load for a ``from_lazy`` graph.
             :param max_depth: Maximum accepted-edge depth per path.
-            :param max_paths: Stop the search once this many paths have been returned.
-            :param timeout: Optional time limit in seconds. Raises TimeoutError on expiry.
+            :param max_paths: Maximum number of returned paths.
+            :param timeout: Time limit in seconds; expiry raises TimeoutError.
             :param strategy: ``"dfs"`` or ``"bfs"``.
-            :param parallel: Whether to use parallel traversal when supported.
-            :param intermediate_states: Whether to include per-node state history on returned paths (false by default).
-            :param progress: Whether to report running counters on stderr (live spinner on a terminal/TTY, plain log lines otherwise).
-            :param max_visits_per_node: Maximum occurrences of a node within one path (1 by default, i.e. no revisits).
-            :param max_visits_per_cycle: Maximum non-overlapping completions of each directed simple cycle per path; raise the per-node limit to allow cycles.
-            :param optimizations: Native kernel options: ``evaluation`` (``"incremental"`` or ``"lazy"``), ``reverse`` and ``release_expanded`` (booleans), and ``memo_capacity`` (nonnegative integer). Any mapping enables target bounds; ``memo_capacity=0`` disables caching. Positive capacity requires an in-memory graph kernel registered through ``boxed_memoizable_run``. DSL searches do not support these options.
-
-            >>> import rxgraph as rxg
-            >>> graph = rxg.Graph.from_edges([("a", "b"), ("b", "c")])
-            >>> result = graph.search(start_nodes=["a"], max_paths=1)
-            >>> result.paths[0].nodes
-            ['a', 'b']
+            :param parallel: Use parallel traversal when supported.
+            :param intermediate_states: Include state history on paths.
+            :param progress: Report traversal progress on stderr.
+            :param max_visits_per_node: Maximum occurrences of a node per path.
+            :param max_visits_per_cycle: Maximum completions of each simple cycle.
+            :param optimizations: Target and memoization options for native kernels.
             """
-            if kernel is not None and any(
-                arg is not None
-                for arg in (visit, next_state, stop, emit, initial_state)
-            ):
-                raise ValueError("pass either kernel or inline DSL arguments")
-            if isinstance(kernel, str):
-                return self._search_named(
-                    name=kernel,
-                    params=params,
-                    columns=columns,
-                    start_nodes=start_nodes,
-                    max_depth=max_depth,
-                    max_paths=max_paths,
-                    strategy=strategy,
-                    parallel=parallel,
-                    intermediate_states=intermediate_states,
-                    progress=progress,
-                    max_visits_per_node=max_visits_per_node,
-                    max_visits_per_cycle=max_visits_per_cycle,
-                    optimizations=optimizations,
-                    timeout=timeout,
-                )
-            if kernel is not None and not isinstance(kernel, Kernel):
-                raise TypeError("kernel must be a Kernel or a registered name")
-            if params is not None or columns is not None:
-                raise ValueError("params and columns require a named native kernel")
+            if not isinstance(kernel, str):
+                raise TypeError("search requires a named native kernel")
+            kernel_params = dict(params or {})
+            self._ensure_payload_columns(columns)
+            start_node_ids = [self.node_id(node) for node in start_nodes]
 
-            if optimizations is not None:
-                raise ValueError(
-                    "target optimizations require a named graph-native kernel"
-                )
-            if kernel is None:
-                kernel = Kernel(
-                    visit,
-                    next_state,
-                    _default_stop(stop, max_paths, timeout, emit),
-                    initial_state,
-                    emit=emit,
-                )
-            self._ensure_payloads(kernel)
-            inner = self._inner.search(
-                kernel._to_inner(),
-                [self.node_id(node) for node in start_nodes],
+            inner = self._inner.search_kernel(
+                kernel,
+                kernel_params,
+                start_node_ids,
                 max_depth,
                 max_paths,
                 strategy,
@@ -637,7 +533,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 intermediate_states,
                 progress,
                 max_visits_per_node,
-                **_search_kwargs(timeout, max_visits_per_cycle=max_visits_per_cycle),
+                **_search_kwargs(timeout, optimizations, max_visits_per_cycle),
             )
             return SearchResult._from_inner(
                 inner, self._id_to_label, self._edge_id_to_label
@@ -668,8 +564,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             between pulls. Expiry raises TimeoutError and closes the stream.
 
             Batches contain at most ``batch_size`` paths. Use a context manager
-            or ``close()`` to release an unfinished search. DSL streaming is not
-            supported yet. Eager typed kernels honor ``parallel``. Lazy Parquet
+            or ``close()`` to release an unfinished search. Eager typed kernels honor
+            ``parallel``. Lazy Parquet
             stores use serial traversal.
             ``optimizations`` has the same graph-native options as :meth:`search`.
             """
@@ -703,12 +599,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             self,
             *,
             start_nodes: Iterable[Hashable],
-            visit: Any | None = None,
-            next_state: Mapping[str, Any] | None = None,
-            stop: Any | None = None,
-            emit: Any | None = None,
-            initial_state: Mapping[str, Any] | None = None,
-            kernel: Kernel | str | None = None,
+            kernel: str,
             params: Mapping[str, Any] | None = None,
             columns: Iterable[str] | None = None,
             max_depth: int | None = None,
@@ -722,11 +613,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             """Return the canonical shallowest path, or raise TimeoutError on expiry."""
             result = self.search(
                 start_nodes=start_nodes,
-                visit=visit,
-                next_state=next_state,
-                stop=stop,
-                emit=emit,
-                initial_state=initial_state,
                 kernel=kernel,
                 params=params,
                 columns=columns,
@@ -743,51 +629,11 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             )
             return result.paths[0] if result.paths else None
 
-        def _search_named(
-            self,
-            *,
-            name: str,
-            params: Mapping[str, Any] | None,
-            columns: Iterable[str] | None,
-            start_nodes: Iterable[Hashable],
-            max_depth: int | None,
-            max_paths: int | None,
-            strategy: str,
-            parallel: bool,
-            intermediate_states: bool,
-            progress: bool,
-            max_visits_per_node: int = 1,
-            max_visits_per_cycle: int | None = None,
-            optimizations: Mapping[str, Any] | None = None,
-            timeout: float | None = None,
-        ) -> "SearchResult":
-            kernel_params = dict(params or {})
-            self._ensure_payload_columns(columns)
-            start_node_ids = [self.node_id(node) for node in start_nodes]
-
-            inner = self._inner.search_kernel(
-                name,
-                kernel_params,
-                start_node_ids,
-                max_depth,
-                max_paths,
-                strategy,
-                parallel,
-                intermediate_states,
-                progress,
-                max_visits_per_node,
-                **_search_kwargs(timeout, optimizations, max_visits_per_cycle),
-            )
-            return SearchResult._from_inner(
-                inner, self._id_to_label, self._edge_id_to_label
-            )
-
         def _ensure_payload_columns(self, columns: Iterable[str] | None) -> None:
             """Project explicit payload columns for a lazy graph's named-kernel search.
 
-            Legacy native kernels can't be introspected for column references like the
-            DSL is, so the caller must declare which LazyFrame payload columns to load
-            via ``columns``. No-op for eager and file-backed graphs.
+            The caller declares LazyFrame payload columns via ``columns``.
+            No-op for eager and file-backed graphs.
             """
             if self._lazy_nodes is None or self._lazy_edges is None:
                 return
@@ -806,34 +652,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             node_cols = frozenset(c for c in wanted if c in node_schema)
             edge_cols = frozenset(c for c in wanted if c in edge_schema)
 
-            if (
-                node_cols == self._loaded_node_cols
-                and edge_cols == self._loaded_edge_cols
-            ):
-                return
-
-            nodes = _collect_stable(
-                self._lazy_nodes.select(_payload_projection(node_cols))
-            )
-            edges = _collect_stable(
-                self._lazy_edges.select(_payload_projection(edge_cols))
-            )
-            self._inner.set_payloads(nodes, edges)
-            self._loaded_node_cols = node_cols
-            self._loaded_edge_cols = edge_cols
-
-        def _ensure_payloads(self, kernel: Kernel) -> None:
-            """Project and "install" the payload columns a lazy graph's kernel references.
-
-            For lazy graphs, collects only the ``src``/``dest``
-            (node) and ``edge`` columns the kernel reads, and swaps them into the native
-            graph. Skips re-projection when the required columns are already loaded.
-            No-op for eager graphs.
-            """
-            if self._lazy_nodes is None or self._lazy_edges is None:
-                return
-
-            node_cols, edge_cols = _referenced_payload_columns(kernel)
             if (
                 node_cols == self._loaded_node_cols
                 and edge_cols == self._loaded_edge_cols
@@ -1044,54 +862,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             kwargs["optimizations"] = dict(optimizations)
         return kwargs
 
-    def _default_stop(
-        stop: Any | None,
-        max_paths: int | None,
-        timeout: float | None,
-        emit: Any | None = None,
-    ) -> Any:
-        if stop is not None:
-            return stop
-        if emit is not None:
-            return DEFAULT_KERNEL_STOP
-        if max_paths is None and timeout is None:
-            raise TypeError(
-                "search() requires 'stop', 'max_paths', or 'timeout' (or an 'emit' predicate)"
-            )
-        return DEFAULT_SEARCH_STOP
-
-    def _referenced_payload_columns(
-        kernel: Kernel,
-    ) -> tuple[frozenset[str], frozenset[str]]:
-        """Return the (node_columns, edge_columns) a kernel reads.
-
-        DSL columns are scoped: ``src.<field>``/``dest.<field>`` resolve to node payload
-        columns and ``edge.<field>`` to edge payload columns. ``state.*`` and ``*.id``
-        columns need no payload projection and are ignored.
-        """
-        node_cols: set[str] = set()
-        edge_cols: set[str] = set()
-
-        exprs: list[Any] = [kernel.visit, kernel.stop]
-        if kernel.emit is not None:
-            exprs.append(kernel.emit)
-        exprs.extend(kernel.next_state.values())
-        exprs.extend(kernel.initial_state.values())
-
-        for expr in exprs:
-            if not isinstance(expr, pl.Expr):
-                continue
-            for name in expr.meta.root_names():
-                scope, _, field = name.partition(".")
-                if not field or field == ID_COL:
-                    continue
-                if scope in ("src", "dest"):
-                    node_cols.add(field)
-                elif scope == "edge" and field not in {SRC_COL, DEST_COL}:
-                    edge_cols.add(field)
-
-        return frozenset(node_cols), frozenset(edge_cols)
-
     def _payload_projection(cols: frozenset[str]) -> list[str]:
         return sorted(cols) or [ID_COL]
 
@@ -1099,7 +869,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
     Edge.__qualname__ = "Edge"
 
     for cls in (
-        Kernel,
         Node,
         Edge,
         Graph,
@@ -1115,13 +884,10 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         "Edge": Edge,
         "Graph": Graph,
         "BidirectionalGraph": BidirectionalGraph,
-        "Kernel": Kernel,
         "SearchPath": SearchPath,
         "SearchResult": SearchResult,
         "SearchStats": SearchStats,
         "SearchStream": SearchStream,
-        "col": col,
-        "lit": lit,
         "rayon_thread_count": rayon_thread_count,
     }
     namespace.update(api, __all__=tuple(api))

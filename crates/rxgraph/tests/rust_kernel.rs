@@ -21,8 +21,8 @@ use parquet::arrow::ArrowWriter;
 use pretty_assertions::assert_eq;
 use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    ArrowRow, ArrowStruct, DslExpr as e, DslKernel, Graph, GraphId, SearchOptions, StateRow,
-    TraversalStrategy, Value, native,
+    ArrowRow, ArrowStruct, Graph, GraphId, SearchOptions, StateRow, TraversalStrategy, Value,
+    native,
     plugin::{ParquetPaths, PayloadField, TypedKernel},
 };
 
@@ -274,43 +274,6 @@ fn registry_kernel_accepts_string_target_on_string_graph() -> AnyResult<()> {
         ]
     );
     assert_eq!(spent(&result.paths[0].state), 4);
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// (c) Equivalence to an equivalent DSL kernel.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn dsl_equivalent_kernel_matches_native_node_sequences() -> AnyResult<()> {
-    let graph = weighted_graph()?;
-
-    let native = WeightedBudget {
-        weight_col: "cost".to_string(),
-        budget: 8,
-        target: 3_u64.into(),
-    };
-    let native_result = graph.search(native, run_opts())?;
-
-    // visit: spent + cost <= budget   (budget held as a literal here)
-    // next_state: spent = spent + cost
-    // stop: dest_id == target
-    let dsl = DslKernel::new(
-        e::state("spent").plus(e::edge("cost")).le(e::uint_lit(8)),
-        [("spent".into(), e::state("spent").plus(e::edge("cost")))],
-        e::dest_id().eq(e::uint_lit(3)),
-        [("spent".into(), Value::U64(0))],
-    );
-    let dsl_result = graph.search(
-        dsl,
-        SearchOptions {
-            strategy: TraversalStrategy::BreadthFirst,
-            parallel: false,
-            ..SearchOptions::new([0_u64])
-        },
-    )?;
-
-    assert_eq!(summarize(&dsl_result), summarize(&native_result));
     Ok(())
 }
 
