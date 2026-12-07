@@ -24,7 +24,7 @@ use arrow::{
 use std::result::Result;
 
 use crate::{
-    graph::{EdgeIndex, Graph, GraphId, NodeIndex, NodeRef},
+    graph::{EdgeIndex, Graph, GraphId, NodeIndex},
     traversal::Transition,
     value::{Value, arrow_value::ColumnReader},
 };
@@ -215,7 +215,7 @@ pub trait Kernel {
     fn initial_state(
         &self,
         graph: &Graph,
-        start: NodeIndex,
+        start: GraphId,
     ) -> Result<Self::State, crate::GraphError>;
 
     /// Evaluates edge acceptance, child state, and completion in one call.
@@ -230,12 +230,12 @@ pub trait Kernel {
     /// remain in the bound. Returned bounds are intersected per path. The hook
     /// must be deterministic and must not rely on its call count or side effects.
     /// The engine may skip transitions on ruled-out prefixes, including their errors.
-    /// IDs are internal node IDs for this graph. A borrowed slice can reuse a
-    /// precomputed target set without allocating or resolving external IDs.
+    /// IDs are graph-local node IDs. A borrowed slice can reuse a precomputed
+    /// target set.
     fn possible_targets<'a>(
         &'a self,
         _cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<Cow<'a, [NodeIndex]>>, crate::GraphError> {
+    ) -> Result<Option<Cow<'a, [GraphId]>>, crate::GraphError> {
         Ok(None)
     }
 
@@ -289,27 +289,16 @@ impl<'a, S> EdgeCtx<'a, S> {
     }
 
     /// Check whether a node can reach a named group in a reusable index.
-    pub fn reaches<'id>(
+    pub fn reaches(
         &self,
         index: &crate::graph::ReachIndex,
         group: u32,
-        node: impl Into<NodeRef<'id>>,
+        node: impl Into<GraphId>,
     ) -> Result<bool, crate::GraphError> {
         index.reaches(self.graph, group, node)
     }
 
-    /// Graph-local index of the source node.
-    pub fn src_index(&self) -> NodeIndex {
-        self.src
-    }
-
-    /// Graph-local index of the destination node.
-    pub fn dest_index(&self) -> NodeIndex {
-        self.dest
-    }
-
-    /// Graph-local index of the current edge.
-    pub fn edge_index(&self) -> EdgeIndex {
+    pub(crate) fn edge_index(&self) -> EdgeIndex {
         self.edge
     }
 
@@ -362,19 +351,19 @@ impl<'a, S> EdgeCtx<'a, S> {
             .read(self.graph.repo.edge_batch(), usize::from(self.edge))
     }
 
-    /// External id of the source node, if present.
-    pub fn src_id(&self) -> Option<GraphId<'a>> {
-        self.graph.repo.external_node(self.src)
+    /// Graph-local source node ID.
+    pub fn src_id(&self) -> GraphId {
+        self.src.into()
     }
 
-    /// External id of the destination node, if present.
-    pub fn dest_id(&self) -> Option<GraphId<'a>> {
-        self.graph.repo.external_node(self.dest)
+    /// Graph-local destination node ID.
+    pub fn dest_id(&self) -> GraphId {
+        self.dest.into()
     }
 
-    /// External id of the current edge, if present.
-    pub fn edge_id(&self) -> Option<GraphId<'a>> {
-        self.graph.repo.external_edge(self.edge)
+    /// Graph-local edge ID.
+    pub fn edge_id(&self) -> GraphId {
+        self.edge.into()
     }
 
     /// Reads node payload column `col` for the source node.

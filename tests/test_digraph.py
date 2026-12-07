@@ -55,25 +55,19 @@ def test_digraph_shortest_path() -> None:
     graph = rxg.BidirectionalGraph.from_edges(
         [
             (
-                route.src,
-                route.dest,
+                int(route.src[5:]),
+                int(route.dest[5:]),
                 {"distance": route.distance, "cost": route.cost},
             )
             for route in routes
         ],
-        nodes=[
-            (
-                destination.name,
-                {"can_travel": destination.can_travel},
-            )
-            for destination in destinations
-        ],
+        nodes=[{"can_travel": destination.can_travel} for destination in destinations],
     )
 
     assert graph.node_count == DESTINATIONS_COUNT
     assert graph.edge_count == 2 * len(routes)
-    assert graph.shortest_path("dest-0", "dest-99") == ["dest-0", "dest-99"]
-    assert graph.shortest_path("dest-99", "dest-0") == ["dest-99", "dest-0"]
+    assert graph.shortest_path(0, 99) == [0, 99]
+    assert graph.shortest_path(99, 0) == [99, 0]
 
 
 def test_digraph_traversal() -> None:
@@ -83,28 +77,22 @@ def test_digraph_traversal() -> None:
     graph = rxg.BidirectionalGraph.from_edges(
         [
             (
-                route.src,
-                route.dest,
+                int(route.src[5:]),
+                int(route.dest[5:]),
                 {"dist": route.distance, "cost": route.cost},
             )
             for route in routes
         ],
-        nodes=[
-            (
-                destination.name,
-                {"can_travel": destination.can_travel},
-            )
-            for destination in destinations
-        ],
+        nodes=[{"can_travel": destination.can_travel} for destination in destinations],
     )
 
     result = graph.search(
-        start_nodes=[destination.name for destination in destinations[:5]],
+        start_nodes=list(range(5)),
         kernel="weighted_budget",
         params={
             "weight_col": "cost",
             "budget": MAX_BUDGET,
-            "target": destinations[-1].name,
+            "target": 99,
         },
         max_paths=5,
     )

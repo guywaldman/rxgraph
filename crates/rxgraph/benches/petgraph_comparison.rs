@@ -27,7 +27,12 @@ fn input(n: usize, branching: bool) -> Edges {
 }
 
 fn rxgraph(n: usize, edges: &Edges) -> Result<Graph> {
-    Ok(Graph::from_parts(0..n as u64, edges.iter().copied())?)
+    Ok(Graph::from_parts(
+        std::iter::repeat_n((), n),
+        edges
+            .iter()
+            .map(|&(_, src, dest)| (src as usize, dest as usize)),
+    )?)
 }
 
 fn petgraph(n: usize, edges: &Edges) -> DiGraph<u64, u64> {
@@ -45,14 +50,8 @@ fn petgraph(n: usize, edges: &Edges) -> DiGraph<u64, u64> {
     graph
 }
 
-fn ids(nodes: Vec<GraphId<'_>>) -> Vec<u64> {
-    nodes
-        .into_iter()
-        .map(|node| match node {
-            GraphId::U64(id) => id,
-            _ => unreachable!(),
-        })
-        .collect()
+fn ids(nodes: Vec<GraphId>) -> Vec<u64> {
+    nodes.into_iter().map(|node| node.0 as u64).collect()
 }
 
 fn bfs(graph: &DiGraph<u64, u64>) -> Vec<u64> {
@@ -191,7 +190,7 @@ fn main() -> Result<()> {
         let edges = input(n, branching);
         let rx = rxgraph(n, &edges)?;
         let pet = petgraph(n, &edges);
-        let same_set = |a: &Vec<GraphId<'_>>, b: &Vec<u64>| {
+        let same_set = |a: &Vec<GraphId>, b: &Vec<u64>| {
             let mut a = ids(a.clone());
             let mut b = b.to_vec();
             a.sort_unstable();
@@ -210,11 +209,11 @@ fn main() -> Result<()> {
             |a, b| a == b,
             runs,
         )?;
-        let bfs = measure(|| Ok(rx.bfs(0_u64, None)?), || bfs(&pet), same_set, runs)?;
-        let dfs = measure(|| Ok(rx.dfs(0_u64, None)?), || dfs(&pet), same_set, runs)?;
+        let bfs = measure(|| Ok(rx.bfs(0_usize, None)?), || bfs(&pet), same_set, runs)?;
+        let dfs = measure(|| Ok(rx.dfs(0_usize, None)?), || dfs(&pet), same_set, runs)?;
         let shortest_bfs = measure(
             || {
-                rx.shortest_path(0_u64, (n - 1) as u64)?
+                rx.shortest_path(0_usize, n - 1)?
                     .context("reachable target")
             },
             || shortest_bfs(&pet, n - 1),
@@ -227,7 +226,7 @@ fn main() -> Result<()> {
         )?;
         let shortest_astar = measure(
             || {
-                rx.shortest_path(0_u64, (n - 1) as u64)?
+                rx.shortest_path(0_usize, n - 1)?
                     .context("reachable target")
             },
             || shortest(&pet, n - 1),

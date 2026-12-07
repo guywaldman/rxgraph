@@ -8,7 +8,7 @@ use std::sync::{
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
-    Evaluation, Graph, GraphId, GraphPath, NodeIndex, SearchOptions, TargetOptions, Transition,
+    Evaluation, Graph, GraphId, GraphPath, SearchOptions, TargetOptions, Transition,
     TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -25,20 +25,18 @@ struct Example {
 
 impl Kernel for Example {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        if self.fail && cx.edge_index() == rxgraph::EdgeIndex(4) {
+        if self.fail && cx.edge_id() == GraphId(4) {
             return Err(rxgraph::GraphError::message("intentional failure"));
         }
-        let next = *cx.state() + u64::from(cx.edge_index()) + 1;
+        let next = *cx.state() + (cx.edge_id().0 as u64) + 1;
         Ok(
-            if cx.dest_index() == rxgraph::NodeIndex(3)
-                || (cx.src_index() == rxgraph::NodeIndex(2)
-                    && cx.dest_index() == rxgraph::NodeIndex(1)
-                    && *cx.state() == 2)
+            if cx.dest_id() == GraphId(3)
+                || (cx.src_id() == GraphId(2) && cx.dest_id() == GraphId(1) && *cx.state() == 2)
             {
                 Transition::Complete(next)
             } else {
@@ -49,29 +47,21 @@ impl Kernel for Example {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
         let targets = match cx {
-            TargetCtx::Start { .. } => Some(vec![rxgraph::NodeIndex(1), rxgraph::NodeIndex(3)]),
-            TargetCtx::Edge { edge, .. } if edge.edge_index() == rxgraph::EdgeIndex(2) => {
-                Some(vec![])
-            }
-            TargetCtx::Edge { edge, .. } if edge.dest_index() == rxgraph::NodeIndex(3) => {
-                Some(vec![rxgraph::NodeIndex(3)])
-            }
+            TargetCtx::Start { .. } => Some(vec![GraphId(1), GraphId(3)]),
+            TargetCtx::Edge { edge, .. } if edge.edge_id() == GraphId(2) => Some(vec![]),
+            TargetCtx::Edge { edge, .. } if edge.dest_id() == GraphId(3) => Some(vec![GraphId(3)]),
             TargetCtx::Edge {
                 edge,
                 parent: Some(value),
                 ..
-            } if edge.edge_index() == rxgraph::EdgeIndex(0) && **value == 0 => {
-                Some(vec![rxgraph::NodeIndex(3)])
-            }
+            } if edge.edge_id() == GraphId(0) && **value == 0 => Some(vec![GraphId(3)]),
             TargetCtx::Edge {
                 edge,
                 parent: Some(value),
                 ..
-            } if edge.edge_index() == rxgraph::EdgeIndex(5) && **value != 2 => {
-                Some(vec![rxgraph::NodeIndex(3)])
-            }
+            } if edge.edge_id() == GraphId(5) && **value != 2 => Some(vec![GraphId(3)]),
             _ => None,
         };
         Ok(targets.map(Cow::Owned))
@@ -92,7 +82,7 @@ fn graph() -> AnyResult<Graph> {
 struct Unknown(Example);
 impl Kernel for Unknown {
     type State = u64;
-    fn initial_state(&self, graph: &Graph, start: NodeIndex) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, graph: &Graph, start: GraphId) -> Result<u64, rxgraph::GraphError> {
         self.0.initial_state(graph, start)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
@@ -108,7 +98,7 @@ fn unknown_targets_consider_every_node_a_candidate() -> AnyResult<()> {
         TraversalStrategy::BreadthFirst,
     ] {
         let run = SearchOptions {
-            start_nodes: vec![0u64.into()],
+            start_nodes: vec![GraphId(0)],
             strategy,
             parallel: false,
             max_depth: Some(5),
@@ -136,15 +126,8 @@ fn unknown_targets_consider_every_node_a_candidate() -> AnyResult<()> {
     Ok(())
 }
 type Row = (Vec<u64>, Vec<u64>, u64, Option<Vec<u64>>);
-fn rows(paths: Vec<GraphPath<'_, u64>>) -> Vec<Row> {
-    let ids = |v: Vec<GraphId<'_>>| {
-        v.into_iter()
-            .map(|id| match id {
-                GraphId::U64(n) => n,
-                _ => unreachable!(),
-            })
-            .collect()
-    };
+fn rows(paths: Vec<GraphPath<u64>>) -> Vec<Row> {
+    let ids = |v: Vec<GraphId>| v.into_iter().map(|id| id.0 as u64).collect();
     paths
         .into_iter()
         .map(|p| (ids(p.nodes), ids(p.edges), p.state, p.intermediate_states))
@@ -162,7 +145,7 @@ fn deferred_matches_exact_paths_history_cycles_and_limits() -> AnyResult<()> {
                     for history in [false,true] {
                         for reverse in [false,true] {
                             for release in [false,true] {
-                                let run=SearchOptions {start_nodes:vec![0u64.into();if parallel{512}else{1}],strategy,parallel,max_depth:Some(6),max_visits_per_node:visits,intermediate_states:history,..Default::default()};
+                                let run=SearchOptions {start_nodes:vec![GraphId(0);if parallel{512}else{1}],strategy,parallel,max_depth:Some(6),max_visits_per_node:visits,intermediate_states:history,..Default::default()};
                                 let kernel=Example{calls:Arc::new(AtomicUsize::new(0)),fail:false};
                                 let expected=graph.search(kernel.clone(),run.clone())?;
                                 let mut stream=graph.search_batches(kernel,optimized(run,TargetOptions{reverse,release_expanded:release,evaluation:Evaluation::Lazy}),7)?;
@@ -178,7 +161,7 @@ fn deferred_matches_exact_paths_history_cycles_and_limits() -> AnyResult<()> {
                 }
             }
             for limit in [0,1,2,20] {
-                let run=SearchOptions{start_nodes:vec![0u64.into()],strategy,parallel:false,max_depth:Some(6),max_visits_per_node:2,max_paths:Some(limit),intermediate_states:true,..Default::default()};
+                let run=SearchOptions{start_nodes:vec![GraphId(0)],strategy,parallel:false,max_depth:Some(6),max_visits_per_node:2,max_paths:Some(limit),intermediate_states:true,..Default::default()};
                 let kernel=Example{calls:Arc::new(AtomicUsize::new(0)),fail:false};
                 let expected=graph.search(kernel.clone(),run.clone())?;
                 let actual=graph.search(kernel,optimized(run,TargetOptions{reverse:true,release_expanded:true,evaluation:Evaluation::Lazy}))?;
@@ -198,7 +181,7 @@ fn deferred_propagates_errors_and_does_not_execute_after_close() -> AnyResult<()
         fail: true,
     };
     let run = SearchOptions {
-        start_nodes: vec![0u64.into()],
+        start_nodes: vec![GraphId(0)],
         strategy: TraversalStrategy::DepthFirst,
         parallel: false,
         ..Default::default()
@@ -238,7 +221,7 @@ struct Spy {
 }
 impl Kernel for Spy {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -249,7 +232,7 @@ impl Kernel for Spy {
     fn possible_targets<'a>(
         &'a self,
         _: &TargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
         self.hooks.fetch_add(1, Ordering::Relaxed);
         Ok(Some(Cow::Owned(vec![])))
     }
@@ -261,7 +244,7 @@ fn deferred_empty_and_zero_limit_skip_kernel_work() -> AnyResult<()> {
         let hooks = Arc::new(AtomicUsize::new(0));
         let calls = Arc::new(AtomicUsize::new(0));
         let run = SearchOptions {
-            start_nodes: vec![0u64.into()],
+            start_nodes: vec![GraphId(0)],
             parallel: false,
             max_paths: limit,
             ..Default::default()
@@ -293,7 +276,7 @@ fn deferred_empty_and_zero_limit_skip_kernel_work() -> AnyResult<()> {
 struct InvalidPostBound;
 impl Kernel for InvalidPostBound {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
@@ -302,9 +285,9 @@ impl Kernel for InvalidPostBound {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
         Ok((match cx {
-            TargetCtx::Start { .. } => Some(vec![rxgraph::NodeIndex(1)]),
+            TargetCtx::Start { .. } => Some(vec![GraphId(1)]),
             TargetCtx::Edge { child: Some(_), .. } => Some(vec![]),
             _ => None,
         })
@@ -324,7 +307,7 @@ fn completed_path_excluded_by_post_bound_reports_contract_error() -> AnyResult<(
     )?;
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
         let run = SearchOptions {
-            start_nodes: vec![0u64.into()],
+            start_nodes: vec![GraphId(0)],
             parallel: false,
             ..Default::default()
         };

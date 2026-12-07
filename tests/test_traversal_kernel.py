@@ -12,33 +12,33 @@ def options(target, weight="cost"):
 
 @pytest.mark.parametrize("method", ["search", "search_first"])
 def test_search_timeout(method):
-    graph = rxg.Graph.from_edges([("a", "b", {"cost": 1})])
+    graph = rxg.Graph.from_edges([(0, 1, {"cost": 1})])
     search = getattr(graph, method)
     with pytest.raises(TimeoutError, match="search timed out"):
-        search(start_nodes=["a"], timeout=0, **options("b"))
-    result = search(start_nodes=["a"], timeout=1.5, **options("b"))
+        search(start_nodes=[0], timeout=0, **options(1))
+    result = search(start_nodes=[0], timeout=1.5, **options(1))
     path = result if method == "search_first" else result.paths[0]
-    assert path.nodes == ["a", "b"]
+    assert path.nodes == [0, 1]
 
 
 @pytest.mark.parametrize("timeout", [-0.1, float("nan"), float("inf"), 1e300])
 def test_invalid_timeout(timeout):
-    graph = rxg.Graph.from_edges([("a", "b", {"cost": 1})])
+    graph = rxg.Graph.from_edges([(0, 1, {"cost": 1})])
     with pytest.raises(ValueError, match="timeout"):
-        graph.search(start_nodes=["a"], timeout=timeout, **options("b"))
+        graph.search(start_nodes=[0], timeout=timeout, **options(1))
 
 
 def test_search_requires_named_kernel_and_rejects_removed_dsl_arguments():
-    graph = rxg.Graph.from_edges([("a", "b", {"cost": 1})])
+    graph = rxg.Graph.from_edges([(0, 1, {"cost": 1})])
     with pytest.raises(TypeError, match="kernel"):
-        graph.search(start_nodes=["a"])
+        graph.search(start_nodes=[0])
     with pytest.raises(TypeError, match="unexpected keyword argument"):
-        graph.search(start_nodes=["a"], visit=pl.lit(True), **options("b"))
+        graph.search(start_nodes=[0], visit=pl.lit(True), **options(1))
 
 
 def test_search_result_objects_do_not_expose_internals():
-    result = rxg.Graph.from_edges([("a", "b", {"cost": 1})]).search(
-        start_nodes=["a"], **options("b")
+    result = rxg.Graph.from_edges([(0, 1, {"cost": 1})]).search(
+        start_nodes=[0], **options(1)
     )
     path = result.paths[0]
     for obj in (result, path):
@@ -46,17 +46,17 @@ def test_search_result_objects_do_not_expose_internals():
         assert not hasattr(obj, "_inner")
     assert not hasattr(path, "_id_to_label")
     assert not hasattr(path, "_edge_id_to_label")
-    assert path.nodes == ["a", "b"]
+    assert path.nodes == [0, 1]
     assert path.edges == [0]
 
 
-def test_bidirectional_search_maps_reverse_edges_to_original_ids():
+def test_bidirectional_search_returns_reverse_edge_ids():
     graph = rxg.BidirectionalGraph.from_edges(
         [(1, 2, {"cost": 1}), (2, 3, {"cost": 1})]
     )
     path = graph.search(start_nodes=[3], max_depth=2, **options(1)).paths[0]
     assert path.nodes == [3, 2, 1]
-    assert path.edges == [1, 0]
+    assert path.edges == [3, 1]
 
 
 def test_search_docstrings_include_high_level_params():
@@ -101,24 +101,24 @@ def test_graph_schema_errors_are_informative() -> None:
 
 
 def test_search_first_is_stable_and_needs_no_limit():
-    graph = rxg.Graph.from_edges([("a", "b", {"cost": 1}), ("a", "c", {"cost": 1})])
+    graph = rxg.Graph.from_edges([(0, 1, {"cost": 1}), (0, 2, {"cost": 1})])
     assert [
-        graph.search_first(start_nodes=["a"], **options("b")).nodes for _ in range(4)
-    ] == [["a", "b"]] * 4
+        graph.search_first(start_nodes=[0], **options(1)).nodes for _ in range(4)
+    ] == [[0, 1]] * 4
 
 
 def test_max_visits_per_node_counts_total_occurrences():
-    graph = rxg.Graph.from_edges([("a", "b", {"cost": 1}), ("b", "a", {"cost": 1})])
+    graph = rxg.Graph.from_edges([(0, 1, {"cost": 1}), (1, 0, {"cost": 1})])
     result = graph.search(
-        start_nodes=["a"],
+        start_nodes=[0],
         max_depth=2,
         max_paths=1,
         max_visits_per_node=2,
-        **options("a"),
+        **options(0),
     )
-    assert result.paths[0].nodes == ["a", "b", "a"]
+    assert result.paths[0].nodes == [0, 1, 0]
     with pytest.raises(RuntimeError, match="max_visits_per_node"):
-        graph.search(start_nodes=["a"], max_visits_per_node=0, **options("a"))
+        graph.search(start_nodes=[0], max_visits_per_node=0, **options(0))
 
 
 @pytest.mark.parametrize("strategy", ["bfs", "dfs"])
@@ -126,30 +126,28 @@ def test_max_visits_per_node_counts_total_occurrences():
 def test_max_visits_per_cycle_for_native_search_and_streams(strategy, limit):
     graph = rxg.Graph.from_edges(
         [
-            ("a", "b", {"weight": 1}),
-            ("b", "a", {"weight": 1}),
-            ("a", "goal", {"weight": 1}),
+            (0, 1, {"weight": 1}),
+            (1, 0, {"weight": 1}),
+            (0, 2, {"weight": 1}),
         ]
     )
     kw = dict(
-        start_nodes=["a"],
+        start_nodes=[0],
         max_depth=7,
         max_visits_per_node=10,
         max_visits_per_cycle=limit,
         strategy=strategy,
         parallel=False,
-        **options("goal", "weight"),
+        **options(2, "weight"),
     )
-    expected = {
-        tuple(["a"] + ["b", "a"] * cycles + ["goal"]) for cycles in range(limit + 1)
-    }
+    expected = {tuple([0] + [1, 0] * cycles + [2]) for cycles in range(limit + 1)}
     assert {tuple(p.nodes) for p in graph.search(**kw).paths} == expected
     assert graph.search_first(
-        start_nodes=["a"],
+        start_nodes=[0],
         max_visits_per_node=10,
         max_visits_per_cycle=limit,
-        **options("goal", "weight"),
-    ).nodes == ["a", "goal"]
+        **options(2, "weight"),
+    ).nodes == [0, 2]
     with graph.search_batches(**kw, batch_size=1) as stream:
         assert {tuple(p.nodes) for batch in stream for p in batch} == expected
 

@@ -8,7 +8,7 @@ use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use native_fixture::{Budget, State};
 use rxgraph::{
-    Evaluation, Graph, GraphId, GraphPath, NodeIndex, SearchOptions, TargetOptions, Transition,
+    Evaluation, Graph, GraphId, GraphPath, SearchOptions, TargetOptions, Transition,
     TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -88,7 +88,7 @@ struct WithTargets<'a, const COUNT: bool> {
 }
 impl<const COUNT: bool> Kernel for WithTargets<'_, COUNT> {
     type State = State;
-    fn initial_state(&self, graph: &Graph, start: NodeIndex) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, graph: &Graph, start: GraphId) -> Result<State, rxgraph::GraphError> {
         self.inner.initial_state(graph, start)
     }
     fn transition(
@@ -103,9 +103,9 @@ impl<const COUNT: bool> Kernel for WithTargets<'_, COUNT> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
         Ok(if matches!(cx, TargetCtx::Start { .. }) {
-            Some(Cow::Owned(vec![NodeIndex(self.target as u32)]))
+            Some(Cow::Owned(vec![GraphId(self.target as usize)]))
         } else {
             None
         })
@@ -113,15 +113,9 @@ impl<const COUNT: bool> Kernel for WithTargets<'_, COUNT> {
 }
 
 type Row = (Vec<u64>, Vec<u64>, String);
-fn row(path: GraphPath<'_, State>) -> AnyResult<Row> {
-    fn ids(items: Vec<GraphId<'_>>) -> Vec<u64> {
-        items
-            .into_iter()
-            .map(|id| match id {
-                GraphId::U64(value) => value,
-                _ => unreachable!(),
-            })
-            .collect()
+fn row(path: GraphPath<State>) -> AnyResult<Row> {
+    fn ids(items: Vec<GraphId>) -> Vec<u64> {
+        items.into_iter().map(|id| id.0 as u64).collect()
     }
     Ok((
         ids(path.nodes),
@@ -137,7 +131,7 @@ fn run<const COUNT: bool, const AUDIT: bool>(
     let calls = AtomicUsize::new(0);
     let run = SearchOptions {
         start_nodes: (0..fixture.starts)
-            .map(|i| ((i * fixture.depth) as u64).into())
+            .map(|i| GraphId(i * fixture.depth))
             .collect(),
         max_depth: Some(fixture.depth),
         strategy,

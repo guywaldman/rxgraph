@@ -64,14 +64,18 @@ def test_from_lazy_matches_eager(strategy: str) -> None:
 
 
 @pytest.mark.parametrize("lazy", [False, True])
-def test_node_id_rejects_unknown_table_backed_node(lazy: bool) -> None:
+def test_traversal_rejects_unknown_table_backed_node(lazy: bool) -> None:
     nodes, edges = _tables()
-    graph = rxg.Graph.from_lazy(nodes.lazy(), edges.lazy()) if lazy else rxg.Graph(nodes, edges)
+    graph = (
+        rxg.Graph.from_lazy(nodes.lazy(), edges.lazy())
+        if lazy
+        else rxg.Graph(nodes, edges)
+    )
 
-    assert graph.node_id(2) == 2
+    assert graph.bfs(2) == [2, 3]
     for missing in (99, -1, 1 << 64):
-        with pytest.raises(ValueError, match="node label"):
-            graph.node_id(missing)
+        with pytest.raises(ValueError, match="node id"):
+            graph.bfs(missing)
 
 
 def test_from_lazy_projects_only_referenced_columns() -> None:

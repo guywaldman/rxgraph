@@ -1,27 +1,21 @@
-use std::result::Result;
-
-use rxgraph::{Graph, GraphError, GraphErrorKind, GraphId, native::GraphStore};
-use std::cell::Cell;
-use std::rc::Rc;
+use rxgraph::{Graph, GraphError, GraphId, native::GraphStore};
+use std::{cell::Cell, rc::Rc, result::Result};
 
 struct CountingStore {
     node_reads: Rc<Cell<usize>>,
     edge_reads: Rc<Cell<usize>>,
 }
-
 impl GraphStore for CountingStore {
     type Node = u32;
     type Edge = u32;
-
-    fn node(&self, id: rxgraph::NodeIndex) -> Result<&u32, GraphError> {
+    fn node(&self, id: GraphId) -> Result<&u32, GraphError> {
         self.node_reads.set(self.node_reads.get() + 1);
-        if id == 1 {
+        if id == GraphId(1) {
             return Err(GraphError::message("unavailable node"));
         }
         Ok(&42)
     }
-
-    fn edge(&self, _: rxgraph::EdgeIndex) -> Result<&u32, GraphError> {
+    fn edge(&self, _: GraphId) -> Result<&u32, GraphError> {
         self.edge_reads.set(self.edge_reads.get() + 1);
         Ok(&7)
     }
@@ -29,26 +23,23 @@ impl GraphStore for CountingStore {
 
 #[test]
 fn iterators_read_payloads_on_demand_and_propagate_errors() -> Result<(), GraphError> {
-    let topology = Graph::from_parts([10_u64, 20, 30], [(5, 20, 10), (6, 20, 20)])?;
+    let topology = Graph::from_parts([(), (), ()], [(1_usize, 0_usize), (1, 1)])?;
     let node_reads = Rc::new(Cell::new(0));
     let edge_reads = Rc::new(Cell::new(0));
-    let store = CountingStore {
+    let graph = topology.with_store(CountingStore {
         node_reads: node_reads.clone(),
         edge_reads: edge_reads.clone(),
-    };
-    let graph = topology.with_store(store)?;
+    })?;
     let mut nodes = graph.nodes();
     let node = nodes.next().unwrap()?;
-    assert_eq!((node.id, node.payload), (GraphId::U64(10), &42));
+    assert_eq!((node.id, node.payload), (GraphId(0), &42));
     assert!(nodes.next().unwrap().is_err());
     let mut edges = graph.edges();
     let edge = edges.next().unwrap()?;
     assert_eq!(
         (edge.id, edge.source, edge.destination, edge.payload),
-        (GraphId::U64(5), GraphId::U64(20), GraphId::U64(10), &7)
+        (GraphId(0), GraphId(1), GraphId(0), &7)
     );
-    assert_eq!(graph.node_count(), 3);
-    // The third node and second edge have not been loaded.
     drop(nodes);
     drop(edges);
     assert_eq!(node_reads.get(), 2);
@@ -59,110 +50,86 @@ fn iterators_read_payloads_on_demand_and_propagate_errors() -> Result<(), GraphE
 #[test]
 fn iterators_expose_current_topology_and_payloads() -> Result<(), GraphError> {
     let mut graph = Graph::from_parts(
-        [(1_u64, "one"), (2, "two"), (3, "isolated")],
-        [(7, 1, 2, 100), (8, 2, 2, 200)],
+        ["one", "two", "isolated"],
+        [(0_usize, 1_usize, 100), (1, 1, 200)],
     )?;
-    graph.add_edge(Some(7_u64.into()), 2_u64, 1_u64, 300)?;
+    assert_eq!(graph.add_edge(GraphId(1), GraphId(0), 300)?, GraphId(2));
     assert_eq!(
         graph
             .nodes()
-            .map(|node| node.map(|node| (node.id, node.payload)))
+            .map(|n| n.map(|n| (n.id, n.payload)))
             .collect::<Result<Vec<_>, _>>()?,
-        vec![
-            (GraphId::U64(1), &"one"),
-            (GraphId::U64(2), &"two"),
-            (GraphId::U64(3), &"isolated")
+        [
+            (GraphId(0), &"one"),
+            (GraphId(1), &"two"),
+            (GraphId(2), &"isolated")
         ]
     );
     assert_eq!(
         graph
             .edges()
-            .map(|edge| edge.map(|edge| (edge.id, edge.source, edge.destination, edge.payload)))
+            .map(|e| e.map(|e| (e.id, e.source, e.destination, e.payload)))
             .collect::<Result<Vec<_>, _>>()?,
-        vec![
-            (GraphId::U64(7), GraphId::U64(2), GraphId::U64(1), &300),
-            (GraphId::U64(8), GraphId::U64(2), GraphId::U64(2), &200)
+        [
+            (GraphId(0), GraphId(0), GraphId(1), &100),
+            (GraphId(1), GraphId(1), GraphId(1), &200),
+            (GraphId(2), GraphId(1), GraphId(0), &300)
         ]
     );
     Ok(())
 }
 
 #[test]
-fn generated_ids_can_be_used_and_replacement_rewires_edges() -> Result<(), GraphError> {
+fn generated_ids_and_cached_values_follow_mutations() -> Result<(), GraphError> {
     let mut graph = Graph::new::<&str, u32>()?;
-    let start = graph.add_node(None, "start");
-    let end = graph.add_node(None, "end");
-    assert_eq!(start, GraphId::U64(0));
-    assert_eq!(end, GraphId::U64(1));
-    let edge = graph.add_edge(None, start.clone(), end.clone(), 7)?;
-    assert_eq!(edge, GraphId::U64(0));
-    let internal = graph.node_index(start.clone()).unwrap();
-    let cached = graph.cached("label", || Ok(*graph.node(internal)?))?;
+    let start = graph.add_node("start");
+    let end = graph.add_node("end");
+    assert_eq!((start, end), (GraphId(0), GraphId(1)));
+    let edge = graph.add_edge(start, end, 7)?;
+    assert_eq!(edge, GraphId(0));
+    let cached = graph.cached("label", || Ok(*graph.node_at(start)?))?;
     assert_eq!(*cached, "start");
-    assert_eq!(graph.add_node(Some(start.clone()), "updated"), start);
-    let refreshed = graph.cached("label", || Ok(*graph.node(internal)?))?;
-    assert_eq!(*refreshed, "updated");
-    assert_eq!(graph.node_count(), 2);
-    assert_eq!(
-        graph.add_edge(Some(edge.clone()), end.clone(), start.clone(), 11)?,
-        edge
-    );
-    assert_eq!(graph.edge_count(), 1);
-    assert_eq!(*graph.edge(rxgraph::EdgeIndex(0))?, 11);
-    assert_eq!(graph.shortest_path(start.clone(), end.clone())?, None);
-    assert_eq!(
-        graph.shortest_path(end.clone(), start.clone())?,
-        Some(vec![GraphId::U64(1), GraphId::U64(0)])
-    );
-    let error = graph.add_edge(None, start, 99_u64, 12).unwrap_err();
-    assert_eq!(error.kind(), GraphErrorKind::InvalidInput);
-    assert_eq!(graph.edge_count(), 1);
+    assert_eq!(graph.remove_node(start)?, Some("start"));
+    let refreshed = graph.cached("label", || Ok(*graph.node_at(GraphId(0))?))?;
+    assert_eq!(*refreshed, "end");
+    assert_eq!(graph.edge_count(), 0);
+    assert!(graph.add_edge(GraphId(0), GraphId(99), 12).is_err());
+    assert_eq!(graph.edge_count(), 0);
     Ok(())
 }
 
 #[test]
-fn generated_ids_skip_existing_ids_and_survive_mutations() -> Result<(), GraphError> {
-    let mut graph = Graph::from_parts(
-        [(0_u64, ()), (1, ()), (2, ())],
-        [(0, 0, 1, ()), (1, 1, 2, ())],
+fn generated_ids_shift_after_removal() -> Result<(), GraphError> {
+    let mut graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize, ()), (1, 2, ())])?;
+    let node = graph.add_node(());
+    assert_eq!(node, GraphId(3));
+    let edge = graph.add_edge(GraphId(0), node, ())?;
+    assert_eq!(edge, GraphId(2));
+    assert!(graph.remove_edge(edge)?.is_some());
+    assert!(graph.remove_node(node)?.is_some());
+    assert_eq!(graph.add_node(()), GraphId(3));
+    assert_eq!(graph.add_edge(GraphId(0), GraphId(1), ())?, GraphId(2));
+    Ok(())
+}
+
+#[test]
+fn batch_updates_are_atomic_and_append_rows() -> Result<(), GraphError> {
+    let mut graph = Graph::from_parts([10, 20], [(0_usize, 1_usize, 3)])?;
+    graph.extend(
+        [30, 31],
+        [(GraphId(1), GraphId(2), 4), (GraphId(2), GraphId(0), 5)],
     )?;
-    let node = graph.add_node(None, ());
-    assert_eq!(node, GraphId::U64(3));
-    let edge = graph.add_edge(None, 0_u64, node.clone(), ())?;
-    assert_eq!(edge, GraphId::U64(2));
-    assert!(graph.remove_edge(edge.clone())?.is_some());
-    assert!(graph.remove_node(node.clone())?.is_some());
-    assert_eq!(graph.add_node(None, ()), GraphId::U64(4));
-    assert_eq!(graph.add_edge(None, 0_u64, 1_u64, ())?, GraphId::U64(3));
-    Ok(())
-}
-
-#[test]
-fn generated_ids_follow_string_graphs_and_allow_maximum_explicit_ids() -> Result<(), GraphError> {
-    let mut graph = Graph::new::<(), ()>()?;
-    assert_eq!(graph.add_node(Some("0".into()), ()), GraphId::from("0"));
-    let next = graph.add_node(None, ());
-    assert_eq!(next, GraphId::from("1"));
+    assert_eq!((graph.node_count(), graph.edge_count()), (4, 3));
+    assert_eq!(*graph.node_at(GraphId(1))?, 20);
+    assert_eq!(*graph.node_at(GraphId(2))?, 30);
+    assert_eq!(*graph.node_at(GraphId(3))?, 31);
+    assert_eq!(*graph.edge_at(GraphId(1))?, 4);
     assert_eq!(
-        graph.add_edge(Some("9".into()), "0", next.clone(), ())?,
-        GraphId::from("9")
+        graph.bfs(GraphId(1), None)?,
+        [GraphId(1), GraphId(2), GraphId(0)]
     );
-    assert_eq!(graph.add_edge(None, "0", next, ())?, GraphId::from("10"));
-    let mut numeric = Graph::new::<(), ()>()?;
-    numeric.add_node(Some(u64::MAX.into()), ());
-    assert_eq!(numeric.add_node(None, ()), GraphId::U64(0));
-    Ok(())
-}
-
-#[test]
-fn invalid_explicit_node_id_panics_without_mutating_the_graph() -> Result<(), GraphError> {
-    let mut graph = Graph::new::<u32, ()>()?;
-    graph.add_node(None, 1);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        graph.add_node(Some("wrong-type".into()), 2);
-    }));
-    assert!(result.is_err());
-    assert_eq!(graph.node_count(), 1);
-    assert_eq!(*graph.node(rxgraph::NodeIndex(0))?, 1);
+    assert!(graph.extend([40], [(GraphId(4), GraphId(99), 8)]).is_err());
+    assert_eq!((graph.node_count(), graph.edge_count()), (4, 3));
+    assert_eq!(*graph.node_at(GraphId(3))?, 31);
     Ok(())
 }

@@ -2,10 +2,9 @@
 use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    Evaluation, Graph, GraphId, GraphPath, NodeIndex, SearchOptions, SearchStats, TargetOptions,
-    Transition, TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx,
-    plugin::ColumnarKernel as Kernel, plugin::ColumnarTargetCtx as TargetCtx,
-    plugin::MemoizableKernel,
+    Evaluation, Graph, GraphId, GraphPath, SearchOptions, SearchStats, TargetOptions, Transition,
+    TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    plugin::ColumnarTargetCtx as TargetCtx, plugin::MemoizableKernel,
 };
 use serde_json::json;
 use std::result::Result;
@@ -66,10 +65,10 @@ impl Fixture {
             unknown,
         })
     }
-    fn targets(&self, mask: u8) -> Vec<NodeIndex> {
+    fn targets(&self, mask: u8) -> Vec<GraphId> {
         (0..8)
             .filter(|i| mask & (1 << i) != 0)
-            .map(|i| rxgraph::NodeIndex((self.target_base + i) as u32))
+            .map(|i| GraphId((self.target_base + i) as usize))
             .collect()
     }
 }
@@ -91,11 +90,11 @@ fn node_depth(mut n: u64) -> u8 {
     }
     depth
 }
-fn possible(f: &Fixture, depth: u8, dest: NodeIndex) -> Option<u8> {
+fn possible(f: &Fixture, depth: u8, dest: GraphId) -> Option<u8> {
     if f.gate {
         return None;
     }
-    let dest = u64::from(dest);
+    let dest = dest.0 as u64;
     if dest >= f.target_base {
         return Some(1 << (dest - f.target_base));
     }
@@ -128,7 +127,7 @@ struct WorkKernel<'a, const COUNT: bool> {
 }
 impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<State, rxgraph::GraphError> {
         Ok(State {
             score: 7,
             mask: ALL,
@@ -143,15 +142,15 @@ impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
             self.calls.fetch_add(1, Ordering::Relaxed);
         }
         let folded = heavy(cx.state().score);
-        let dest = u64::from(cx.dest_index());
+        let dest = cx.dest_id().0 as u64;
         let terminal = dest >= self.data.target_base;
         if self.data.gate && !terminal && ((dest - 1) % WIDTH != folded % WIDTH) {
             return Ok(Transition::Reject);
         }
-        let mask = possible(self.data, cx.state().depth, cx.dest_index())
+        let mask = possible(self.data, cx.state().depth, cx.dest_id())
             .map_or(cx.state().mask, |m| m & cx.state().mask);
         let next = State {
-            score: folded.wrapping_add(u64::from(cx.edge_index())),
+            score: folded.wrapping_add(cx.edge_id().0 as u64),
             mask,
             depth: cx.state().depth + 1,
         };
@@ -168,7 +167,7 @@ impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
         if self.data.unknown {
             return Ok(None);
         }
@@ -176,8 +175,8 @@ impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
             TargetCtx::Start { .. } => Ok(Some(Cow::Owned(self.data.targets(ALL)))),
             TargetCtx::Edge { edge, .. } => Ok(possible(
                 self.data,
-                node_depth(u64::from(edge.src_index())),
-                edge.dest_index(),
+                node_depth(edge.src_id().0 as u64),
+                edge.dest_id(),
             )
             .map(|m| Cow::Owned(self.data.targets(m)))),
         }
@@ -190,15 +189,10 @@ impl<const COUNT: bool> MemoizableKernel for WorkKernel<'_, COUNT> {
     }
 }
 type Row = (Vec<u64>, Vec<u64>, State);
-fn ids(v: Vec<GraphId<'_>>) -> Vec<u64> {
-    v.into_iter()
-        .map(|id| match id {
-            GraphId::U64(n) => n,
-            _ => unreachable!(),
-        })
-        .collect()
+fn ids(v: Vec<GraphId>) -> Vec<u64> {
+    v.into_iter().map(|id| id.0 as u64).collect()
 }
-fn row(p: GraphPath<'_, State>) -> Row {
+fn row(p: GraphPath<State>) -> Row {
     (ids(p.nodes), ids(p.edges), p.state)
 }
 struct Outcome {
@@ -212,7 +206,7 @@ fn run<const COUNT: bool>(
     arm: usize,
 ) -> AnyResult<Outcome> {
     let run = SearchOptions {
-        start_nodes: vec![0u64.into()],
+        start_nodes: vec![GraphId(0)],
         strategy,
         parallel: false,
         ..Default::default()
@@ -278,9 +272,11 @@ fn main() -> AnyResult<()> {
     let f = Fixture::new(gate, case == "unknown")?;
     let output = if mode == "validate" {
         let cold = Instant::now();
-        let _ = f
-            .graph
-            .ancestors_many(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?;
+        let _ = f.graph.ancestors_many(
+            &(f.target_base..f.target_base + 8)
+                .map(|id| GraphId(id as usize))
+                .collect::<Vec<_>>(),
+        )?;
         let cold = cold.elapsed().as_secs_f64();
         let runs = (0..7)
             .map(|a| run::<true>(&f, strategy, a))
@@ -299,8 +295,11 @@ fn main() -> AnyResult<()> {
     } else {
         if matches!(arm, 2 | 4 | 5 | 6) {
             black_box(
-                f.graph
-                    .ancestors_many(&(f.target_base..f.target_base + 8).collect::<Vec<_>>())?,
+                f.graph.ancestors_many(
+                    &(f.target_base..f.target_base + 8)
+                        .map(|id| GraphId(id as usize))
+                        .collect::<Vec<_>>(),
+                )?,
             );
         }
         let warm = Instant::now();

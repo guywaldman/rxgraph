@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result as AnyResult, bail};
 use rxgraph::{
-    Graph, GraphId, NodeIndex, SearchOptions, Transition, TraversalStrategy,
+    Graph, GraphId, SearchOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::EdgeField,
 };
 use serde::Serialize;
@@ -38,7 +38,7 @@ impl Kernel for BoundKernel {
     fn initial_state(
         &self,
         _graph: &Graph,
-        _start: NodeIndex,
+        _start: GraphId,
     ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(SearchState { spent: 0 })
     }
@@ -71,7 +71,7 @@ fn transition(
     };
     Ok(if state.spent > budget {
         Transition::Reject
-    } else if cx.dest_id() == Some(GraphId::U64(target)) {
+    } else if cx.dest_id() == GraphId(target as usize) {
         Transition::Complete(state)
     } else {
         Transition::Continue(state)
@@ -80,7 +80,7 @@ fn transition(
 
 struct Workload {
     graph: Graph,
-    starts: Vec<rxgraph::GraphId<'static>>,
+    starts: Vec<rxgraph::GraphId>,
     bound: BoundKernel,
     depth: usize,
 }
@@ -108,9 +108,7 @@ impl Workload {
         };
         Ok(Self {
             graph,
-            starts: (0..starts)
-                .map(|case| ((case * depth) as u64).into())
-                .collect(),
+            starts: (0..starts).map(|case| GraphId(case * depth)).collect(),
             bound,
             depth,
         })
@@ -118,7 +116,7 @@ impl Workload {
 
     fn run(&self, strategy: TraversalStrategy, parallel: bool, first: bool) -> SearchOptions {
         SearchOptions {
-            start_nodes: self.starts.iter().cloned().map(Into::into).collect(),
+            start_nodes: self.starts.to_vec(),
             max_depth: Some(self.depth),
             max_paths: Some(if first { 1 } else { self.starts.len() }),
             strategy,
@@ -146,17 +144,11 @@ struct Outcome {
     stopped_paths: usize,
 }
 
-fn ids(nodes: &[GraphId<'_>]) -> AnyResult<Vec<u64>> {
-    nodes
-        .iter()
-        .map(|id| match id {
-            GraphId::U64(id) => Ok(*id),
-            GraphId::Str(_) => bail!("benchmark requires UInt64 node ids"),
-        })
-        .collect()
+fn ids(nodes: &[GraphId]) -> AnyResult<Vec<u64>> {
+    nodes.iter().map(|id| Ok(id.0 as u64)).collect()
 }
 
-fn native_outcome(result: rxgraph::SearchResult<'_, SearchState>) -> AnyResult<Outcome> {
+fn native_outcome(result: rxgraph::SearchResult<SearchState>) -> AnyResult<Outcome> {
     let mut paths = Vec::with_capacity(result.paths.len());
     let mut spent = Vec::with_capacity(result.paths.len());
     for path in result.paths {
@@ -176,7 +168,7 @@ fn native_outcome(result: rxgraph::SearchResult<'_, SearchState>) -> AnyResult<O
     })
 }
 
-fn native_first(result: rxgraph::FirstResult<'_, SearchState>) -> AnyResult<Outcome> {
+fn native_first(result: rxgraph::FirstResult<SearchState>) -> AnyResult<Outcome> {
     let mut paths = Vec::new();
     let mut spent = Vec::new();
     if let Some(path) = result.path {

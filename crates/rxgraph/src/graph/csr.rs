@@ -33,6 +33,16 @@ pub(crate) fn build_csr(node_count: usize, edges: &[(NodeIndex, NodeIndex)]) -> 
         offsets[i] += offsets[i - 1];
     }
 
+    if edges.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+        return Ok(Csr {
+            offsets,
+            edge_ids: (0..edges.len())
+                .map(|index| EdgeIndex(index as u32))
+                .collect(),
+            dests: edges.iter().map(|&(_, dest)| dest).collect(),
+        });
+    }
+
     let mut edge_ids = vec![EdgeIndex(0); edges.len()];
     let mut dests = vec![NodeIndex(0); edges.len()];
     let mut cursor = offsets.clone();

@@ -77,3 +77,15 @@ harness = false
 [[bench]]
 name = "petgraph_comparison"
 harness = false
+
+[[bench]]
+name = "petgraph_memory"
+harness = false
+
+[[bench]]
+name = "batch_mutation"
+harness = false
+
+[[bench]]
+name = "adversarial_build"
+harness = false

@@ -7,7 +7,7 @@ use std::{
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
 use rxgraph::{
-    Graph, NodeIndex, ReachIndex, ReachSpec, SearchOptions, TargetOptions, Transition,
+    Graph, GraphId, ReachIndex, ReachSpec, SearchOptions, TargetOptions, Transition,
     TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -26,7 +26,7 @@ fn graph() -> AnyResult<Graph> {
 struct KernelForGroup<'a> {
     index: &'a ReachIndex,
     group: u32,
-    target: NodeIndex,
+    target: GraphId,
     prune: bool,
     transitions: &'a AtomicUsize,
 }
@@ -34,7 +34,7 @@ struct KernelForGroup<'a> {
 impl Kernel for KernelForGroup<'_> {
     type State = usize;
 
-    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<usize, rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<usize, rxgraph::GraphError> {
         Ok(0)
     }
 
@@ -43,11 +43,11 @@ impl Kernel for KernelForGroup<'_> {
         cx: &EdgeCtx<'_, usize>,
     ) -> Result<Transition<usize>, rxgraph::GraphError> {
         self.transitions.fetch_add(1, Ordering::Relaxed);
-        if cx.edge_index() == rxgraph::EdgeIndex(2) {
+        if cx.edge_id() == GraphId(2) {
             return Ok(Transition::Reject);
         }
         let state = cx.state() + 1;
-        Ok(if cx.dest_index() == self.target {
+        Ok(if cx.dest_id() == self.target {
             Transition::Complete(state)
         } else {
             Transition::Continue(state)
@@ -57,7 +57,7 @@ impl Kernel for KernelForGroup<'_> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, usize>,
-    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
         if !self.prune {
             return Ok(None);
         }
@@ -66,7 +66,7 @@ impl Kernel for KernelForGroup<'_> {
                 Ok(Some(Cow::Borrowed(self.index.targets(graph, self.group)?)))
             }
             TargetCtx::Edge { edge, .. } => {
-                if edge.reaches(self.index, self.group, edge.dest_index())? {
+                if edge.reaches(self.index, self.group, edge.dest_id())? {
                     Ok(None)
                 } else {
                     Ok(Some(Cow::Borrowed(&[])))
@@ -83,14 +83,9 @@ impl Kernel for KernelForGroup<'_> {
 #[test]
 fn filtered_index_reused_across_searches_and_rejects_another_graph() -> AnyResult<()> {
     let graph = graph()?;
-    let skip = |edge| edge == rxgraph::EdgeIndex(2);
+    let skip = |edge| edge == GraphId(2);
     let groups = (0..12)
-        .map(|group| {
-            (
-                group,
-                vec![rxgraph::NodeIndex(if group % 2 == 0 { 4 } else { 7 }).into()],
-            )
-        })
+        .map(|group| (group, vec![GraphId(if group % 2 == 0 { 4 } else { 7 })]))
         .collect();
     let index = graph.reach_index(ReachSpec {
         sets: groups,
@@ -104,7 +99,7 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> AnyResul
     ] {
         for (group, target) in [(0, 4), (1, 7), (10, 4), (11, 7)] {
             let run = SearchOptions {
-                start_nodes: vec![0u64.into()],
+                start_nodes: vec![GraphId(0)],
                 strategy,
                 parallel: false,
                 ..Default::default()
@@ -112,7 +107,7 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> AnyResul
             let make_kernel = |prune| KernelForGroup {
                 index: &index,
                 group,
-                target: rxgraph::NodeIndex(target),
+                target: GraphId(target),
                 prune,
                 transitions: &counter,
             };
@@ -138,12 +133,12 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> AnyResul
         KernelForGroup {
             index: &index,
             group: 0,
-            target: rxgraph::NodeIndex(4),
+            target: GraphId(4),
             prune: true,
             transitions: &counter,
         },
         SearchOptions {
-            start_nodes: vec![0u64.into()],
+            start_nodes: vec![GraphId(0)],
             parallel: false,
             ..Default::default()
         }

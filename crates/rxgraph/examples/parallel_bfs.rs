@@ -29,7 +29,7 @@ struct Cost {
 }
 
 struct TripKernel {
-    destination: u64,
+    destination: usize,
     limit: Cost,
 }
 
@@ -67,7 +67,7 @@ impl Kernel for TripKernel {
             return Ok(Transition::Reject);
         }
 
-        Ok(if cx.dest_id()? == Some(GraphId::U64(self.destination)) {
+        Ok(if cx.dest_id() == GraphId(self.destination) {
             Transition::Complete(spent)
         } else {
             Transition::Continue(spent)
@@ -76,32 +76,25 @@ impl Kernel for TripKernel {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let start = 10_000;
-    let destination = 40_000;
+    let start = 0_usize;
+    let destination = 1_usize;
     let hub_count = 10_000;
-    let hubs = (0..hub_count).map(|index| 20_000 + index as u64);
+    let hubs = (0..hub_count).map(|index| 2 + index);
 
     let stations = [start, destination]
         .into_iter()
         .chain(hubs.clone())
-        .map(|id| {
-            (
-                id,
-                Station {
-                    metadata: StationMetadata {
-                        step_free: id != 20_001,
-                        open: id != 20_002,
-                    },
-                },
-            )
+        .map(|id| Station {
+            metadata: StationMetadata {
+                step_free: id != 3,
+                open: id != 4,
+            },
         });
 
     // A wide frontier lets this fixture exercise parallel work.
     let routes = hubs.enumerate().flat_map(|(index, hub)| {
-        let id = 100_000 + 2 * index as u64;
         [
             (
-                id,
                 start,
                 hub,
                 Route {
@@ -116,7 +109,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             ),
             (
-                id + 1,
                 hub,
                 destination,
                 Route {
@@ -154,11 +146,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(result.stats.parallel_edges > 0);
     assert_eq!(result.paths.len(), 1);
     let path = &result.paths[0];
-    let nodes: Vec<_> = path.nodes.iter().map(|node| node.id.clone()).collect();
-    assert_eq!(
-        nodes,
-        [start, 20_000, destination].map(|id| Some(GraphId::U64(id)))
-    );
+    let nodes: Vec<_> = path.nodes.iter().map(|node| node.id).collect();
+    assert_eq!(nodes, [start, 2, destination].map(GraphId));
     assert_eq!(
         path.state,
         Cost {

@@ -1,19 +1,19 @@
 use std::{collections::HashSet, result::Result};
 
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphError, GraphId, ImplicitGraph, Kernel, NodeIndex,
-    SearchOptions, StartCtx, TargetOptions, Transition, TraversalStrategy,
+    EdgeCtx, Evaluation, Graph, GraphError, GraphId, ImplicitGraph, Kernel, SearchOptions,
+    StartCtx, TargetOptions, Transition, TraversalStrategy,
     plugin::{ColumnarEdgeCtx, ColumnarKernel, MemoizableKernel},
 };
 
 struct ColumnarGoal;
 impl ColumnarKernel for ColumnarGoal {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<(), GraphError> {
+    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), GraphError> {
         Ok(())
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, ()>) -> Result<Transition<()>, GraphError> {
-        Ok(if cx.dest_index() == rxgraph::NodeIndex(2) {
+        Ok(if cx.dest_id() == GraphId(2) {
             Transition::Complete(())
         } else {
             Transition::Continue(())
@@ -46,7 +46,7 @@ impl Kernel for NativeGoal {
 
 fn options(limit: Option<usize>, strategy: TraversalStrategy, parallel: bool) -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![0_u64.into()],
+        start_nodes: vec![0_usize.into()],
         max_depth: Some(7),
         max_visits_per_node: usize::MAX,
         max_visits_per_cycle: limit,
@@ -57,7 +57,7 @@ fn options(limit: Option<usize>, strategy: TraversalStrategy, parallel: bool) ->
 }
 
 fn graph() -> Graph {
-    Graph::from_parts([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 0, 2)]).unwrap()
+    Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 0), (0, 2)]).unwrap()
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn limits_completions_and_streams_match_eager_in_both_strategies()
 #[test]
 fn rotations_count_as_one_cycle_without_counting_overlapping_laps()
 -> Result<(), Box<dyn std::error::Error>> {
-    let graph = Graph::from_parts([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 1, 2)])?;
+    let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 0), (1, 2)])?;
     let result = graph.search(
         ColumnarGoal,
         options(Some(1), TraversalStrategy::BreadthFirst, false),
@@ -98,14 +98,8 @@ fn rotations_count_as_one_cycle_without_counting_overlapping_laps()
     assert_eq!(
         paths,
         HashSet::from([
-            vec![GraphId::U64(0), GraphId::U64(1), GraphId::U64(2)],
-            vec![
-                GraphId::U64(0),
-                GraphId::U64(1),
-                GraphId::U64(0),
-                GraphId::U64(1),
-                GraphId::U64(2)
-            ],
+            vec![GraphId(0), GraphId(1), GraphId(2)],
+            vec![GraphId(0), GraphId(1), GraphId(0), GraphId(1), GraphId(2)],
         ])
     );
     Ok(())
@@ -113,7 +107,7 @@ fn rotations_count_as_one_cycle_without_counting_overlapping_laps()
 
 #[test]
 fn self_loops_are_cycles_and_can_be_limited_to_zero() -> Result<(), Box<dyn std::error::Error>> {
-    let graph = Graph::from_parts([0_u64, 1, 2], [(0, 0, 0), (1, 0, 2)])?;
+    let graph = Graph::from_parts([(), (), ()], [(0_usize, 0_usize), (0, 2)])?;
     for (limit, expected) in [(Some(0), 1), (Some(1), 2), (Some(2), 3)] {
         let result = graph.search(
             ColumnarGoal,
@@ -126,13 +120,18 @@ fn self_loops_are_cycles_and_can_be_limited_to_zero() -> Result<(), Box<dyn std:
 
 #[test]
 fn cycles_using_parallel_edges_have_independent_limits() -> Result<(), Box<dyn std::error::Error>> {
-    let graph = Graph::from_parts([0_u64, 1, 2], [(0, 0, 1), (1, 0, 1), (2, 1, 0), (3, 0, 2)])?;
+    let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (0, 1), (1, 0), (0, 2)])?;
     let result = graph.search(
         ColumnarGoal,
         options(Some(1), TraversalStrategy::BreadthFirst, false),
     )?;
     let edges: HashSet<_> = result.paths.iter().map(|path| path.edges.clone()).collect();
-    let edge_ids = |ids: &[u64]| ids.iter().copied().map(GraphId::U64).collect::<Vec<_>>();
+    let edge_ids = |ids: &[u64]| {
+        ids.iter()
+            .copied()
+            .map(|id| GraphId(id as usize))
+            .collect::<Vec<_>>()
+    };
     assert!(edges.contains(&edge_ids(&[0, 2, 1, 2, 3])));
     assert!(!edges.contains(&edge_ids(&[0, 2, 0, 2, 3])));
     Ok(())
@@ -141,8 +140,8 @@ fn cycles_using_parallel_edges_have_independent_limits() -> Result<(), Box<dyn s
 #[test]
 fn native_and_implicit_search_apply_the_same_limit() -> Result<(), Box<dyn std::error::Error>> {
     let typed = Graph::from_parts(
-        [(0_u64, 0_u64), (1, 1), (2, 2)],
-        [(0, 0, 1, ()), (1, 1, 0, ()), (2, 0, 2, ())],
+        [0_u64, 1, 2],
+        [(0_usize, 1_usize, ()), (1, 0, ()), (0, 2, ())],
     )?;
     let run = options(Some(1), TraversalStrategy::BreadthFirst, false);
     assert_eq!(typed.search(NativeGoal, run.clone())?.paths.len(), 2);
@@ -184,7 +183,7 @@ fn parallel_search_and_streams_enforce_cycle_limit()
             TraversalStrategy::DepthFirst,
         ] {
             let mut run = options(Some(1), strategy, true);
-            run.start_nodes = vec![0_u64.into(); 512];
+            run.start_nodes = vec![0_usize.into(); 512];
             let eager = graph.search(ColumnarGoal, run.clone())?;
             assert_eq!(eager.paths.len(), 1024);
             assert!(eager.stats.parallel_edges > 0);

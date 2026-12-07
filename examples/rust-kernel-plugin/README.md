@@ -191,15 +191,15 @@ nodes = Path("nodes.parquet")
 edges = Path("edges.parquet")
 pl.DataFrame(
     {
-        "id": ["a", "b", "c"],
+        "id": pl.Series([0, 1, 2], dtype=pl.UInt64),
         "profile": [{"target": False}, {"target": False}, {"target": True}],
     }
 ).write_parquet(nodes)
 pl.DataFrame(
     {
-        "id": ["ab", "bc"],
-        "src": ["a", "b"],
-        "dest": ["b", "c"],
+        "id": pl.Series([0, 1], dtype=pl.UInt64),
+        "src": pl.Series([0, 1], dtype=pl.UInt64),
+        "dest": pl.Series([1, 2], dtype=pl.UInt64),
         "policy": [
             {"enabled": True, "hop_costs": [1]},
             {"enabled": True, "hop_costs": [1, 1]},
@@ -210,7 +210,7 @@ pl.DataFrame(
 graph = rxg.Graph.from_parquet(nodes, edges, payloads="lazy")
 
 result = graph.search(
-    start_nodes=["a"],
+    start_nodes=[0],
     kernel="hop_budget",
     params={"max_hops": 10, "profile_col": "profile", "policy_col": "policy"},
     max_paths=10,
@@ -270,6 +270,5 @@ A typed kernel's `transition` receives a
 | Accessor | Returns | Notes |
 | --- | --- | --- |
 | `state()` | `&State` | Parent state for the candidate edge. |
-| `src_index()` / `dest_index()` / `edge_index()` | `NodeIndex` / `NodeIndex` / `EdgeIndex` | Internal row ids. |
-| `src_id()` / `dest_id()` / `edge_id()` | `Result<Option<GraphId>>` | External ids, if present. |
+| `src_id()` / `dest_id()` / `edge_id()` | `GraphId` | Graph-local node and edge IDs. |
 | `src()` / `dest()` / `edge()` | `Result<&Node>` / `Result<&Node>` / `Result<&Edge>` | Native structs decoded via `TryFrom<ArrowRow<'_>>`. |

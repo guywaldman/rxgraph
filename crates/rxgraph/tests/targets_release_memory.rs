@@ -6,7 +6,7 @@ use std::{alloc::System, sync::Arc};
 use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    Evaluation, Graph, NodeIndex, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    Evaluation, Graph, GraphId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -21,11 +21,11 @@ const TARGETS: u64 = 16;
 struct ManyTargets;
 impl Kernel for ManyTargets {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), rxgraph::GraphError> {
         Ok(())
     }
     fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
-        Ok(if u64::from(cx.dest_index()) > CHAIN {
+        Ok(if cx.dest_id().0 as u64 > CHAIN {
             Transition::Complete(())
         } else {
             Transition::Continue(())
@@ -34,11 +34,11 @@ impl Kernel for ManyTargets {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [NodeIndex]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
         Ok((match cx {
             TargetCtx::Start { .. } => Some(
                 (1..=TARGETS)
-                    .map(|n| rxgraph::NodeIndex((CHAIN + n) as u32))
+                    .map(|n| GraphId((CHAIN + n) as usize))
                     .collect(),
             ),
             TargetCtx::Edge { .. } => None,
@@ -72,7 +72,7 @@ fn graph() -> AnyResult<Graph> {
 fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> AnyResult<i64> {
     let region = Region::new(GLOBAL);
     let run = SearchOptions {
-        start_nodes: vec![0u64.into()],
+        start_nodes: vec![GraphId(0)],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
         ..Default::default()

@@ -4,15 +4,15 @@ import rxgraph as rxg
 
 
 def _weighted_graph() -> rxg.Graph:
-    # a -> b (1), b -> c (1), a -> c (5). Cheapest path to "c" is a->b->c (cost 2).
+    # a -> b (1), b -> c (1), a -> c (5). Cheapest path to 2 is a->b->c (cost 2).
     # ``from_edges`` infers Python ints as Arrow Int64; the "weighted_budget"
     # kernel reads ``cost`` via ``edge_u64`` which now coerces Int64 -> u64,
     # so no dtype workaround is needed.
     return rxg.Graph.from_edges(
         [
-            ("a", "b", {"cost": 1}),
-            ("b", "c", {"cost": 1}),
-            ("a", "c", {"cost": 5}),
+            (0, 1, {"cost": 1}),
+            (1, 2, {"cost": 1}),
+            (0, 2, {"cost": 5}),
         ]
     )
 
@@ -21,18 +21,18 @@ def test_named_kernel_weighted_budget_returns_expected_paths() -> None:
     graph = _weighted_graph()
 
     result = graph.search(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 100, "target": graph.node_id("c")},
+        params={"weight_col": "cost", "budget": 100, "target": 2},
         columns=["cost"],
         max_paths=5,
     )
 
     paths = [p.nodes for p in result.paths]
-    # Both routes to "c" are within budget.
-    assert ["a", "b", "c"] in paths
-    assert ["a", "c"] in paths
-    assert all(p[-1] == "c" for p in paths)
+    # Both routes to 2 are within budget.
+    assert [0, 1, 2] in paths
+    assert [0, 2] in paths
+    assert all(p[-1] == 2 for p in paths)
 
 
 def test_named_kernel_budget_rejects_over_budget_edges() -> None:
@@ -40,30 +40,30 @@ def test_named_kernel_budget_rejects_over_budget_edges() -> None:
 
     # Budget 2 only admits the cheap two-hop route; the direct a->c (cost 5) is rejected.
     result = graph.search(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 2, "target": graph.node_id("c")},
+        params={"weight_col": "cost", "budget": 2, "target": 2},
         columns=["cost"],
         max_paths=5,
     )
 
-    assert [p.nodes for p in result.paths] == [["a", "b", "c"]]
+    assert [p.nodes for p in result.paths] == [[0, 1, 2]]
     assert result.paths[0].state == {"spent": 2}
 
 
 def test_named_kernel_target_accepts_raw_engine_id() -> None:
     graph = _weighted_graph()
-    target_id = graph.node_id("c")
+    target_id = 2
 
     result = graph.search(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="weighted_budget",
         params={"weight_col": "cost", "budget": 2, "target": target_id},
         columns=["cost"],
         max_paths=5,
     )
 
-    assert [p.nodes for p in result.paths] == [["a", "b", "c"]]
+    assert [p.nodes for p in result.paths] == [[0, 1, 2]]
 
 
 def test_named_kernel_forbids_mixing_with_dsl() -> None:
@@ -71,9 +71,9 @@ def test_named_kernel_forbids_mixing_with_dsl() -> None:
 
     with pytest.raises(TypeError, match="unexpected keyword argument"):
         graph.search(
-            start_nodes=["a"],
+            start_nodes=[0],
             kernel="weighted_budget",
-            params={"weight_col": "cost", "budget": 2, "target": graph.node_id("c")},
+            params={"weight_col": "cost", "budget": 2, "target": 2},
             visit=pl.col("edge.cost") > 0,
             columns=["cost"],
             max_paths=5,
@@ -85,7 +85,7 @@ def test_named_kernel_unknown_name_errors() -> None:
 
     with pytest.raises(ValueError):
         graph.search(
-            start_nodes=["a"],
+            start_nodes=[0],
             kernel="does_not_exist",
             params={},
             columns=["cost"],

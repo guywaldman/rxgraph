@@ -5,82 +5,36 @@ use rxgraph::{Graph, GraphError, GraphId, SearchOptions, Transition, TraversalSt
 #[test]
 fn traversal_observers_follow_global_bfs_and_dfs_order() -> Result<(), GraphError> {
     let graph = Graph::from_parts(
-        ["a", "b", "c", "d"],
-        [
-            ("ab", "a", "b"),
-            ("ac", "a", "c"),
-            ("bc", "b", "c"),
-            ("bd", "b", "d"),
-            ("da", "d", "a"),
-        ],
+        [(), (), (), ()],
+        [(0_usize, 1_usize), (0, 2), (1, 2), (1, 3), (3, 0)],
     )?;
     let mut edges = Vec::new();
-    let nodes = graph.bfs_with("a", None, |step| {
-        edges.push((
-            step.src_id().unwrap().into_owned(),
-            step.edge_id().unwrap().into_owned(),
-            step.dest_id().unwrap().into_owned(),
-            step.depth(),
-        ))
+    let nodes = graph.bfs_with(GraphId(0), None, |step| {
+        edges.push((step.src_id(), step.edge_id(), step.dest_id(), step.depth()))
     })?;
-    assert_eq!(nodes, graph.bfs("a", None)?);
+    assert_eq!(nodes, graph.bfs(GraphId(0), None)?);
     assert_eq!(
         edges,
         [
-            (
-                GraphId::from("a"),
-                GraphId::from("ab"),
-                GraphId::from("b"),
-                1
-            ),
-            (
-                GraphId::from("a"),
-                GraphId::from("ac"),
-                GraphId::from("c"),
-                1
-            ),
-            (
-                GraphId::from("b"),
-                GraphId::from("bd"),
-                GraphId::from("d"),
-                2
-            )
+            (GraphId(0), GraphId(0), GraphId(1), 1),
+            (GraphId(0), GraphId(1), GraphId(2), 1),
+            (GraphId(1), GraphId(3), GraphId(3), 2)
         ]
     );
     edges.clear();
-    let nodes = graph.dfs_with("a", Some(2), |step| {
-        edges.push((
-            step.src_id().unwrap().into_owned(),
-            step.edge_id().unwrap().into_owned(),
-            step.dest_id().unwrap().into_owned(),
-            step.depth(),
-        ))
+    let nodes = graph.dfs_with(GraphId(0), Some(2), |step| {
+        edges.push((step.src_id(), step.edge_id(), step.dest_id(), step.depth()))
     })?;
-    assert_eq!(nodes, graph.dfs("a", Some(2))?);
+    assert_eq!(nodes, graph.dfs(GraphId(0), Some(2))?);
     assert_eq!(
         edges,
         [
-            (
-                GraphId::from("a"),
-                GraphId::from("ab"),
-                GraphId::from("b"),
-                1
-            ),
-            (
-                GraphId::from("b"),
-                GraphId::from("bc"),
-                GraphId::from("c"),
-                2
-            ),
-            (
-                GraphId::from("b"),
-                GraphId::from("bd"),
-                GraphId::from("d"),
-                2
-            )
+            (GraphId(0), GraphId(0), GraphId(1), 1),
+            (GraphId(1), GraphId(2), GraphId(2), 2),
+            (GraphId(1), GraphId(3), GraphId(3), 2)
         ]
     );
-    assert!(graph.bfs_with("unknown", None, |_| {}).is_err());
+    assert!(graph.bfs_with(GraphId(99), None, |_| {}).is_err());
     Ok(())
 }
 
@@ -88,21 +42,11 @@ fn traversal_observers_follow_global_bfs_and_dfs_order() -> Result<(), GraphErro
 fn transition_closure_can_filter_payloads_and_carry_path_state()
 -> Result<(), Box<dyn std::error::Error>> {
     let graph = Graph::from_parts(
-        [
-            ("start", true),
-            ("closed", false),
-            ("middle", true),
-            ("goal", true),
-        ],
-        [
-            ("blocked", "start", "closed", 1_u32),
-            ("first", "start", "middle", 5),
-            ("second", "middle", "goal", 7),
-            ("expensive", "start", "goal", 20),
-        ],
+        [true, false, true, true],
+        [(0_usize, 1_usize, 1_u32), (0, 2, 5), (2, 3, 7), (0, 3, 20)],
     )?;
     let mut observed = Vec::new();
-    graph.bfs_with("start", None, |cx| {
+    graph.bfs_with(GraphId(0), None, |cx| {
         observed.push((*cx.dest().unwrap(), *cx.edge().unwrap(), cx.depth()));
     })?;
     assert_eq!(observed, [(false, 1, 1), (true, 5, 1), (true, 20, 1)]);
@@ -113,19 +57,12 @@ fn transition_closure_can_filter_payloads_and_carry_path_state()
         let result = graph.search_with(
             0_u32,
             |cx| -> Result<Transition<u32>, GraphError> {
-                assert_eq!(
-                    cx.depth(),
-                    if cx.src_id()? == Some(GraphId::Str("middle".into())) {
-                        2
-                    } else {
-                        1
-                    }
-                );
+                assert_eq!(cx.depth(), if cx.src_id() == GraphId(2) { 2 } else { 1 });
                 let total = cx.state() + cx.edge()?;
                 if !*cx.dest()? || total > 15 {
                     return Ok(Transition::Reject);
                 }
-                Ok(if cx.dest_id()? == Some(GraphId::Str("goal".into())) {
+                Ok(if cx.dest_id() == GraphId(3) {
                     Transition::Complete(total)
                 } else {
                     Transition::Continue(total)
@@ -133,7 +70,7 @@ fn transition_closure_can_filter_payloads_and_carry_path_state()
             },
             SearchOptions {
                 strategy,
-                ..SearchOptions::new(["start"])
+                ..SearchOptions::new([GraphId(0)])
             },
         )?;
         assert_eq!(result.paths.len(), 1);
@@ -142,13 +79,9 @@ fn transition_closure_can_filter_payloads_and_carry_path_state()
             result.paths[0]
                 .nodes
                 .iter()
-                .map(|node| node.id.clone().unwrap())
+                .map(|node| node.id)
                 .collect::<Vec<_>>(),
-            [
-                GraphId::Str("start".into()),
-                GraphId::Str("middle".into()),
-                GraphId::Str("goal".into())
-            ]
+            [GraphId(0), GraphId(2), GraphId(3)]
         );
     }
     Ok(())
@@ -156,14 +89,14 @@ fn transition_closure_can_filter_payloads_and_carry_path_state()
 
 #[test]
 fn transition_closure_preserves_custom_errors() -> Result<(), Box<dyn std::error::Error>> {
-    let graph = Graph::from_parts([(1_u64, ()), (2, ())], [(1, 1, 2, ())])?;
+    let graph = Graph::from_parts([(), ()], [(0_usize, 1_usize, ())])?;
     let error = graph
         .search_with(
             (),
             |_| -> Result<Transition<()>, std::io::Error> {
                 Err(std::io::Error::other("rejected"))
             },
-            SearchOptions::new([1_u64]),
+            SearchOptions::new([GraphId(0)]),
         )
         .unwrap_err();
     assert!(
@@ -174,19 +107,19 @@ fn transition_closure_preserves_custom_errors() -> Result<(), Box<dyn std::error
 
 #[test]
 fn transition_closure_works_with_topology_graphs() -> Result<(), GraphError> {
-    let graph = Graph::from_parts(["a", "b", "c"], [("ab", "a", "b"), ("bc", "b", "c")])?;
+    let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 2)])?;
     let result = graph.search_with(
         0_u32,
         |cx| {
             let next = cx.state() + 1;
             assert_eq!(cx.depth(), next as usize);
-            Ok(if cx.dest_id() == Some(GraphId::Str("c".into())) {
+            Ok(if cx.dest_id() == GraphId(2) {
                 Transition::Complete(next)
             } else {
                 Transition::Yield(next)
             })
         },
-        SearchOptions::new(["a"]),
+        SearchOptions::new([GraphId(0)]),
     )?;
     assert_eq!(
         result

@@ -34,7 +34,7 @@ struct BudgetState {
 struct WeightedBudget {
     weight_col: String,
     budget: u64,
-    target: GraphId<'static>,
+    target: GraphId,
 }
 
 impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
@@ -43,7 +43,7 @@ impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
     fn initial_state(
         &self,
         _graph: &Graph,
-        _start: rxgraph::NodeIndex,
+        _start: GraphId,
     ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(BudgetState { spent: 0 })
     }
@@ -59,7 +59,7 @@ impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
         let spent = cx.state().spent.saturating_add(weight);
         Ok(if spent > self.budget {
             Transition::Reject
-        } else if cx.dest_id() == Some(self.target.as_ref()) {
+        } else if cx.dest_id() == self.target {
             Transition::Complete(BudgetState { spent })
         } else {
             Transition::Continue(BudgetState { spent })
@@ -82,7 +82,7 @@ impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
 fn weighted_graph() -> AnyResult<Graph> {
     let nodes = record_batch!((ID_COL, UInt64, [0, 1, 2, 3]))?;
     let edges = record_batch!(
-        (ID_COL, UInt64, [10, 11, 12, 13, 14]),
+        (ID_COL, UInt64, [0, 1, 2, 3, 4]),
         (EDGE_SRC_COL, UInt64, [0, 0, 1, 2, 1]),
         (EDGE_DEST_COL, UInt64, [1, 2, 3, 3, 2]),
         ("cost", UInt64, [3, 10, 4, 1, 2])
@@ -113,9 +113,7 @@ impl SpentState for StateRow {
     }
 }
 
-fn summarize<S: SpentState>(
-    result: &rxgraph::SearchResult<'_, S>,
-) -> Vec<(Vec<u64>, Vec<u64>, u64)> {
+fn summarize<S: SpentState>(result: &rxgraph::SearchResult<S>) -> Vec<(Vec<u64>, Vec<u64>, u64)> {
     let mut rows = result
         .paths
         .iter()
@@ -131,11 +129,8 @@ fn summarize<S: SpentState>(
     rows
 }
 
-fn u64_id(id: &GraphId<'_>) -> u64 {
-    match id {
-        GraphId::U64(value) => *value,
-        GraphId::Str(value) => panic!("expected u64 id, got {value:?}"),
-    }
+fn u64_id(id: &GraphId) -> u64 {
+    id.0 as u64
 }
 
 fn spent(state: &[(String, Value)]) -> u64 {
@@ -148,7 +143,7 @@ fn spent(state: &[(String, Value)]) -> u64 {
 /// Serial BFS from node `a`(0); serial keeps path order deterministic.
 fn run_opts() -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![0_u64.into()],
+        start_nodes: vec![GraphId(0)],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
         ..Default::default()
@@ -165,7 +160,7 @@ fn static_kernel_reaches_target_within_budget() -> AnyResult<()> {
     let kernel = WeightedBudget {
         weight_col: "cost".to_string(),
         budget: 8,
-        target: 3_u64.into(),
+        target: GraphId(3),
     };
 
     let result = graph.search(kernel, run_opts())?;
@@ -174,8 +169,8 @@ fn static_kernel_reaches_target_within_budget() -> AnyResult<()> {
     assert_eq!(
         summarize(&result),
         vec![
-            (vec![0, 1, 2, 3], vec![10, 14, 13], 6),
-            (vec![0, 1, 3], vec![10, 12], 7),
+            (vec![0, 1, 2, 3], vec![0, 4, 3], 6),
+            (vec![0, 1, 3], vec![0, 2], 7),
         ]
     );
     assert_eq!(result.stats.stopped_paths, 2);
@@ -188,12 +183,12 @@ fn static_kernel_initial_state_is_zero() -> AnyResult<()> {
     let kernel = WeightedBudget {
         weight_col: "cost".to_string(),
         budget: 8,
-        target: 3_u64.into(),
+        target: GraphId(3),
     };
     // initial_state ignores graph/start and starts at 0.
     use rxgraph::plugin::ColumnarKernel;
     assert_eq!(
-        kernel.initial_state(&graph, rxgraph::NodeIndex(0))?,
+        kernel.initial_state(&graph, GraphId(0))?,
         BudgetState { spent: 0 }
     );
     Ok(())
@@ -206,7 +201,7 @@ fn static_kernel_budget_too_small_yields_no_paths() -> AnyResult<()> {
         weight_col: "cost".to_string(),
         // 5 can't reach d: a->b->d needs 7, a->b->c->d needs 6.
         budget: 5,
-        target: 3_u64.into(),
+        target: GraphId(3),
     };
 
     let result = graph.search(kernel, run_opts())?;
@@ -227,7 +222,7 @@ fn registry_kernel_matches_static_kernel() -> AnyResult<()> {
     let static_kernel = WeightedBudget {
         weight_col: "cost".to_string(),
         budget: 8,
-        target: 3_u64.into(),
+        target: GraphId(3),
     };
     let static_result = graph.search(static_kernel, run_opts())?;
 
@@ -242,42 +237,14 @@ fn registry_kernel_matches_static_kernel() -> AnyResult<()> {
 }
 
 #[test]
-fn registry_kernel_accepts_string_target_on_string_graph() -> AnyResult<()> {
-    // String-ID variant to prove target parsing handles JSON strings too.
-    let nodes = record_batch!((ID_COL, Utf8, ["a", "b", "d"]))?;
-    let edges = record_batch!(
-        (ID_COL, Utf8, ["ab", "bd"]),
-        (EDGE_SRC_COL, Utf8, ["a", "b"]),
-        (EDGE_DEST_COL, Utf8, ["b", "d"]),
-        ("cost", UInt64, [2, 2])
-    )?;
-    let graph = Graph::from_arrow(nodes, edges)?;
-
-    let boxed = rxgraph::plugin::build_kernel(
-        "weighted_budget",
-        &serde_json::json!({ "weight_col": "cost", "budget": 10, "target": "d" }),
-    )?;
-    let result = boxed.run(
-        &graph,
-        SearchOptions {
-            start_nodes: vec!["a".into()],
-            strategy: TraversalStrategy::BreadthFirst,
-            parallel: false,
-            ..Default::default()
-        },
-    )?;
-
-    assert_eq!(result.paths.len(), 1);
-    assert_eq!(
-        result.paths[0].nodes,
-        vec![
-            GraphId::Str("a".into()),
-            GraphId::Str("b".into()),
-            GraphId::Str("d".into())
-        ]
+fn registry_kernel_rejects_string_target() {
+    assert!(
+        rxgraph::plugin::build_kernel(
+            "weighted_budget",
+            &serde_json::json!({ "weight_col": "cost", "budget": 10, "target": "d" }),
+        )
+        .is_err()
     );
-    assert_eq!(spent(&result.paths[0].state), 4);
-    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -449,7 +416,7 @@ impl native::Kernel for CompoundBudget {
             return Ok(rxgraph::Transition::Reject);
         }
         let state = CompoundState { spent: next_spent };
-        Ok(if cx.dest_id()? == Some(GraphId::U64(2)) {
+        Ok(if cx.dest_id() == GraphId(2) {
             rxgraph::Transition::Complete(state)
         } else {
             rxgraph::Transition::Continue(state)
@@ -494,7 +461,7 @@ fn compound_graph_batches() -> AnyResult<(RecordBatch, RecordBatch)> {
             ArrowField::new("policy", policy.data_type().clone(), true),
         ])),
         vec![
-            Arc::new(UInt64Array::from(vec![10, 11, 12, 13])),
+            Arc::new(UInt64Array::from(vec![0, 1, 2, 3])),
             Arc::new(UInt64Array::from(vec![0, 1, 0, 0])),
             Arc::new(UInt64Array::from(vec![1, 2, 2, 3])),
             Arc::new(charges),
@@ -518,12 +485,9 @@ fn typed_kernel_decodes_compound_edge_payloads() -> AnyResult<()> {
     assert_eq!(result.paths.len(), 1);
     assert_eq!(
         result.paths[0].nodes,
-        vec![GraphId::U64(0), GraphId::U64(1), GraphId::U64(2),]
+        vec![GraphId(0), GraphId(1), GraphId(2),]
     );
-    assert_eq!(
-        result.paths[0].edges,
-        vec![GraphId::U64(10), GraphId::U64(11)]
-    );
+    assert_eq!(result.paths[0].edges, vec![GraphId(0), GraphId(1)]);
     assert_eq!(spent(&result.paths[0].state), 9);
     Ok(())
 }

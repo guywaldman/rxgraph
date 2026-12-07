@@ -7,7 +7,7 @@ use arrow::{
 };
 use criterion::{Criterion, criterion_group, criterion_main};
 use rxgraph::plugin::{ColumnarEdgeCtx, ColumnarKernel};
-use rxgraph::{Graph, GraphError, NodeIndex, SearchOptions, Transition, TraversalStrategy, Value};
+use rxgraph::{Graph, GraphError, GraphId, SearchOptions, Transition, TraversalStrategy, Value};
 
 #[derive(Clone)]
 struct RiskState {
@@ -22,7 +22,7 @@ struct RiskKernel {
 }
 impl ColumnarKernel for RiskKernel {
     type State = RiskState;
-    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<RiskState, GraphError> {
+    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<RiskState, GraphError> {
         Ok(RiskState {
             amount: 0,
             hops: 0,
@@ -152,7 +152,7 @@ impl Workload {
             max_paths: Some(self.cases()),
             strategy: TraversalStrategy::BreadthFirst,
             parallel,
-            ..SearchOptions::new((0..self.cases()).map(|case| account_id(self.chain(case)[0])))
+            ..SearchOptions::new((0..self.cases()).map(|case| GraphId(self.chain(case)[0])))
         }
     }
 
@@ -165,7 +165,7 @@ impl Workload {
 
     fn accounts_table(self) -> RecordBatch {
         let count = self.accounts();
-        let ids = (0..count).map(account_id).collect::<Vec<_>>();
+        let ids = (0..count as u64).collect::<Vec<_>>();
         let mut segment = vec!["retail"; count];
         let mut risk = (0..count)
             .map(|i| ((i * 13) % 40) as i32)
@@ -186,13 +186,13 @@ impl Workload {
 
         batch(
             vec![
-                Field::new("id", DataType::Utf8, false),
+                Field::new("id", DataType::UInt64, false),
                 Field::new("segment", DataType::Utf8, false),
                 Field::new("risk", DataType::Int32, false),
                 Field::new("frozen", DataType::Boolean, false),
             ],
             vec![
-                Arc::new(StringArray::from(ids)) as ArrayRef,
+                Arc::new(UInt64Array::from(ids)) as ArrayRef,
                 Arc::new(StringArray::from(segment)),
                 Arc::new(Int32Array::from(risk)),
                 Arc::new(BooleanArray::from(frozen)),
@@ -278,9 +278,9 @@ impl Workload {
 
 #[derive(Default)]
 struct Edges {
-    id: Vec<String>,
-    src: Vec<String>,
-    dest: Vec<String>,
+    id: Vec<u64>,
+    src: Vec<u64>,
+    dest: Vec<u64>,
     amount: Vec<u64>,
     time: Vec<u64>,
     kind: Vec<&'static str>,
@@ -300,9 +300,9 @@ impl Edges {
         flagged: bool,
         success: bool,
     ) {
-        self.id.push(format!("tx{:08}", self.id.len()));
-        self.src.push(account_id(src));
-        self.dest.push(account_id(dest));
+        self.id.push(self.id.len() as u64);
+        self.src.push(src as u64);
+        self.dest.push(dest as u64);
         self.amount.push(amount);
         self.time.push(time);
         self.kind.push(kind);
@@ -313,9 +313,9 @@ impl Edges {
     fn into_batch(self) -> RecordBatch {
         batch(
             vec![
-                Field::new("id", DataType::Utf8, false),
-                Field::new("src", DataType::Utf8, false),
-                Field::new("dest", DataType::Utf8, false),
+                Field::new("id", DataType::UInt64, false),
+                Field::new("src", DataType::UInt64, false),
+                Field::new("dest", DataType::UInt64, false),
                 Field::new("amount", DataType::UInt64, false),
                 Field::new("time", DataType::UInt64, false),
                 Field::new("kind", DataType::Utf8, false),
@@ -323,9 +323,9 @@ impl Edges {
                 Field::new("success", DataType::Boolean, false),
             ],
             vec![
-                Arc::new(StringArray::from(self.id)) as ArrayRef,
-                Arc::new(StringArray::from(self.src)),
-                Arc::new(StringArray::from(self.dest)),
+                Arc::new(UInt64Array::from(self.id)) as ArrayRef,
+                Arc::new(UInt64Array::from(self.src)),
+                Arc::new(UInt64Array::from(self.dest)),
                 Arc::new(UInt64Array::from(self.amount)),
                 Arc::new(UInt64Array::from(self.time)),
                 Arc::new(StringArray::from(self.kind)),
@@ -338,8 +338,4 @@ impl Edges {
 
 fn batch(fields: Vec<Field>, columns: Vec<ArrayRef>) -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
-}
-
-fn account_id(i: usize) -> String {
-    format!("acct{i:08}")
 }

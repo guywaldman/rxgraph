@@ -28,7 +28,7 @@ def _assert_hop_budget_search(rxg) -> None:
 
         pl.DataFrame(
             {
-                "id": ["a", "b", "c", "d"],
+                "id": pl.Series([0, 1, 2, 3], dtype=pl.UInt64),
                 "profile": [
                     {"target": False},
                     {"target": False},
@@ -39,9 +39,9 @@ def _assert_hop_budget_search(rxg) -> None:
         ).write_parquet(nodes)
         pl.DataFrame(
             {
-                "id": ["ab", "bc", "cd"],
-                "src": ["a", "b", "c"],
-                "dest": ["b", "c", "d"],
+                "id": pl.Series([0, 1, 2], dtype=pl.UInt64),
+                "src": pl.Series([0, 1, 2], dtype=pl.UInt64),
+                "dest": pl.Series([1, 2, 3], dtype=pl.UInt64),
                 "policy": [
                     {"enabled": True, "hop_costs": [1]},
                     {"enabled": True, "hop_costs": [1, 1]},
@@ -52,7 +52,7 @@ def _assert_hop_budget_search(rxg) -> None:
 
         graph = rxg.Graph.from_parquet(nodes, edges, payloads="lazy")
         result = graph.search(
-            start_nodes=["a"],
+            start_nodes=[0],
             kernel="hop_budget",
             params={
                 "max_hops": 10,
@@ -63,7 +63,7 @@ def _assert_hop_budget_search(rxg) -> None:
             parallel=False,
         )
         with graph.search_batches(
-            start_nodes=["a"],
+            start_nodes=[0],
             kernel="hop_budget",
             params={"max_hops": 10, "profile_col": "profile", "policy_col": "policy"},
             max_paths=10,
@@ -73,8 +73,8 @@ def _assert_hop_budget_search(rxg) -> None:
             streamed = [path for batch in stream for path in batch]
         assert streamed == result.paths
 
-    assert result.paths[0].nodes == ["a", "b", "c"]
-    assert result.paths[0].edges == ["ab", "bc"]
+    assert result.paths[0].nodes == [0, 1, 2]
+    assert result.paths[0].edges == [0, 1]
     assert result.paths[0].state == {"hops": 3}
 
 
@@ -106,8 +106,11 @@ def test_implicit_graph_preserves_callback_exception() -> None:
 
 def test_graph_errors_do_not_repeat_wrapped_messages() -> None:
     rxg = _import_plugin()
-    nodes = pl.DataFrame({"id": [1, 1]})
-    edges = pl.DataFrame({"id": [1], "src": [1], "dest": [1]})
+    nodes = pl.DataFrame({"id": [1, 1]}, schema={"id": pl.UInt64})
+    edges = pl.DataFrame(
+        {"id": [0], "src": [0], "dest": [0]},
+        schema={key: pl.UInt64 for key in ("id", "src", "dest")},
+    )
     with pytest.raises(ValueError) as exc:
         rxg.Graph(nodes, edges)
-    assert str(exc.value).count("validation failed for nodes table") == 1
+    assert str(exc.value).count("node ID must equal row index") == 1

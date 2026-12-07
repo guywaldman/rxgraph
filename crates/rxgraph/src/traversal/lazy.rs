@@ -53,7 +53,7 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
     type Path = A::Path;
     type Cache = A::Cache;
 
-    fn node_index(&self, external: GraphId<'_>) -> Result<Option<NodeIndex>> {
+    fn node_index(&self, external: GraphId) -> Result<Option<NodeIndex>> {
         self.inner.node_index(external)
     }
     fn initial_state(&self, start: NodeIndex) -> Result<Self::State> {
@@ -220,13 +220,13 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
     }
 }
 
-pub(crate) fn materialize_graph_lazy<'g, S, O>(
-    graph: &'g Graph,
+pub(crate) fn materialize_graph_lazy<S, O>(
+    graph: &Graph,
     arena: &[PathEntry<LazyState<S>>],
     path: usize,
     history: bool,
     project: impl Fn(&S) -> Result<O>,
-) -> Result<GraphPath<'g, O>> {
+) -> Result<GraphPath<O>> {
     let completed = arena[path].state();
     let state = project(
         completed

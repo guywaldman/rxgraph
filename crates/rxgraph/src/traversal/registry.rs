@@ -27,11 +27,7 @@ pub use inventory;
 /// closure produced by [`boxed_run`].
 pub trait RunKernel: Send + Sync {
     /// Runs the kernel against `graph` with `run` options.
-    fn run<'g>(
-        &self,
-        graph: &'g Graph,
-        run: SearchOptions,
-    ) -> Result<SearchResult<'g>, crate::GraphError>;
+    fn run(&self, graph: &Graph, run: SearchOptions) -> Result<SearchResult, crate::GraphError>;
     /// Optional pull capability. Eager-only custom runners retain source compatibility.
     fn stream(
         &self,
@@ -43,13 +39,13 @@ pub trait RunKernel: Send + Sync {
         ))
     }
     /// Optional target-aware execution; custom runners may leave this unsupported.
-    fn run_optimized<'g>(
+    fn run_optimized(
         &self,
-        _graph: &'g Graph,
+        _graph: &Graph,
         _run: SearchOptions,
         _options: TargetOptions,
         _memo_capacity: Option<usize>,
-    ) -> Result<SearchResult<'g>, crate::GraphError> {
+    ) -> Result<SearchResult, crate::GraphError> {
         Err(crate::GraphError::message(
             "this native kernel runner does not support target optimizations",
         ))
@@ -70,15 +66,11 @@ pub trait RunKernel: Send + Sync {
 
 impl<F> RunKernel for F
 where
-    F: for<'g> Fn(&'g Graph, SearchOptions) -> Result<SearchResult<'g>, crate::GraphError>
+    F: for<'g> Fn(&'g Graph, SearchOptions) -> Result<SearchResult, crate::GraphError>
         + Send
         + Sync,
 {
-    fn run<'g>(
-        &self,
-        graph: &'g Graph,
-        run: SearchOptions,
-    ) -> Result<SearchResult<'g>, crate::GraphError> {
+    fn run(&self, graph: &Graph, run: SearchOptions) -> Result<SearchResult, crate::GraphError> {
         self(graph, run)
     }
 }
@@ -187,11 +179,11 @@ where
         K::State: Send + Sync + Clone,
         F: Fn(&K::State) -> Result<StateRow, crate::GraphError> + Send + Sync + 'static,
     {
-        fn run<'g>(
+        fn run(
             &self,
-            graph: &'g Graph,
+            graph: &Graph,
             run: SearchOptions,
-        ) -> Result<SearchResult<'g>, crate::GraphError> {
+        ) -> Result<SearchResult, crate::GraphError> {
             graph
                 .search(self.0.clone(), run)?
                 .try_map_state(|state| (self.1)(state))
@@ -203,13 +195,13 @@ where
         ) -> Result<Box<dyn super::NativeBatchStream>, crate::GraphError> {
             super::stream::graph_stream(graph, self.0.clone(), Arc::clone(&self.1), run)
         }
-        fn run_optimized<'g>(
+        fn run_optimized(
             &self,
-            graph: &'g Graph,
+            graph: &Graph,
             run: SearchOptions,
             options: TargetOptions,
             memo_capacity: Option<usize>,
-        ) -> Result<SearchResult<'g>, crate::GraphError> {
+        ) -> Result<SearchResult, crate::GraphError> {
             if memo_capacity.unwrap_or(0) > 0 {
                 return Err(crate::GraphError::message(
                     "this native kernel runner does not support memoization",
@@ -255,11 +247,11 @@ where
         K: super::MemoizableKernel + Clone + Send + Sync + 'static,
         K::State: Send + Sync + Clone + Serialize,
     {
-        fn run<'g>(
+        fn run(
             &self,
-            graph: &'g Graph,
+            graph: &Graph,
             run: SearchOptions,
-        ) -> Result<SearchResult<'g>, crate::GraphError> {
+        ) -> Result<SearchResult, crate::GraphError> {
             graph
                 .search(self.0.clone(), run)?
                 .try_map_state(encode_state)
@@ -276,13 +268,13 @@ where
                 run,
             )
         }
-        fn run_optimized<'g>(
+        fn run_optimized(
             &self,
-            graph: &'g Graph,
+            graph: &Graph,
             run: SearchOptions,
             options: TargetOptions,
             memo_capacity: Option<usize>,
-        ) -> Result<SearchResult<'g>, crate::GraphError> {
+        ) -> Result<SearchResult, crate::GraphError> {
             if let Some(capacity) = memo_capacity.filter(|&n| n > 0) {
                 graph
                     .search(

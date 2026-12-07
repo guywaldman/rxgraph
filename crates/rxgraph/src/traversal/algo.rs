@@ -16,12 +16,12 @@ impl Graph {
     /// Breadth-first traversal with a callback for each newly discovered node.
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
-    pub fn bfs_with<'id>(
+    pub fn bfs_with(
         &self,
-        start: impl Into<crate::NodeRef<'id>>,
+        start: impl Into<crate::GraphId>,
         max_depth: Option<usize>,
         mut visit: impl FnMut(&EdgeCtx<'_, ()>),
-    ) -> Result<Vec<crate::GraphId<'_>>, crate::GraphError> {
+    ) -> Result<Vec<crate::GraphId>, crate::GraphError> {
         let cache = PayloadCache::new();
         self.bfs_observe(start, max_depth, |candidate| {
             visit(&EdgeCtx::new(self, candidate, &(), &cache));
@@ -31,12 +31,12 @@ impl Graph {
     /// Depth-first traversal with a callback for each newly discovered node.
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
-    pub fn dfs_with<'id>(
+    pub fn dfs_with(
         &self,
-        start: impl Into<crate::NodeRef<'id>>,
+        start: impl Into<crate::GraphId>,
         max_depth: Option<usize>,
         mut visit: impl FnMut(&EdgeCtx<'_, ()>),
-    ) -> Result<Vec<crate::GraphId<'_>>, crate::GraphError> {
+    ) -> Result<Vec<crate::GraphId>, crate::GraphError> {
         let cache = PayloadCache::new();
         self.dfs_observe(start, max_depth, |candidate| {
             visit(&EdgeCtx::new(self, candidate, &(), &cache));
@@ -50,7 +50,7 @@ impl Graph {
         initial: S,
         transition: F,
         options: SearchOptions,
-    ) -> Result<SearchResult<'_, S>, crate::GraphError>
+    ) -> Result<SearchResult<S>, crate::GraphError>
     where
         S: Clone + Send + Sync,
         F: Fn(&EdgeCtx<'_, S>) -> Result<Transition<S>, crate::GraphError> + Sync,
@@ -69,7 +69,7 @@ impl Graph {
         &self,
         kernel: K,
         options: SearchOptions,
-    ) -> Result<SearchResult<'_, K::State>, crate::GraphError>
+    ) -> Result<SearchResult<K::State>, crate::GraphError>
     where
         K::State: Send + Sync + Clone,
     {
@@ -92,7 +92,7 @@ impl Graph {
         &self,
         kernel: K,
         options: SearchOptions,
-    ) -> Result<FirstResult<'_, K::State>, crate::GraphError>
+    ) -> Result<FirstResult<K::State>, crate::GraphError>
     where
         K::State: Send + Sync + Clone,
     {
@@ -112,7 +112,7 @@ where
 {
     type State = S;
 
-    fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<S, crate::GraphError> {
+    fn initial_state(&self, _: &Graph, _: crate::GraphId) -> Result<S, crate::GraphError> {
         Ok(self.initial.clone())
     }
 
@@ -134,16 +134,16 @@ where
     P: Fn(&K::State) -> AnyResult<O>,
 {
     type State = K::State;
-    type Path = GraphPath<'g, O>;
+    type Path = GraphPath<O>;
     type Cache = PayloadCache;
 
-    fn node_index(&self, external: crate::GraphId<'_>) -> AnyResult<Option<NodeIndex>> {
+    fn node_index(&self, external: crate::GraphId) -> AnyResult<Option<NodeIndex>> {
         Ok(self.graph.repo.internal_node(external))
     }
 
     fn initial_state(&self, node: NodeIndex) -> AnyResult<Self::State> {
         self.kernel
-            .initial_state(self.graph, node)
+            .initial_state(self.graph, node.into())
             .map_err(Into::into)
     }
 
@@ -203,13 +203,13 @@ where
     }
 }
 
-pub(crate) fn materialize_path<'g, S, O>(
-    graph: &'g Graph,
+pub(crate) fn materialize_path<S, O>(
+    graph: &Graph,
     arena: &[PathEntry<S>],
     path: usize,
     intermediate_states: bool,
     project: impl Fn(&S) -> AnyResult<O>,
-) -> AnyResult<GraphPath<'g, O>> {
+) -> AnyResult<GraphPath<O>> {
     let state = project(arena[path].state())?;
     let mut states = intermediate_states.then(|| Vec::with_capacity(arena[path].depth + 1));
     let (nodes, edges) = graph_path_ids(graph, arena, path, |entry| {
@@ -229,12 +229,12 @@ pub(crate) fn materialize_path<'g, S, O>(
     })
 }
 
-pub(super) fn graph_path_ids<'g, S>(
-    graph: &'g Graph,
+pub(super) fn graph_path_ids<S>(
+    graph: &Graph,
     arena: &[PathEntry<S>],
     path: usize,
     mut capture: impl FnMut(&PathEntry<S>) -> AnyResult<()>,
-) -> AnyResult<(Vec<crate::GraphId<'g>>, Vec<crate::GraphId<'g>>)> {
+) -> AnyResult<(Vec<crate::GraphId>, Vec<crate::GraphId>)> {
     engine::collect_path(arena, path, |entry| {
         let node = graph
             .repo
@@ -290,7 +290,7 @@ mod tests {
 
     impl Kernel for TestKernel {
         type State = crate::StateRow;
-        fn initial_state(&self, _: &Graph, _: NodeIndex) -> Result<Self::State, crate::GraphError> {
+        fn initial_state(&self, _: &Graph, _: GraphId) -> Result<Self::State, crate::GraphError> {
             Ok(if self.hops {
                 vec![("hops".into(), Value::U64(0))]
             } else {
@@ -302,7 +302,7 @@ mod tests {
             cx: &EdgeCtx<'_, Self::State>,
         ) -> Result<Transition<Self::State>, crate::GraphError> {
             if self.check_ok && cx.edge_value("ok")? != Value::Bool(true)
-                || self.skip_ac && cx.edge_id() == Some(GraphId::from("ac"))
+                || self.skip_ac && cx.edge_id() == GraphId(1)
             {
                 return Ok(Transition::Reject);
             }
@@ -312,8 +312,15 @@ mod tests {
             }
             let stop = match self.target {
                 Target::EndKind => cx.dest_value("kind")? == Value::Str("end".into()),
-                Target::Str(id) => cx.dest_id() == Some(GraphId::from(id)),
-                Target::Number(id) => cx.dest_id() == Some(GraphId::U64(id)),
+                Target::Str(id) => {
+                    cx.dest_id()
+                        == GraphId(match id {
+                            "a" => 0,
+                            "d" => 3,
+                            _ => unreachable!(),
+                        })
+                }
+                Target::Number(id) => cx.dest_id() == GraphId(id as usize),
                 Target::Always => true,
                 Target::Never => false,
             };
@@ -329,14 +336,14 @@ mod tests {
         Graph {
             repo: Repo::from_tables(
                 record_batch!(
-                    (ID_COL, Utf8, ["a", "b", "c", "d"]),
+                    (ID_COL, UInt64, [0, 1, 2, 3]),
                     ("kind", Utf8, ["start", "mid", "mid", "end"])
                 )
                 .unwrap(),
                 record_batch!(
-                    (ID_COL, Utf8, ["ab", "ac", "bd", "cd", "ba"]),
-                    (EDGE_SRC_COL, Utf8, ["a", "a", "b", "c", "b"]),
-                    (EDGE_DEST_COL, Utf8, ["b", "c", "d", "d", "a"]),
+                    (ID_COL, UInt64, [0, 1, 2, 3, 4]),
+                    (EDGE_SRC_COL, UInt64, [0, 0, 1, 2, 1]),
+                    (EDGE_DEST_COL, UInt64, [1, 2, 3, 3, 0]),
                     ("ok", Boolean, [true, false, true, true, true])
                 )
                 .unwrap(),
@@ -351,7 +358,7 @@ mod tests {
         Graph {
             repo: Repo::from_tables(
                 record_batch!(
-                    (ID_COL, Utf8, ["s", "a", "b", "c", "d", "e", "f", "z"]),
+                    (ID_COL, UInt64, [0, 1, 2, 3, 4, 5, 6, 7]),
                     (
                         "kind",
                         Utf8,
@@ -360,21 +367,9 @@ mod tests {
                 )
                 .unwrap(),
                 record_batch!(
-                    (
-                        ID_COL,
-                        Utf8,
-                        ["sa", "sb", "sc", "ad", "ae", "bf", "cz", "dz", "ez", "fz"]
-                    ),
-                    (
-                        EDGE_SRC_COL,
-                        Utf8,
-                        ["s", "s", "s", "a", "a", "b", "c", "d", "e", "f"]
-                    ),
-                    (
-                        EDGE_DEST_COL,
-                        Utf8,
-                        ["a", "b", "c", "d", "e", "f", "z", "z", "z", "z"]
-                    ),
+                    (ID_COL, UInt64, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+                    (EDGE_SRC_COL, UInt64, [0, 0, 0, 1, 1, 2, 3, 4, 5, 6]),
+                    (EDGE_DEST_COL, UInt64, [1, 2, 3, 4, 5, 6, 7, 7, 7, 7]),
                     (
                         "ok",
                         Boolean,
@@ -392,11 +387,11 @@ mod tests {
     fn integer_graph() -> Graph {
         Graph {
             repo: Repo::from_tables(
-                record_batch!((ID_COL, UInt64, [1, 2, 3])).unwrap(),
+                record_batch!((ID_COL, UInt64, [0, 1, 2])).unwrap(),
                 record_batch!(
-                    (ID_COL, UInt64, [10, 20]),
-                    (EDGE_SRC_COL, UInt64, [1, 2]),
-                    (EDGE_DEST_COL, UInt64, [2, 3])
+                    (ID_COL, UInt64, [0, 1]),
+                    (EDGE_SRC_COL, UInt64, [0, 1]),
+                    (EDGE_DEST_COL, UInt64, [1, 2])
                 )
                 .unwrap(),
             )
@@ -439,30 +434,22 @@ mod tests {
     fn traversal() -> SearchOptions {
         SearchOptions {
             parallel: false,
-            ..SearchOptions::new(["a"])
+            ..SearchOptions::new([GraphId(0)])
         }
     }
 
-    fn path_set(result: &SearchResult<'_>) -> Vec<Vec<String>> {
+    fn path_set(result: &SearchResult) -> Vec<Vec<String>> {
         let mut paths = result
             .paths
             .iter()
-            .map(|p| {
-                p.nodes
-                    .iter()
-                    .map(|n| id_label(n.clone()))
-                    .collect::<Vec<_>>()
-            })
+            .map(|p| p.nodes.iter().map(|n| id_label(*n)).collect::<Vec<_>>())
             .collect::<Vec<_>>();
         paths.sort();
         paths
     }
 
-    fn id_label(id: GraphId<'_>) -> String {
-        match id {
-            GraphId::U64(value) => value.to_string(),
-            GraphId::Str(value) => value.into_owned(),
-        }
+    fn id_label(id: GraphId) -> String {
+        id.0.to_string()
     }
 
     fn state_u64(state: &[(String, Value)], name: &str) -> u64 {
@@ -493,19 +480,11 @@ mod tests {
         assert_eq!(result.paths.len(), 2);
         assert_eq!(
             result.paths[0].nodes,
-            vec![
-                GraphId::Str("a".into()),
-                GraphId::Str("b".into()),
-                GraphId::Str("d".into())
-            ]
+            vec![GraphId(0), GraphId(1), GraphId(3)]
         );
         assert_eq!(
             result.paths[1].nodes,
-            vec![
-                GraphId::Str("a".into()),
-                GraphId::Str("c".into()),
-                GraphId::Str("d".into())
-            ]
+            vec![GraphId(0), GraphId(2), GraphId(3)]
         );
         assert_eq!(
             result.stats,
@@ -538,7 +517,7 @@ mod tests {
                 max_depth: Some(1),
                 parallel: false,
                 strategy: TraversalStrategy::DepthFirst,
-                ..SearchOptions::new(["a".to_string()])
+                ..SearchOptions::new([GraphId(0)])
             },
         );
 
@@ -550,7 +529,7 @@ mod tests {
                 .iter()
                 .map(|p| p.nodes.clone())
                 .collect::<Vec<_>>(),
-            vec![vec![GraphId::Str("a".into()), GraphId::Str("b".into())]]
+            vec![vec![GraphId(0), GraphId(1)]]
         );
         assert_eq!(result.stats.evaluated_edges, 2);
         assert_eq!(result.stats.accepted_edges, 1);
@@ -574,7 +553,7 @@ mod tests {
                 SearchOptions {
                     strategy: TraversalStrategy::BreadthFirst,
                     parallel: false,
-                    ..SearchOptions::new(["a".to_string()])
+                    ..SearchOptions::new([GraphId(0)])
                 },
             )
             .unwrap();
@@ -589,7 +568,7 @@ mod tests {
                     strategy: TraversalStrategy::BreadthFirst,
                     parallel: false,
                     intermediate_states: true,
-                    ..SearchOptions::new(["a".to_string()])
+                    ..SearchOptions::new([GraphId(0)])
                 },
             )
             .unwrap();
@@ -640,11 +619,11 @@ mod tests {
                 max_visits_per_node: 2,
                 parallel: false,
                 strategy: TraversalStrategy::DepthFirst,
-                ..SearchOptions::new(["a"])
+                ..SearchOptions::new([GraphId(0)])
             },
         );
         let result = graph.search(kernel, options).unwrap();
-        assert_eq!(path_set(&result), vec![vec!["a", "b", "a"]]);
+        assert_eq!(path_set(&result), vec![vec!["0", "1", "0"]]);
 
         let (kernel, invalid_options) = (
             TestKernel {
@@ -656,7 +635,7 @@ mod tests {
             SearchOptions {
                 max_visits_per_node: 0,
                 strategy: TraversalStrategy::DepthFirst,
-                ..SearchOptions::new(["a"])
+                ..SearchOptions::new([GraphId(0)])
             },
         );
         assert!(
@@ -682,7 +661,7 @@ mod tests {
                 SearchOptions {
                     strategy: TraversalStrategy::DepthFirst,
                     parallel: true,
-                    ..SearchOptions::new(["s"])
+                    ..SearchOptions::new([GraphId(0)])
                 },
             )
         };
@@ -690,18 +669,16 @@ mod tests {
         for _ in 0..4 {
             let (kernel, options) = search();
             let first = graph.search_first(kernel, options).unwrap().path.unwrap();
-            assert_eq!(
-                first.nodes,
-                vec![
-                    GraphId::Str("s".into()),
-                    GraphId::Str("c".into()),
-                    GraphId::Str("z".into())
-                ]
-            );
+            assert_eq!(first.nodes, vec![GraphId(0), GraphId(3), GraphId(7)]);
         }
 
-        let starts = std::iter::once("c")
-            .chain(["d", "e", "f"].into_iter().cycle().take(1_023))
+        let starts = std::iter::once(GraphId(3))
+            .chain(
+                [GraphId(4), GraphId(5), GraphId(6)]
+                    .into_iter()
+                    .cycle()
+                    .take(1_023),
+            )
             .collect::<Vec<_>>();
         for threads in [1, 2, 4] {
             let pool = rayon::ThreadPoolBuilder::new()
@@ -726,10 +703,7 @@ mod tests {
                 .unwrap()
                 .path
                 .unwrap();
-            assert_eq!(
-                first.nodes,
-                vec![GraphId::Str("c".into()), GraphId::Str("z".into())]
-            );
+            assert_eq!(first.nodes, vec![GraphId(3), GraphId(7)]);
         }
     }
 
@@ -744,7 +718,7 @@ mod tests {
             },
             SearchOptions {
                 strategy: TraversalStrategy::DepthFirst,
-                ..SearchOptions::new(["missing".to_string()])
+                ..SearchOptions::new([GraphId(999)])
             },
         );
 
@@ -763,7 +737,7 @@ mod tests {
         let result = graph
             .search(
                 TestKernel {
-                    target: Target::Number(3),
+                    target: Target::Number(2),
                     check_ok: false,
                     skip_ac: false,
                     hops: false,
@@ -771,7 +745,7 @@ mod tests {
                 SearchOptions {
                     strategy: TraversalStrategy::BreadthFirst,
                     parallel: false,
-                    ..SearchOptions::new([1u64])
+                    ..SearchOptions::new([GraphId(0)])
                 },
             )
             .unwrap();
@@ -779,12 +753,9 @@ mod tests {
         assert_eq!(result.paths.len(), 1);
         assert_eq!(
             result.paths[0].nodes,
-            vec![GraphId::U64(1), GraphId::U64(2), GraphId::U64(3)]
+            vec![GraphId(0), GraphId(1), GraphId(2)]
         );
-        assert_eq!(
-            result.paths[0].edges,
-            vec![GraphId::U64(10), GraphId::U64(20)]
-        );
+        assert_eq!(result.paths[0].edges, vec![GraphId(0), GraphId(1)]);
     }
 
     #[test]
@@ -802,7 +773,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(path_set(&result), vec![vec!["a", "b", "d"]]);
+        assert_eq!(path_set(&result), vec![vec!["0", "1", "3"]]);
     }
 
     #[test]
@@ -820,7 +791,7 @@ mod tests {
                 SearchOptions {
                     strategy: TraversalStrategy::BreadthFirst,
                     parallel: false,
-                    ..SearchOptions::new(["s".to_string()])
+                    ..SearchOptions::new([GraphId(0)])
                 },
             )
             .unwrap();
@@ -830,7 +801,7 @@ mod tests {
                 SearchOptions {
                     strategy: TraversalStrategy::BreadthFirst,
                     parallel: true,
-                    ..SearchOptions::new(["s".to_string()])
+                    ..SearchOptions::new([GraphId(0)])
                 },
             )
             .unwrap();
@@ -856,7 +827,9 @@ mod tests {
             skip_ac: false,
             hops: false,
         };
-        let start_nodes = (0..starts).collect::<Vec<_>>();
+        let start_nodes = (0..starts)
+            .map(|id| GraphId(id as usize))
+            .collect::<Vec<_>>();
 
         for strategy in [
             TraversalStrategy::BreadthFirst,
@@ -908,7 +881,7 @@ mod tests {
                     strategy: TraversalStrategy::BreadthFirst,
                     max_paths: Some(2),
                     parallel: true,
-                    ..SearchOptions::new(["s".to_string()])
+                    ..SearchOptions::new([GraphId(0)])
                 },
             )
             .unwrap();
@@ -930,15 +903,15 @@ mod tests {
                 SearchOptions {
                     strategy: TraversalStrategy::DepthFirst,
                     parallel: true,
-                    ..SearchOptions::new(["s".to_string()])
+                    ..SearchOptions::new([GraphId(0)])
                 },
             )
             .unwrap();
 
         assert_eq!(result.paths.len(), 4);
         for path in &result.paths {
-            assert_eq!(path.nodes.first(), Some(&GraphId::Str("s".into())));
-            assert_eq!(path.nodes.last(), Some(&GraphId::Str("z".into())));
+            assert_eq!(path.nodes.first(), Some(&GraphId(0)));
+            assert_eq!(path.nodes.last(), Some(&GraphId(7)));
         }
         assert_eq!(path_set(&result).len(), 4);
     }
@@ -964,7 +937,7 @@ mod tests {
                     SearchOptions {
                         strategy: TraversalStrategy::DepthFirst,
                         parallel: true,
-                        ..SearchOptions::new(["s".to_string()])
+                        ..SearchOptions::new([GraphId(0)])
                     },
                 )
                 .unwrap();
@@ -979,7 +952,7 @@ mod tests {
                     SearchOptions {
                         strategy: TraversalStrategy::DepthFirst,
                         parallel: false,
-                        ..SearchOptions::new(["s".to_string()])
+                        ..SearchOptions::new([GraphId(0)])
                     },
                 )
                 .unwrap();
@@ -1004,7 +977,7 @@ mod tests {
                     strategy: TraversalStrategy::DepthFirst,
                     max_paths: Some(2),
                     parallel: true,
-                    ..SearchOptions::new(["s".to_string()])
+                    ..SearchOptions::new([GraphId(0)])
                 },
             )
             .unwrap();

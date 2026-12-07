@@ -16,8 +16,8 @@ use arrow::array::{RecordBatch, record_batch};
 use parquet::arrow::ArrowWriter;
 use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    ArrowRow, Evaluation, Graph, GraphId, NodeIndex, ReachIndex, ReachSpec, SearchOptions,
-    SearchStats, TargetOptions, Transition, TraversalStrategy, native,
+    ArrowRow, Evaluation, Graph, GraphId, ReachIndex, ReachSpec, SearchOptions, SearchStats,
+    TargetOptions, Transition, TraversalStrategy, native,
     plugin::{
         NativeBatchStream, OwnedGraphPath, ParquetPaths, PayloadField, TypedKernel,
         TypedPayloadCache, boxed_typed_run, build_typed_kernel,
@@ -103,23 +103,16 @@ impl native::Kernel for Kernel {
             }
             let mut targets = Vec::new();
             for index in 0..graph.node_count() {
-                let node = rxgraph::NodeIndex(index as u32);
+                let node = GraphId(index);
                 if cx.node_at(node)?.target {
                     targets.push(node);
                 }
             }
             // A non-current edge can be read while preparing graph-wide data.
-            assert!(
-                cx.edge_at(rxgraph::EdgeIndex(4))?.cost == 5,
-                "unexpected edge payload"
-            );
-            assert!(matches!(
-                cx.node_id_at(rxgraph::NodeIndex(5))?,
-                Some(GraphId::U64(150))
-            ));
+            assert!(cx.edge_at(GraphId(4))?.cost == 5, "unexpected edge payload");
             Ok(Prepared {
                 index: graph.reach_index(ReachSpec {
-                    sets: vec![(7, targets.into_iter().map(Into::into).collect())],
+                    sets: vec![(7, targets.into_iter().collect())],
                     skip_edge: None,
                 })?,
             })
@@ -133,17 +126,13 @@ impl native::Kernel for Kernel {
         cx: &native::EdgeCtx<'_, '_, Node, Edge, State>,
     ) -> Result<Transition<State>, Self::Error> {
         assert!(cx.graph().is_some());
-        assert!(!cx.node_at(rxgraph::NodeIndex(5))?.target);
-        assert!(cx.edge_at(rxgraph::EdgeIndex(4))?.cost == 5);
-        assert!(matches!(
-            cx.node_id_at(rxgraph::NodeIndex(5))?,
-            Some(GraphId::U64(150))
-        ));
+        assert!(!cx.node_at(GraphId(5))?.target);
+        assert!(cx.edge_at(GraphId(4))?.cost == 5);
         if self.prune
             && !cx.reaches(
                 &self.prepared.get().context("kernel not prepared")?.index,
                 7,
-                cx.dest_index(),
+                cx.dest_id(),
             )?
         {
             return Ok(Transition::Reject);
@@ -161,27 +150,19 @@ impl native::Kernel for Kernel {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, Node, Edge, State>,
-    ) -> Result<Option<Cow<'a, [NodeIndex]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [GraphId]>>, Self::Error> {
         match cx {
             native::TargetCtx::Start { start, .. } => {
                 TARGET_START_HOOKS.fetch_add(1, Ordering::Relaxed);
                 assert!(start.graph().is_some());
-                assert!(!start.node_at(rxgraph::NodeIndex(5))?.target);
-                assert!(start.edge_at(rxgraph::EdgeIndex(4))?.cost == 5);
-                assert!(matches!(
-                    start.node_id_at(rxgraph::NodeIndex(5))?,
-                    Some(GraphId::U64(150))
-                ));
+                assert!(!start.node_at(GraphId(5))?.target);
+                assert!(start.edge_at(GraphId(4))?.cost == 5);
             }
             native::TargetCtx::Edge { edge, .. } => {
                 TARGET_EDGE_HOOKS.fetch_add(1, Ordering::Relaxed);
                 assert!(edge.graph().is_some());
-                assert!(!edge.node_at(rxgraph::NodeIndex(5))?.target);
-                assert!(edge.edge_at(rxgraph::EdgeIndex(4))?.cost == 5);
-                assert!(matches!(
-                    edge.node_id_at(rxgraph::NodeIndex(5))?,
-                    Some(GraphId::U64(150))
-                ));
+                assert!(!edge.node_at(GraphId(5))?.target);
+                assert!(edge.edge_at(GraphId(4))?.cost == 5);
             }
         }
         Ok(None)
@@ -198,13 +179,13 @@ rxgraph::plugin::inventory::submit! {
 fn batches() -> AnyResult<(RecordBatch, RecordBatch)> {
     Ok((
         record_batch!(
-            ("id", UInt64, [100, 110, 120, 130, 140, 150]),
+            ("id", UInt64, [0, 1, 2, 3, 4, 5]),
             ("target", Boolean, [false, false, false, true, false, false])
         )?,
         record_batch!(
-            ("id", UInt64, [200, 201, 202, 203, 204]),
-            ("src", UInt64, [100, 110, 100, 120, 140]),
-            ("dest", UInt64, [110, 130, 120, 140, 150]),
+            ("id", UInt64, [0, 1, 2, 3, 4]),
+            ("src", UInt64, [0, 1, 0, 2, 4]),
+            ("dest", UInt64, [1, 3, 2, 4, 5]),
             ("cost", UInt64, [1, 2, 3, 4, 5])
         )?,
     ))
@@ -212,16 +193,14 @@ fn batches() -> AnyResult<(RecordBatch, RecordBatch)> {
 
 fn run() -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![100_u64.into()],
+        start_nodes: vec![GraphId(0)],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
         ..Default::default()
     }
 }
 
-fn snapshot(
-    paths: &[OwnedGraphPath],
-) -> Vec<(Vec<GraphId<'static>>, Vec<GraphId<'static>>, String)> {
+fn snapshot(paths: &[OwnedGraphPath]) -> Vec<(Vec<GraphId>, Vec<GraphId>, String)> {
     paths
         .iter()
         .map(|p| (p.nodes.clone(), p.edges.clone(), format!("{:?}", p.state)))
@@ -267,12 +246,9 @@ fn check_graph(graph: Arc<Graph>, parquet: Option<ParquetPaths>) -> AnyResult<()
     assert_eq!(baseline.paths.len(), 1);
     assert_eq!(
         baseline.paths[0].nodes,
-        vec![100_u64.into(), 110_u64.into(), 130_u64.into()]
+        vec![GraphId(0), GraphId(1), GraphId(3)]
     );
-    assert_eq!(
-        baseline.paths[0].edges,
-        vec![200_u64.into(), 201_u64.into()]
-    );
+    assert_eq!(baseline.paths[0].edges, vec![GraphId(0), GraphId(1)]);
     let pruned = direct(true, None)?;
     assert_eq!(snapshot(&baseline.paths), snapshot(&pruned.paths));
     assert!(pruned.stats.evaluated_edges < baseline.stats.evaluated_edges);
@@ -352,7 +328,7 @@ fn check_eager_parallel_traversal(graph: Arc<Graph>) -> AnyResult<()> {
         let kernel = boxed_typed_run(Kernel::new(true));
         let cache = TypedPayloadCache::default();
         let serial = SearchOptions {
-            start_nodes: vec![100_u64.into(); 1024],
+            start_nodes: vec![GraphId(0); 1024],
             intermediate_states: true,
             ..run()
         };

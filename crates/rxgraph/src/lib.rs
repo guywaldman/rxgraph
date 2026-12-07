@@ -14,10 +14,7 @@ mod traversal;
 mod value;
 
 pub use error::{GraphError, GraphErrorKind, SearchError};
-pub use graph::{
-    Dot, Edge, EdgeIndex, EdgeRef, Graph, GraphId, GraphRows, Node, NodeIndex, NodeRef, ReachIndex,
-    ReachSpec,
-};
+pub use graph::{Dot, Edge, Graph, GraphId, GraphRows, Node, ReachIndex, ReachSpec};
 pub use traversal::native::{EdgeCtx, ImplicitGraph, Kernel, StartCtx, TargetCtx};
 pub use traversal::{
     ArrowList, ArrowRow, ArrowStruct, Evaluation, FirstResult, GraphPath, SearchOptions,
@@ -39,3 +36,5 @@ pub mod plugin {
         build_typed_kernel, inventory,
     };
 }
+
+pub(crate) use graph::{EdgeIndex, NodeIndex};

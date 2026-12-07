@@ -1,3 +1,5 @@
+> Historical review: the graph-local ID migration supersedes the ID recommendations below.
+
 # Public API review
 
 This review records proposals made before the expression DSL was removed.

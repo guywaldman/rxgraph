@@ -8,7 +8,7 @@ use std::{
 
 use crate::fixture::{State, WorkKernel};
 use rxgraph::{
-    Graph, NodeIndex, Transition, plugin::ColumnarEdgeCtx as EdgeCtx,
+    Graph, GraphId, Transition, plugin::ColumnarEdgeCtx as EdgeCtx,
     plugin::ColumnarKernel as Kernel,
 };
 
@@ -49,7 +49,7 @@ impl<B: Buffer, const COUNT: bool> Kernel for HeapKernel<'_, B, COUNT> {
     fn initial_state(
         &self,
         graph: &Graph,
-        start: NodeIndex,
+        start: GraphId,
     ) -> Result<Self::State, rxgraph::GraphError> {
         let meta = self.inner.initial_state(graph, start)?;
         let mut values = (0..self.words).map(|i| i as u64 + 19).collect::<Vec<_>>();

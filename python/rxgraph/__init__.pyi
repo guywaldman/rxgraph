@@ -1,12 +1,11 @@
-from collections.abc import Hashable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from os import PathLike
-from typing import Any, Literal, Self, TypeVar
+from typing import Any, Literal, Self
 
 from polars import DataFrame, LazyFrame
 
-NodeLabel = TypeVar("NodeLabel", bound=Hashable)
-GraphId = int | str
+GraphId = int
 
 def rayon_thread_count() -> int:
     """Return the Rayon worker thread count used by rxgraph."""
@@ -14,14 +13,14 @@ def rayon_thread_count() -> int:
 
 @dataclass
 class Node:
-    id: Hashable
+    id: int
     payload: dict[str, Any]
 
 @dataclass
 class Edge:
-    id: Hashable
-    source: Hashable
-    destination: Hashable
+    id: int
+    source: int
+    destination: int
     payload: dict[str, Any]
 
 class Graph:
@@ -35,24 +34,21 @@ class Graph:
         """Build an empty mutable graph or a graph from node and edge tables.
 
         Nodes require ``id`` and edges require ``id``, ``src``, and ``dest``.
-        All ID columns must be either UInt64 or string. Optional ``type``
+        IDs must be UInt64 and equal their row positions. Optional ``type``
         columns must be string when present.
         """
         ...
 
-    def add_node(self, node: Hashable = ..., **attrs: Any) -> Hashable: ...
-    def add_nodes_from(
-        self, nodes: Iterable[NodeLabel | tuple[NodeLabel, Mapping[str, Any]]]
-    ) -> None: ...
-    def add_edge(self, src: Hashable, dest: Hashable, **attrs: Any) -> int: ...
+    def add_node(self, **attrs: Any) -> int: ...
+    def update_node(self, node: int, **attrs: Any) -> None: ...
+    def add_nodes_from(self, nodes: Iterable[Mapping[str, Any]]) -> None: ...
+    def add_edge(self, src: int, dest: int, **attrs: Any) -> int: ...
     def add_edges_from(
         self,
-        edges: Iterable[
-            tuple[NodeLabel, NodeLabel] | tuple[NodeLabel, NodeLabel, Mapping[str, Any]]
-        ],
+        edges: Iterable[tuple[int, int] | tuple[int, int, Mapping[str, Any]]],
     ) -> None: ...
-    def remove_node(self, node: Hashable) -> None: ...
-    def remove_edge(self, src: Hashable, dest: Hashable) -> None: ...
+    def remove_node(self, node: int) -> None: ...
+    def remove_edge(self, edge: int) -> None: ...
     def nodes(self) -> Iterator[Node]: ...
     def edges(
         self,
@@ -60,13 +56,11 @@ class Graph:
     @classmethod
     def from_edges(
         cls,
-        edges: Iterable[
-            tuple[NodeLabel, NodeLabel] | tuple[NodeLabel, NodeLabel, Mapping[str, Any]]
-        ],
+        edges: Iterable[tuple[int, int] | tuple[int, int, Mapping[str, Any]]],
         *,
-        nodes: Iterable[NodeLabel | tuple[NodeLabel, Mapping[str, Any]]] | None = None,
+        nodes: Iterable[Mapping[str, Any]] | None = None,
     ) -> Self:
-        """Build a directed graph from Python node labels and edge tuples."""
+        """Build a directed graph from node payloads and graph-local edge endpoints."""
         ...
 
     @classmethod
@@ -96,13 +90,10 @@ class Graph:
     def node_count(self) -> int: ...
     @property
     def edge_count(self) -> int: ...
-    def node_id(self, label: Hashable) -> GraphId:
-        """Return the graph ID for a label; it may change after graph mutation."""
-        ...
     def search(
         self,
         *,
-        start_nodes: Iterable[Hashable],
+        start_nodes: Iterable[int],
         kernel: str,
         params: Mapping[str, Any] | None = None,
         columns: Iterable[str] | None = None,
@@ -122,7 +113,7 @@ class Graph:
     def search_batches(
         self,
         *,
-        start_nodes: Iterable[Hashable],
+        start_nodes: Iterable[int],
         kernel: str,
         params: Mapping[str, Any] | None = None,
         columns: Iterable[str] | None = None,
@@ -141,7 +132,7 @@ class Graph:
     def search_first(
         self,
         *,
-        start_nodes: Iterable[Hashable],
+        start_nodes: Iterable[int],
         kernel: str,
         params: Mapping[str, Any] | None = None,
         columns: Iterable[str] | None = None,
@@ -153,28 +144,28 @@ class Graph:
         optimizations: Mapping[str, Any] | None = None,
         timeout: float | None = None,
     ) -> SearchPath | None: ...
-    def bfs(self, start: Hashable, max_depth: int | None = None) -> list[Any]:
+    def bfs(self, start: int, max_depth: int | None = None) -> list[Any]:
         """Return nodes reachable from ``start`` in breadth-first order."""
         ...
-    def dfs(self, start: Hashable, max_depth: int | None = None) -> list[Any]:
+    def dfs(self, start: int, max_depth: int | None = None) -> list[Any]:
         """Return nodes reachable from ``start`` in depth-first pre-order."""
         ...
-    def ancestors_many(self, targets: Iterable[Hashable]) -> list[Any]:
+    def ancestors_many(self, targets: Iterable[int]) -> list[Any]:
         """Return nodes that can reach any target, excluding targets, in BFS order."""
         ...
-    def descendants_many(self, sources: Iterable[Hashable]) -> list[Any]:
+    def descendants_many(self, sources: Iterable[int]) -> list[Any]:
         """Return nodes reachable from any source, excluding sources, in BFS order."""
         ...
-    def shortest_path(self, source: Hashable, target: Hashable) -> list[Any] | None:
+    def shortest_path(self, source: int, target: int) -> list[Any] | None:
         """Return an unweighted directed shortest path, if one exists."""
         ...
-    def out_degrees(self) -> dict[Hashable, int]:
+    def out_degrees(self) -> dict[int, int]:
         """Return out-degree for each node in node insertion order."""
         ...
-    def in_degrees(self) -> dict[Hashable, int]:
+    def in_degrees(self) -> dict[int, int]:
         """Return in-degree for each node in node insertion order."""
         ...
-    def degrees(self) -> dict[Hashable, int]:
+    def degrees(self) -> dict[int, int]:
         """Return total directed degree for each node in node insertion order."""
         ...
     def weakly_connected_components(self) -> list[list[Any]]:
@@ -191,22 +182,19 @@ class BidirectionalGraph(Graph):
     ) -> None:
         """Build an empty mutable bidirectional graph or from node and edge tables.
 
-        Each input edge is available in both directions. Reverse rows receive
-        synthetic engine IDs, but traversal path edges are mapped back to the
-        original input edge IDs.
+        Each input edge is available in both directions; each direction has
+        its own graph-local edge ID.
         """
         ...
 
     @classmethod
     def from_edges(
         cls,
-        edges: Iterable[
-            tuple[NodeLabel, NodeLabel] | tuple[NodeLabel, NodeLabel, Mapping[str, Any]]
-        ],
+        edges: Iterable[tuple[int, int] | tuple[int, int, Mapping[str, Any]]],
         *,
-        nodes: Iterable[NodeLabel | tuple[NodeLabel, Mapping[str, Any]]] | None = None,
+        nodes: Iterable[Mapping[str, Any]] | None = None,
     ) -> Self:
-        """Build a bidirectional graph from Python node labels and edge tuples."""
+        """Build a bidirectional graph from node payloads and graph-local edge endpoints."""
         ...
 
 class SearchStats:
@@ -239,8 +227,8 @@ class SearchStats:
 class SearchPath:
     """One yielded or completed path returned by a traversal."""
 
-    nodes: list[Any]
-    edges: list[Any]
+    nodes: list[int]
+    edges: list[int]
     state: dict[str, Any]
     intermediate_states: list[dict[str, Any]] | None = None
 

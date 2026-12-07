@@ -9,42 +9,40 @@ which paths to return.
 Install with `uv add rxgraph polars` or `pip install rxgraph polars`.
 Requires Python 3.11+ and Polars 1.x (1.40.1 or newer) or 2.x.
 
-Build a graph from Python labels and attributes. This search tracks the total
-fare and returns a route to `"airport"` within the budget.
+Build a graph from graph-local node IDs and attributes. This search tracks the total
+fare and returns a route to node `2` within the budget.
 
 ```pycon
 >>> import rxgraph as rxg
 >>> graph = rxg.Graph.from_edges([
-...     ("home", "station", {"fare": 2}),
-...     ("station", "airport", {"fare": 3}),
-...     ("home", "airport", {"fare": 12}),
+...     (0, 1, {"fare": 2}),
+...     (1, 2, {"fare": 3}),
+...     (0, 2, {"fare": 12}),
 ... ])
->>> graph.shortest_path("home", "airport")
-['home', 'airport']
+>>> graph.shortest_path(0, 2)
+[0, 2]
 >>> result = graph.search(
-...     start_nodes=["home"], kernel="weighted_budget",
-...     params={"weight_col": "fare", "budget": 5, "target": "airport"},
+...     start_nodes=[0], kernel="weighted_budget",
+...     params={"weight_col": "fare", "budget": 5, "target": 2},
 ... )
 >>> result.paths[0].nodes
-['home', 'station', 'airport']
+[0, 1, 2]
 >>> result.paths[0].state
 {'spent': 5}
 
 ```
 
-Use `Graph()` with `add_node` and `add_edge` to build incrementally. Edge
-endpoints are added automatically. Graphs built with `from_edges` can also be
-modified using `add_node`, `add_edge`, `remove_node`, and `remove_edge`.
-The native graph rebuilds on the next read after a change. `Graph` is directed
-and `BidirectionalGraph` adds reverse edges. Homogeneous string or unsigned
-integer node labels are used directly as IDs, including in named-kernel parameters. For mixed or other hashable labels, use
-`graph.node_id(label)` when passing an ID to a native kernel.
-Those mapped IDs can change when the graph is mutated.
+Use `Graph()` with `add_node` and `add_edge` to build incrementally, and
+`update_node` to change node attributes. IDs are
+zero-based positions in the graph. Removing a node or edge shifts later IDs.
+`from_edges` infers nodes up to the largest endpoint. Graphs built with it are
+mutable; the native graph rebuilds on the next read after a change. `Graph` is
+directed and `BidirectionalGraph` assigns distinct IDs to reverse edges.
 
 ```python
 graph = rxg.Graph()
-home = graph.add_node(name="Home")  # Returns a generated ID; a label can be supplied.
-airport = graph.add_node("airport", name="Airport")
+home = graph.add_node(name="Home")
+airport = graph.add_node(name="Airport")
 edge = graph.add_edge(home, airport, fare=12)  # Returns an edge ID.
 for node in graph.nodes():
     print(node)
@@ -58,27 +56,19 @@ Use `graph.to_dot()` for a Graphviz DOT representation labeled with node and edg
 
 For columnar data, pass Polars DataFrames to `Graph(nodes, edges)` or use
 `Graph.from_lazy` and `Graph.from_parquet`. Node tables require `id` and edge
-tables require `id`, `src`, and `dest`. Identity columns use unsigned integer
-IDs or strings.
+tables require `id`, `src`, and `dest`. IDs are unsigned integers matching the row positions.
 
 ## Rust
 
-Pass node IDs and `(edge_id, source, destination)` tuples to build the graph
-directly from Rust data.
+Build topology from unit node rows and `(source, destination)` edge tuples.
+IDs are assigned in input order.
 
 ```rust
-use std::result::Result;
 use rxgraph::{Graph, GraphId};
 
 fn main() -> Result<(), rxgraph::GraphError> {
-    let graph = Graph::from_parts(
-        ["home", "station", "airport"],
-        [("train-1", "home", "station"), ("train-2", "station", "airport")],
-    )?;
-    assert_eq!(
-        graph.shortest_path("home", "airport")?,
-        Some(vec![GraphId::from("home"), GraphId::from("station"), GraphId::from("airport")]),
-    );
+    let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 2)])?;
+    assert_eq!(graph.shortest_path(GraphId(0), GraphId(2))?, Some(vec![GraphId(0), GraphId(1), GraphId(2)]));
     Ok(())
 }
 ```
@@ -94,16 +84,16 @@ to the same kernel API.
 cargo run -p rxgraph --example parallel_bfs
 ```
 
-Mutable typed graphs can generate IDs or accept explicit IDs. Reusing an ID
-replaces its payload; for edges it also updates the endpoints.
+Mutable typed graphs assign IDs when nodes and edges are added. Removing an
+item shifts later IDs.
 
 ```rust
 use rxgraph::Graph;
 # fn main() -> Result<(), rxgraph::GraphError> {
 let mut graph = Graph::new::<&str, u32>()?;
-let home = graph.add_node(None, "Home");
-let airport = graph.add_node(Some(42_u64.into()), "Airport");
-let edge = graph.add_edge(None, home, airport, 12)?;
+let home = graph.add_node("Home");
+let airport = graph.add_node("Airport");
+let edge = graph.add_edge(home, airport, 12)?;
 for node in graph.nodes() {
     println!("{}", node?);
 }
@@ -115,50 +105,44 @@ for edge in graph.edges() {
 ```
 
 Use `format!("{}", graph.dot())` to export topology as Graphviz DOT. Node and
-edge labels are their external IDs; formatting does not load payloads.
+edge labels are their graph-local IDs; formatting does not load payloads.
 
 Rust iterators return per-item results so custom and lazy stores can report
 payload loading errors. Edge iteration is grouped by source node.
 
-## Petgraph benchmarks
+## Topology benchmarks
 
-Serial Rust topology operations on an Apple M3 Max (128 GiB), using Rust
-1.100.0, rxgraph at `0d093a9`, and petgraph 0.8.3. Each graph has 50,000
-nodes: the chain has 49,999 directed edges; the branching graph has 198,898,
-with forward edges at offsets 1, 7, 97, and 997. Times are medians of 31
-interleaved release-mode runs after three warmups.
+Directed graphs with 1–40M nodes and up to four forward edges per node, measured
+on an Apple M3 Max in release mode. Each value is the median of three
+interleaved runs; memory is peak process RSS in decimal MB.
 
-| Operation | Chain rxgraph | Chain petgraph | Branching rxgraph | Branching petgraph |
-| --- | ---: | ---: | ---: | ---: |
-| Build and drop | 3.149 ms | 0.152 ms | 9.612 ms | 0.355 ms |
-| BFS | 0.379 ms | 0.251 ms | 0.328 ms | 0.642 ms |
-| DFS | 0.303 ms | 0.242 ms | 0.741 ms | 0.754 ms |
-| Shortest path, BFS | 0.452 ms | 0.293 ms | 0.293 ms | 0.339 ms |
-| Shortest path, petgraph `astar` | 0.413 ms | 3.636 ms | 0.332 ms | 7.011 ms |
-| Total degrees, warm | 0.058 ms | 0.080 ms | 0.060 ms | 0.294 ms |
+| Case | rxgraph ms | Petgraph ms | igraph ms | rxgraph MB | Petgraph MB | igraph MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1M nodes, build | 12.50 | 8.24 | 51.56 | 140 | 176 | 346 |
+| 1M nodes, BFS | 7.88 | 22.29 | 25.05 | 154 | 185 | 349 |
+| 5M nodes, build | 64.40 | 41.13 | 258.71 | 668 | 848 | 1,722 |
+| 5M nodes, BFS | 38.47 | 109.90 | 124.14 | 734 | 889 | 1,765 |
+| 20M nodes, build | 258.33 | 166.96 | 1,102.94 | 2,648 | 3,368 | 6,882 |
+| 20M nodes, BFS | 155.20 | 442.21 | 511.06 | 2,909 | 3,533 | 7,047 |
+| 40M nodes, build | 507.64 | 341.67 | 2,348.96 | 5,288 | 6,728 | 13,762 |
+| 40M nodes, BFS | 312.41 | 887.63 | 1,006.04 | 5,809 | 7,054 | 14,090 |
 
-Both libraries use the same numeric node and edge IDs. Building rxgraph
-validates IDs and constructs its compact topology; the Petgraph build reserves
-capacity and inserts prevalidated nodes and edges. Timed builds include drop.
-Traversals materialize rxgraph's graph IDs and Petgraph's node weights;
-conversion for validation happens outside the timer. BFS and DFS may visit
-nodes in different orders. The benchmark checks visited sets, valid shortest
-paths of equal length, and degree values. Searches run from node 0 to the final
-node where applicable. Petgraph's shortest-path BFS is a small implementation
-over its adjacency API; its `astar` case uses unit costs
-and a zero heuristic. Warm degree queries use rxgraph's cached degrees, while
-Petgraph counts both incoming and outgoing neighbors on each call. These two
-graph shapes are not representative of every workload.
+The Rust comparison uses rxgraph and Petgraph 0.8.3 with unit payloads; igraph
+0.10.17 uses its native C API. Petgraph preallocates capacity. igraph builds
+incoming as well as outgoing indexes, and its build includes conversion of the
+shared edge input to an endpoint vector. Input generation is outside the build
+timer but included in RSS. BFS materializes visited IDs; search RSS includes
+construction. These synthetic results do not cover stateful search or mutation.
 
-Run the comparison and emit raw samples as JSON:
+To reproduce on macOS or Linux, install igraph with CMake package metadata,
+then run (use the benchmark executable path printed by Cargo):
 
 ```sh
-RXGRAPH_PETGRAPH_RUNS=31 cargo bench -p rxgraph --bench petgraph_comparison > petgraph-results.json
+cargo bench -p rxgraph --bench petgraph_memory --no-run
+cmake -S benches/igraph-comparison -B /tmp/igraph-comparison -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/igraph-comparison
+python3 benches/compare_topology.py --rxgraph-bin /path/to/petgraph_memory --igraph-bin /tmp/igraph-comparison/igraph_comparison
 ```
-
-The [benchmark source](crates/rxgraph/benches/petgraph_comparison.rs) and
-[recorded samples](benches/petgraph-results.json) include the inputs and results.
-Set `RXGRAPH_PETGRAPH_NODES` to change the graph size.
 
 ## More examples
 

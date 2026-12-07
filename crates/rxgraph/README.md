@@ -10,27 +10,27 @@ use rxgraph::{Graph, GraphId, SearchOptions, Transition};
 
 fn main() -> Result<(), rxgraph::GraphError> {
     let graph = Graph::from_parts(
-        ["a", "b", "c"],
-        [("ab", "a", "b"), ("bc", "b", "c")],
+        [(), (), ()],
+        [(0_usize, 1_usize), (1, 2)],
     )?;
     let result = graph.search_with((), |cx| {
-        Ok(if cx.dest_id() == Some(GraphId::from("c")) {
+        Ok(if cx.dest_id() == GraphId(2) {
             Transition::Complete(())
         } else {
             Transition::Continue(())
         })
-    }, SearchOptions::new(["a"]))?;
+    }, SearchOptions::new([GraphId(0)]))?;
     assert_eq!(
         result.paths[0].nodes,
-        [GraphId::from("a"), GraphId::from("b"), GraphId::from("c")],
+        [GraphId(0), GraphId(1), GraphId(2)],
     );
     Ok(())
 }
 ```
 
-`Graph::from_parts` takes all node IDs and `(edge_id, source, destination)`
-tuples. Use `u64` IDs or string IDs throughout. The graph supports isolated
-nodes, self-loops, and parallel edges.
+`Graph::from_parts` takes unit node rows and `(source, destination)` edge
+tuples. Node and edge IDs are zero-based input positions. The graph supports
+isolated nodes, self-loops, and parallel edges.
 
 For columnar data, use `Graph::from_arrow` or `Graph::from_parquet`. Nodes
 need `id` and edges need `id`, `src`, and `dest`. Parquet also accepts
@@ -42,23 +42,15 @@ other limits through `SearchOptions`. `search_first` returns the shallowest
 matching path in stable order. For topology queries use `bfs`, `dfs`,
 `shortest_path`, degree methods, and `weakly_connected_components`.
 
-Node and edge lookups accept external IDs or graph-local `NodeIndex` and
-`EdgeIndex` values. Numeric IDs are `u64`; index wrappers keep them unambiguous.
-For example, `graph.node_at(10_u64)` looks up ID 10, while
-`graph.node_at(NodeIndex(10))` reads the eleventh node. Search start nodes and
-reachability queries accept the same node references. To mix IDs and indexes
-in one collection, give it an explicit `NodeRef` type:
-
-```rust,ignore
-let starts: [NodeRef; 2] = [10_u64.into(), NodeIndex(1).into()];
-let options = SearchOptions::new(starts);
-```
+Node and edge lookups, search starts, and reachability queries use
+`GraphId(usize)`. Node and edge IDs identify their respective row positions.
+Removing a row shifts later IDs.
 
 Use `bfs_with` or `dfs_with` to observe the edges that discover nodes. These
 are ordinary traversals: nodes are visited once globally.
 
 ```rust,ignore
-graph.bfs_with("home", None, |cx| {
+graph.bfs_with(GraphId(0), None, |cx| {
     println!("Reached {:?} at depth {}", cx.dest_id(), cx.depth());
 })?;
 ```
@@ -76,7 +68,7 @@ let result = graph.search_with(
             Transition::Yield(cost)
         })
     },
-    SearchOptions::new(["home"]),
+    SearchOptions::new([GraphId(0)]),
 )?;
 ```
 
@@ -114,19 +106,19 @@ Build a typed graph by providing each node and edge row once.
 
 ```rust,ignore
 let graph = Graph::from_parts(
-    [(1_u64, station_a), (2, station_b)],
-    [(10_u64, 1, 2, route)],
+    [station_a, station_b],
+    [(0_usize, 1_usize, route)],
 )?;
-let result = graph.search(TripKernel { destination: 2, limit }, options)?;
+let result = graph.search(TripKernel { destination: 1, limit }, options)?;
 ```
 
 `Graph::from_parts` stores the payloads in memory. A `Kernel` reads
 them through its context. The [parallel BFS example](examples/parallel_bfs.rs)
 uses station and route metadata to track travel time and fare.
 Use `Graph::new::<Node, Edge>()?` to start with an empty typed graph. The
-resulting graph supports `add_node`, `add_edge`, `remove_node`, and
-`remove_edge`. Each edit rebuilds its compact topology, and node removal also
-removes incident edges.
+resulting graph supports `add_node`, `add_edge`, `replace_node`, `replace_edge`,
+`remove_node`, and `remove_edge`. Topology edits rebuild the compact graph, and
+node removal also removes incident edges.
 
 ```sh
 cargo run -p rxgraph --example parallel_bfs
@@ -146,7 +138,7 @@ with a depth limit. Use `ImplicitGraph::with_edges` for edge payloads.
 Implicit searches run serially.
 
 For custom storage, implement `native::GraphStore` and attach it with
-`graph.with_store(store)?`. The store supplies rows by internal ID and can
+`graph.with_store(store)?`. The store supplies rows by graph-local ID and can
 implement batched prefetch. Topology algorithms are available directly on
 the graph. A backend can also provide adjacency.
 
@@ -189,8 +181,8 @@ Install with `uv add rxgraph polars` or `pip install rxgraph polars`.
 ```python
 import rxgraph as rxg
 
-graph = rxg.Graph.from_edges([("a", "b"), ("b", "c")])
-assert graph.shortest_path("a", "c") == ["a", "b", "c"]
+graph = rxg.Graph.from_edges([(0, 1), (1, 2)])
+assert graph.shortest_path(0, 2) == [0, 1, 2]
 ```
 
 See the [Python quickstart](../../README.md#python) for a stateful native-kernel

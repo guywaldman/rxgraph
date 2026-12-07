@@ -145,7 +145,7 @@ fn main() {
 
     // Forward-only BFS from node 0: touches only the reachable chain.
     measure("bfs_from_source", || {
-        black_box(graph.bfs(0_u64, None).unwrap());
+        black_box(graph.bfs(0_usize, None).unwrap());
     });
 
     // First degree query forces the lazy reverse CSR to materialize.

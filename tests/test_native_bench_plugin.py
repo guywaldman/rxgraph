@@ -53,11 +53,11 @@ def test_compound_native_state_streams(mode, parallel, tmp_path):
 def target_graph(rxg):
     return rxg.Graph.from_edges(
         [
-            ("a", "b", {"cost": 1}),
-            ("b", "target", {"cost": 1}),
-            ("a", "dead", {"cost": 1}),
-            ("dead", "dead2", {"cost": 1}),
-            ("dead2", "dead3", {"cost": 1}),
+            (0, 1, {"cost": 1}),
+            (1, 2, {"cost": 1}),
+            (0, 3, {"cost": 1}),
+            (3, 4, {"cost": 1}),
+            (4, 5, {"cost": 1}),
         ]
     )
 
@@ -70,8 +70,8 @@ def test_plugin_search_timeout(kernel, optimizations):
     graph = target_graph(plugin())
     kwargs = dict(
         kernel=kernel,
-        start_nodes=["a"],
-        params={"budget": 10, "target": graph.node_id("target")},
+        start_nodes=[0],
+        params={"budget": 10, "target": 2},
         optimizations=optimizations,
         timeout=0,
     )
@@ -88,9 +88,9 @@ def test_plugin_search_timeout(kernel, optimizations):
 def test_target_optimizations_eager_and_stream(strategy, evaluation):
     graph = target_graph(plugin())
     kwargs = dict(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="bench_arrow",
-        params={"budget": 10, "target": graph.node_id("target")},
+        params={"budget": 10, "target": 2},
         strategy=strategy,
         parallel=False,
         intermediate_states=True,
@@ -119,12 +119,12 @@ def test_target_optimizations_eager_and_stream(strategy, evaluation):
 def test_target_optimizations_validate_and_reject_unsupported():
     graph = target_graph(plugin())
     kwargs = dict(
-        start_nodes=["a"],
-        params={"budget": 10, "target": graph.node_id("target")},
+        start_nodes=[0],
+        params={"budget": 10, "target": 2},
         parallel=False,
     )
     with pytest.raises(TypeError, match="kernel"):
-        graph.search(start_nodes=["a"], optimizations={})
+        graph.search(start_nodes=[0], optimizations={})
     for method in (graph.search, graph.search_batches):
         with pytest.raises(ValueError, match="memoization.*typed kernels"):
             method(kernel="bench_typed", optimizations={"memo_capacity": 5}, **kwargs)
@@ -148,9 +148,9 @@ def test_target_optimizations_validate_and_reject_unsupported():
 def test_memoizable_registered_kernel(evaluation):
     graph = target_graph(plugin())
     kwargs = dict(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="bench_memo",
-        params={"budget": 10, "target": graph.node_id("target")},
+        params={"budget": 10, "target": 2},
         parallel=False,
     )
     expected = graph.search(**kwargs).paths
@@ -164,17 +164,17 @@ def test_memoization_reuses_transitions_and_is_scoped_to_each_search():
     rxg = plugin()
     graph = rxg.Graph.from_edges(
         [
-            ("a", "b", {"cost": 1}),
-            ("a", "c", {"cost": 1}),
-            ("b", "join", {"cost": 1}),
-            ("c", "join", {"cost": 1}),
-            ("join", "target", {"cost": 1}),
+            (0, 1, {"cost": 1}),
+            (0, 2, {"cost": 1}),
+            (1, 3, {"cost": 1}),
+            (2, 3, {"cost": 1}),
+            (3, 4, {"cost": 1}),
         ]
     )
     kwargs = dict(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="bench_memo",
-        params={"budget": 10, "target": graph.node_id("target")},
+        params={"budget": 10, "target": 4},
         parallel=False,
     )
     native = rxg._native
@@ -198,9 +198,9 @@ def test_memoization_reuses_transitions_and_is_scoped_to_each_search():
 def test_dual_registration_retains_typed_dispatch():
     graph = target_graph(plugin())
     kwargs = dict(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 10, "target": graph.node_id("target")},
+        params={"weight_col": "cost", "budget": 10, "target": 2},
     )
     expected = graph.search(**kwargs).paths
     assert expected
@@ -242,9 +242,9 @@ def test_file_backed_target_optimizations(mode, evaluation, strategy, tmp_path):
 def test_typed_target_optimizations_prune(evaluation, strategy):
     graph = target_graph(plugin())
     kwargs = dict(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="bench_typed",
-        params={"budget": 10, "target": graph.node_id("target")},
+        params={"budget": 10, "target": 2},
         strategy=strategy,
         parallel=False,
     )
@@ -260,20 +260,20 @@ def test_typed_target_optimizations_prune(evaluation, strategy):
 @pytest.mark.parametrize("strategy", ["bfs", "dfs"])
 @pytest.mark.parametrize("parallel", [False, True])
 def test_native_yield_preserves_paths_and_history(strategy, parallel):
-    graph = plugin().Graph.from_edges([("a", "b"), ("b", "c"), ("c", "d")])
+    graph = plugin().Graph.from_edges([(0, 1), (1, 2), (2, 3)])
     options = dict(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="bench_yield",
-        params={"budget": 100, "target": "d"},
+        params={"budget": 100, "target": 3},
         strategy=strategy,
         parallel=parallel,
         intermediate_states=True,
     )
     result = graph.search(**options)
     assert [p.nodes for p in result.paths] == [
-        ["a", "b"],
-        ["a", "b", "c"],
-        ["a", "b", "c", "d"],
+        [0, 1],
+        [0, 1, 2],
+        [0, 1, 2, 3],
     ]
     assert [p.state["spent"] for p in result.paths] == [1, 2, 3]
     assert [s["spent"] for s in result.paths[0].intermediate_states] == [0, 1]
@@ -285,4 +285,4 @@ def test_native_yield_preserves_paths_and_history(strategy, parallel):
     first = graph.search_first(
         **{k: v for k, v in options.items() if k not in ("strategy", "parallel")}
     )
-    assert first.nodes == ["a", "b"]
+    assert first.nodes == [0, 1]

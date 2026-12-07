@@ -34,7 +34,7 @@ use parquet::arrow::arrow_reader::{
 use rayon::prelude::*;
 
 use crate::{
-    graph::{EdgeIndex, Graph, GraphId, NodeIndex},
+    graph::{Graph, GraphId, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, TargetOptions,
         engine::RunConfig,
@@ -571,7 +571,7 @@ impl<K: TypedKernel> native::Kernel for KernelAdapter<K> {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [NodeIndex]>>, Self::Error> {
+    ) -> Result<Option<std::borrow::Cow<'a, [GraphId]>>, Self::Error> {
         self.0.possible_targets(cx)
     }
 
@@ -589,8 +589,8 @@ pub struct OwnedSearchResult {
 
 #[derive(Debug)]
 pub struct OwnedGraphPath {
-    pub nodes: Vec<GraphId<'static>>,
-    pub edges: Vec<GraphId<'static>>,
+    pub nodes: Vec<GraphId>,
+    pub edges: Vec<GraphId>,
     pub state: StateRow,
     pub intermediate_states: Option<Vec<StateRow>>,
 }
@@ -903,25 +903,19 @@ fn owned_path_ids<G: TypedStore, T>(
     arena: &[super::engine::PathEntry<T>],
     path: usize,
     mut capture: impl FnMut(&super::engine::PathEntry<T>) -> AnyResult<()>,
-) -> AnyResult<(Vec<GraphId<'static>>, Vec<GraphId<'static>>)> {
+) -> AnyResult<(Vec<GraphId>, Vec<GraphId>)> {
     super::engine::collect_path(arena, path, |entry| {
         if G::LOAD_PATH_PAYLOADS {
-            store.node(entry.node)?;
+            store.node(entry.node.into())?;
         }
-        let node = store
-            .external_node(entry.node)?
-            .context("path references missing node")?
-            .into_owned();
+        let node = GraphId::from(entry.node);
         let edge = entry
             .incoming_edge
-            .map(|edge| -> AnyResult<GraphId<'static>> {
+            .map(|edge| -> AnyResult<GraphId> {
                 if G::LOAD_PATH_PAYLOADS {
-                    store.edge(edge)?;
+                    store.edge(edge.into())?;
                 }
-                Ok(store
-                    .external_edge(edge)?
-                    .context("path references missing edge")?
-                    .into_owned())
+                Ok(edge.into())
             })
             .transpose()?;
         capture(entry)?;
@@ -1365,27 +1359,18 @@ impl ParquetPayloadFile {
         }
 
         let mut row_groups = Vec::new();
+        let mut relative_rows = Vec::with_capacity(rows.len());
+        let mut selected_rows = 0usize;
+        let mut group_offset = 0usize;
         for &row in rows {
             let group = self.row_group(row);
             if row_groups.last().copied() != Some(group) {
                 row_groups.push(group);
+                group_offset = selected_rows;
+                selected_rows += self.row_group_offsets[group + 1] - self.row_group_offsets[group];
             }
+            relative_rows.push(group_offset + row - self.row_group_offsets[group]);
         }
-
-        let mut selected_offsets = HashMap::with_capacity(row_groups.len());
-        let mut selected_rows = 0usize;
-        for &group in &row_groups {
-            selected_offsets.insert(group, selected_rows);
-            selected_rows += self.row_group_offsets[group + 1] - self.row_group_offsets[group];
-        }
-
-        let relative_rows = rows
-            .iter()
-            .map(|&row| {
-                let group = self.row_group(row);
-                selected_offsets[&group] + row - self.row_group_offsets[group]
-            })
-            .collect();
 
         Ok(RowGroupSelection {
             row_groups,
@@ -1492,12 +1477,12 @@ where
     type Node = N;
     type Edge = E;
 
-    fn node(&self, id: NodeIndex) -> Result<&N, crate::GraphError> {
-        self.nodes.get(usize::from(id)).map_err(Into::into)
+    fn node(&self, id: GraphId) -> Result<&N, crate::GraphError> {
+        self.nodes.get(id.0).map_err(Into::into)
     }
 
-    fn edge(&self, id: EdgeIndex) -> Result<&E, crate::GraphError> {
-        self.edges.get(usize::from(id)).map_err(Into::into)
+    fn edge(&self, id: GraphId) -> Result<&E, crate::GraphError> {
+        self.edges.get(id.0).map_err(Into::into)
     }
 
     fn prefetches_outgoing(&self) -> bool {
@@ -1507,7 +1492,7 @@ where
     fn prefetch_payloads(
         &self,
         graph: &Graph,
-        sources: &[NodeIndex],
+        sources: &[GraphId],
     ) -> Result<(), crate::GraphError> {
         if !self.nodes.fields.is_empty() {
             self.nodes.fill(
@@ -1515,8 +1500,8 @@ where
                     .iter()
                     .copied()
                     .flat_map(|src| {
-                        let (_, destinations) = graph.repo.outgoing_slice(src);
-                        std::iter::once(src).chain(destinations.iter().copied())
+                        let (_, destinations) = graph.repo.outgoing_slice(NodeIndex(src.0 as u32));
+                        std::iter::once(NodeIndex(src.0 as u32)).chain(destinations.iter().copied())
                     })
                     .map(usize::from),
             )?;
@@ -1525,7 +1510,14 @@ where
             self.edges.fill(
                 sources
                     .iter()
-                    .flat_map(|&src| graph.repo.outgoing_slice(src).0.iter().copied())
+                    .flat_map(|&src| {
+                        graph
+                            .repo
+                            .outgoing_slice(NodeIndex(src.0 as u32))
+                            .0
+                            .iter()
+                            .copied()
+                    })
                     .map(usize::from),
             )?;
         }

@@ -89,7 +89,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     fn initial_state(
         &self,
         graph: &Graph,
-        start: NodeIndex,
+        start: GraphId,
     ) -> Result<Self::State, crate::GraphError> {
         self.kernel.initial_state(graph, start)
     }
@@ -149,7 +149,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     fn possible_targets<'a>(
         &'a self,
         cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [NodeIndex]>>, crate::GraphError> {
+    ) -> Result<Option<std::borrow::Cow<'a, [GraphId]>>, crate::GraphError> {
         self.kernel.possible_targets(cx)
     }
 
@@ -288,10 +288,10 @@ where
     P: Fn(&K::State) -> AnyResult<K::State>,
 {
     type State = Option<K::State>;
-    type Path = GraphPath<'g, K::State>;
+    type Path = GraphPath<K::State>;
     type Cache = MemoCache<PayloadCache, K::Key, K::State>;
 
-    fn node_index(&self, external: GraphId<'_>) -> AnyResult<Option<NodeIndex>> {
+    fn node_index(&self, external: GraphId) -> AnyResult<Option<NodeIndex>> {
         self.inner.node_index(external)
     }
     fn initial_state(&self, node: NodeIndex) -> AnyResult<Self::State> {
@@ -393,7 +393,7 @@ impl Graph {
         kernel: K,
         run: SearchOptions,
         options: impl Into<MemoOptions>,
-    ) -> Result<SearchResult<'_, K::State>, crate::GraphError>
+    ) -> Result<SearchResult<K::State>, crate::GraphError>
     where
         K::State: Send + Sync,
     {
@@ -481,7 +481,7 @@ impl<'g, K: MemoizableKernel + Sync> Iterator for MemoizedGraphSearchStream<'g, 
 where
     K::State: Send + Sync,
 {
-    type Item = Result<Vec<GraphPath<'g, K::State>>, crate::GraphError>;
+    type Item = Result<Vec<GraphPath<K::State>>, crate::GraphError>;
     fn next(&mut self) -> Option<Self::Item> {
         let adapter = MemoAdapter {
             inner: GraphSearchAdapter {

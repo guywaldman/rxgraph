@@ -20,7 +20,7 @@ pub enum TargetCtx<'a, S> {
         /// Graph used for this search.
         graph: &'a Graph,
         /// Internal starting node ID.
-        start: NodeIndex,
+        start: GraphId,
         /// Initial state, if it has been computed.
         state: Option<&'a S>,
     },
@@ -63,12 +63,12 @@ pub enum Evaluation {
 /// `None` is unknown; `Some` is a sorted set of internal ending nodes.
 pub(crate) type TargetBound = Option<Arc<[NodeIndex]>>;
 
-fn resolve(graph: &Graph, ids: Option<Cow<'_, [NodeIndex]>>) -> Result<TargetBound> {
+fn resolve(graph: &Graph, ids: Option<Cow<'_, [GraphId]>>) -> Result<TargetBound> {
     normalize_target(ids, Some(graph.node_count()))
 }
 
 pub(crate) fn normalize_target(
-    ids: Option<Cow<'_, [NodeIndex]>>,
+    ids: Option<Cow<'_, [GraphId]>>,
     count: Option<usize>,
 ) -> Result<TargetBound> {
     ids.map(|ids| {
@@ -76,10 +76,15 @@ pub(crate) fn normalize_target(
             .iter()
             .copied()
             .map(|id| {
-                if count.is_some_and(|count| usize::from(id) >= count) {
+                if count.is_some_and(|count| id.0 >= count) {
                     bail!("unknown target node {id}");
                 }
-                Ok(id)
+                let index = NodeIndex::try_from(id.0)
+                    .map_err(|_| anyhow::anyhow!("unknown target node {id}"))?;
+                if index == NodeIndex::MAX {
+                    bail!("unknown target node {id}");
+                }
+                Ok(index)
             })
             .collect::<Result<Vec<NodeIndex>>>()?;
         nodes.sort_unstable();
@@ -91,12 +96,16 @@ pub(crate) fn normalize_target(
 
 /// No additional restriction when a borrowed set equals the current bound.
 pub(crate) fn normalize_refinement(
-    ids: Option<Cow<'_, [NodeIndex]>>,
+    ids: Option<Cow<'_, [GraphId]>>,
     count: Option<usize>,
     current: &TargetBound,
 ) -> Result<TargetBound> {
     if let (Some(ids), Some(current)) = (&ids, current)
-        && ids.as_ref() == current.as_ref()
+        && ids.len() == current.len()
+        && ids
+            .iter()
+            .zip(current.iter())
+            .all(|(id, current)| id.0 == usize::from(*current))
     {
         return Ok(None);
     }
@@ -127,7 +136,7 @@ pub(crate) fn initial_bound<K: Kernel>(
         graph,
         kernel.possible_targets(&TargetCtx::Start {
             graph,
-            start,
+            start: start.into(),
             state,
         })?,
     )
@@ -199,7 +208,7 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
     for (index, external) in run.start_nodes.iter().enumerate() {
         deadline.check_every(index)?;
         let start = adapter
-            .resolve_node(external.as_ref())?
+            .resolve_node(*external)?
             .with_context(|| format!("unknown start node {external}"))?;
         let Some(ids) = adapter.possible_start(start, None)? else {
             return Ok(None);
@@ -396,7 +405,7 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
     type State = TargetState<A::State>;
     type Path = A::Path;
     type Cache = A::Cache;
-    fn node_index(&self, id: GraphId<'_>) -> Result<Option<NodeIndex>> {
+    fn node_index(&self, id: GraphId) -> Result<Option<NodeIndex>> {
         self.inner.node_index(id)
     }
     fn initial_state(&self, node: NodeIndex) -> Result<Self::State> {

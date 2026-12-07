@@ -79,7 +79,7 @@ struct Spec {
 }
 
 fn consume<S: Inspect>(
-    paths: Vec<GraphPath<'_, S>>,
+    paths: Vec<GraphPath<S>>,
     validator: &mut Option<Validator>,
     words: usize,
     count: &mut usize,
@@ -115,7 +115,7 @@ where
 {
     let mut validator = audit.then(|| Validator::new(data, payload));
     let run = SearchOptions {
-        start_nodes: data.starts.iter().cloned().map(Into::into).collect(),
+        start_nodes: data.starts.to_vec(),
         strategy: if spec.bfs {
             TraversalStrategy::BreadthFirst
         } else {

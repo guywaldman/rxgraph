@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from array import array
-from collections.abc import Hashable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from os import PathLike, fspath
 from typing import Any, Self
@@ -14,15 +13,12 @@ from ._graph_tables import (
     SRC_COL,
     EdgeInput,
     NodeInput,
-    _LabeledTableBuilder,
+    _LocalTableBuilder,
     _attrs,
     _parse_edge,
-    _parse_node,
     build_bidirectional_edges,
     normalize_table,
 )
-
-_AUTO_NODE = object()
 
 
 def _collect_stable(frame: pl.LazyFrame) -> pl.DataFrame:
@@ -49,14 +45,14 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
     @dataclass
     class Node:
-        id: Hashable
+        id: int
         payload: dict[str, Any]
 
     @dataclass
     class Edge:
-        id: Hashable
-        source: Hashable
-        destination: Hashable
+        id: int
+        source: int
+        destination: int
         payload: dict[str, Any]
 
     class Graph:
@@ -67,30 +63,21 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             nodes: Any = None,
             edges: Any = None,
             *,
-            _label_to_id: dict[Hashable, int | str] | None = None,
-            _id_to_label: list[Hashable] | None = None,
-            _edge_id_to_label: dict[Hashable, Hashable] | None = None,
             _bidirectional: bool = False,
         ) -> None:
             if (nodes is None) != (edges is None):
                 raise TypeError("nodes and edges must both be provided")
             self._bidirectional = _bidirectional
-            self._builder: _LabeledTableBuilder | None = None
+            self._builder: _LocalTableBuilder | None = None
             self._builder_dirty = False
             if nodes is None:
-                self._builder = _LabeledTableBuilder(track_edge_labels=_bidirectional)
+                self._builder = _LocalTableBuilder(bidirectional=_bidirectional)
                 self._builder_dirty = True
                 self._native_graph = None
-                self._label_to_id = self._builder.label_to_id
-                self._id_to_label = None
-                self._edge_id_to_label = None
             else:
                 self._native_graph = _rxgraph.Graph(
                     normalize_table(nodes), normalize_table(edges)
                 )
-                self._label_to_id = _label_to_id
-                self._id_to_label = _id_to_label
-                self._edge_id_to_label = _edge_id_to_label
             # Lazy payload sources. Set only by ``from_lazy``. ``None`` for eager graphs.
             self._lazy_nodes: pl.LazyFrame | None = None
             self._lazy_edges: pl.LazyFrame | None = None
@@ -107,13 +94,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 tables = self._builder.build()
                 native_graph = _rxgraph.Graph(tables.nodes, tables.edges)
                 self._native_graph = native_graph
-                self._label_to_id = tables.label_to_id
-                self._id_to_label = tables.id_to_label
-                self._edge_id_to_label = (
-                    dict(tables.edge_id_to_label)
-                    if tables.edge_id_to_label is not None
-                    else None
-                )
                 self._builder_dirty = False
             return self._native_graph
 
@@ -121,48 +101,48 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         def _inner(self, value):
             self._native_graph = value
 
-        def _mutable_builder(self) -> _LabeledTableBuilder:
+        def _mutable_builder(self) -> _LocalTableBuilder:
             if self._builder is None:
                 raise TypeError(
                     "graph mutation requires a graph created with Graph() or BidirectionalGraph()"
                 )
             return self._builder
 
-        def add_node(self, node: Hashable = _AUTO_NODE, **attrs: Any) -> Hashable:
-            """Add a node and return its label; omit the label to generate one.
-
-            An existing label updates that node's attributes.
-            """
+        def add_node(self, **attrs: Any) -> int:
+            """Add a node and return its graph-local ID."""
             builder = self._mutable_builder()
-            validated = _attrs(attrs, "node")
-            if node is _AUTO_NODE:
-                node = builder.new_node_label()
-            hash(node)
-            builder.add_node(node, validated)
+            node = builder.add_node(attrs)
             self._builder_dirty = True
             return node
 
-        def add_nodes_from(self, nodes: Iterable[NodeInput]) -> None:
-            """Add nodes from labels or ``(label, attributes)`` pairs."""
+        def update_node(self, node: int, **attrs: Any) -> None:
+            """Update the attributes of an existing node."""
             builder = self._mutable_builder()
-            parsed = []
-            for node in nodes:
-                label, attrs = _parse_node(node)
-                hash(label)
-                parsed.append((label, _attrs(attrs or {}, "node")))
-            for label, attrs in parsed:
-                builder.add_node(label, attrs)
-            if parsed:
-                self._builder_dirty = True
+            if (
+                isinstance(node, bool)
+                or not isinstance(node, int)
+                or not 0 <= node < len(builder.node_attrs)
+            ):
+                raise ValueError(f"node id {node!r} is not present in the graph")
+            builder.node_attrs[node].update(_attrs(attrs, "node"))
+            self._builder_dirty = True
 
-        def add_edge(self, src: Hashable, dest: Hashable, **attrs: Any) -> int:
-            """Add an edge and return its ID, creating either endpoint if needed."""
-            edge_id = self._mutable_builder().next_edge_label
+        def add_nodes_from(self, nodes: Iterable[Mapping[str, Any]]) -> None:
+            """Add node payloads in order."""
+            rows = [_attrs(attrs, "node") for attrs in nodes]
+            builder = self._mutable_builder()
+            for attrs in rows:
+                builder.add_node(attrs)
+            self._builder_dirty |= bool(rows)
+
+        def add_edge(self, src: int, dest: int, **attrs: Any) -> int:
+            """Add an edge and return its graph-local ID."""
+            edge = len(self._mutable_builder().edge_srcs)
             self.add_edges_from([(src, dest, attrs)])
-            return edge_id
+            return edge
 
         def add_edges_from(self, edges: Iterable[EdgeInput]) -> None:
-            """Add edges from ``(src, dest)`` or ``(src, dest, attributes)`` tuples."""
+            """Add edges between existing graph-local node IDs."""
             builder = self._mutable_builder()
             parsed = []
             for edge in edges:
@@ -171,76 +151,63 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                         "edges must be (src, dest) or (src, dest, attrs) tuples"
                     )
                 src, dest, attrs = _parse_edge(edge)
-                hash(src)
-                hash(dest)
+                for node in (src, dest):
+                    if (
+                        isinstance(node, bool)
+                        or not isinstance(node, int)
+                        or not 0 <= node < len(builder.node_attrs)
+                    ):
+                        raise ValueError(
+                            f"node id {node!r} is not present in the graph"
+                        )
                 parsed.append((src, dest, _attrs(attrs or {}, "edge")))
             for src, dest, attrs in parsed:
-                edge_id = builder.next_edge_label
-                builder.next_edge_label += 1
-                builder.add_edge(src, dest, attrs, edge_id)
+                pair = builder.next_pair
+                builder.next_pair += 1
+                builder.add_edge(src, dest, attrs, pair)
                 if self._bidirectional:
-                    builder.add_edge(dest, src, attrs, edge_id)
-            if parsed:
-                self._builder_dirty = True
+                    builder.add_edge(dest, src, attrs, pair)
+            self._builder_dirty |= bool(parsed)
 
-        def remove_node(self, node: Hashable) -> None:
-            """Remove a node and all of its incident edges."""
+        def remove_node(self, node: int) -> None:
+            """Remove a node and incident edges; later IDs shift down."""
             builder = self._mutable_builder()
-            try:
-                node_id = builder.label_to_id[node]
-            except KeyError as exc:
-                raise ValueError(
-                    f"node label {node!r} is not present in the graph"
-                ) from exc
-            _ = self._inner
+            if (
+                isinstance(node, bool)
+                or not isinstance(node, int)
+                or not 0 <= node < len(builder.node_attrs)
+            ):
+                raise ValueError(f"node id {node!r} is not present in the graph")
             keep = [
                 i
                 for i, (src, dest) in enumerate(
                     zip(builder.edge_srcs, builder.edge_dests)
                 )
-                if src != node_id and dest != node_id
+                if src != node and dest != node
             ]
             self._retain_edges(keep)
-            builder.id_to_label.pop(node_id)
-            builder.node_attrs.pop(node_id)
-            builder.label_to_id.clear()
-            builder.label_to_id.update(
-                (label, index) for index, label in enumerate(builder.id_to_label)
-            )
-            builder.edge_srcs = [src - (src > node_id) for src in builder.edge_srcs]
-            builder.edge_dests = [
-                dest - (dest > node_id) for dest in builder.edge_dests
-            ]
+            builder.node_attrs.pop(node)
+            builder.edge_srcs = [src - (src > node) for src in builder.edge_srcs]
+            builder.edge_dests = [dest - (dest > node) for dest in builder.edge_dests]
             self._builder_dirty = True
 
-        def remove_edge(self, src: Hashable, dest: Hashable) -> None:
-            """Remove one edge between two nodes, including its reverse when bidirectional."""
+        def remove_edge(self, edge: int) -> None:
+            """Remove an edge by ID; later edge IDs shift down."""
             builder = self._mutable_builder()
-            source = builder.label_to_id.get(src)
-            target = builder.label_to_id.get(dest)
-            matches = [
-                i
-                for i, pair in enumerate(zip(builder.edge_srcs, builder.edge_dests))
-                if pair == (source, target)
-            ]
-            if not matches:
-                raise ValueError(
-                    f"edge ({src!r}, {dest!r}) is not present in the graph"
-                )
-            _ = self._inner
-            selected = matches[0]
-            if builder.edge_id_to_label is None:
-                removed = {selected}
+            if (
+                isinstance(edge, bool)
+                or not isinstance(edge, int)
+                or not 0 <= edge < len(builder.edge_srcs)
+            ):
+                raise ValueError(f"unknown edge {edge!r}")
+            if builder.edge_pairs is None:
+                keep = [i for i in range(len(builder.edge_srcs)) if i != edge]
             else:
-                label = builder.edge_id_to_label[selected]
-                removed = {
-                    i
-                    for i, edge_label in builder.edge_id_to_label.items()
-                    if edge_label == label
-                }
-            self._retain_edges(
-                [i for i in range(len(builder.edge_srcs)) if i not in removed]
-            )
+                pair = builder.edge_pairs[edge]
+                keep = [
+                    i for i, value in enumerate(builder.edge_pairs) if value != pair
+                ]
+            self._retain_edges(keep)
             self._builder_dirty = True
 
         def _retain_edges(self, indices: list[int]) -> None:
@@ -248,13 +215,8 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             builder.edge_srcs = [builder.edge_srcs[i] for i in indices]
             builder.edge_dests = [builder.edge_dests[i] for i in indices]
             builder.edge_attrs = [builder.edge_attrs[i] for i in indices]
-            if builder.edge_ids is not None:
-                builder.edge_ids = array("Q", (builder.edge_ids[i] for i in indices))
-            if builder.edge_id_to_label is not None:
-                builder.edge_id_to_label = {
-                    new: builder.edge_id_to_label[old]
-                    for new, old in enumerate(indices)
-                }
+            if builder.edge_pairs is not None:
+                builder.edge_pairs = [builder.edge_pairs[i] for i in indices]
 
         @classmethod
         def from_edges(
@@ -264,9 +226,20 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             nodes: Iterable[NodeInput] | None = None,
         ) -> Self:
             graph = cls()
+            rows = list(edges)
             if nodes is not None:
                 graph.add_nodes_from(nodes)
-            graph.add_edges_from(edges)
+            elif rows:
+                endpoints = [node for edge in rows for node in edge[:2]]
+                if any(
+                    isinstance(node, bool) or not isinstance(node, int) or node < 0
+                    for node in endpoints
+                ):
+                    raise ValueError(
+                        "edge endpoints must be non-negative graph-local IDs"
+                    )
+                graph.add_nodes_from({} for _ in range(max(endpoints) + 1))
+            graph.add_edges_from(rows)
             return graph
 
         @classmethod
@@ -287,7 +260,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
             IMPORTANT: The LazyFrames *must* keep a stable row order across collects (one row per
             node/edge), since payload reads index by row position.
-            Sort the nodes by the ``id`` column, and edges at least by ``src`` and ``dest``.
+            IDs must match their row positions in both tables.
 
             :param nodes: Lazy DataFrame for the nodes, with at least an ``id`` column.
             :param edges: Lazy DataFrame for the edges, with at least ``id``, ``src``, and ``dest`` columns.
@@ -336,9 +309,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 fspath(edges),
                 payloads,
             )
-            graph._label_to_id = None
-            graph._id_to_label = None
-            graph._edge_id_to_label = None
             graph._lazy_nodes = None
             graph._lazy_edges = None
             graph._parquet_paths = (
@@ -365,11 +335,10 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
                 return rows()
             inner = self._inner
-            labels = self._id_to_label
             payloads = _payload_frame(inner._node_payloads())
             return (
                 Node(
-                    labels[node] if labels is not None else node,
+                    node,
                     payloads.row(index, named=True) if payloads.width else {},
                 )
                 for index, node in inner._nodes()
@@ -407,14 +376,12 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
                 return rows()
             inner = self._inner
-            labels = self._id_to_label
-            edge_labels = self._edge_id_to_label
             payloads = _payload_frame(inner._edge_payloads())
             return (
                 Edge(
-                    edge_labels[edge] if edge_labels is not None else edge,
-                    labels[src] if labels is not None else src,
-                    labels[dest] if labels is not None else dest,
+                    edge,
+                    src,
+                    dest,
                     payloads.row(index, named=True) if payloads.width else {},
                 )
                 for index, edge, src, dest in inner._edges()
@@ -436,16 +403,14 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 )
 
             inner = self._inner
-            labels = self._id_to_label
-            edge_labels = self._edge_id_to_label
             node_indices = {}
             lines = ["digraph {"]
             for index, node in inner._nodes():
                 node_indices[node] = index
-                label = labels[node] if labels is not None else node
+                label = node
                 lines.append(f'    n{index} [label="{quote(label)}"];')
             for _, edge, src, dest in inner._edges():
-                label = edge_labels[edge] if edge_labels is not None else edge
+                label = edge
                 lines.append(
                     f"    n{node_indices[src]} -> n{node_indices[dest]} "
                     f'[label="{quote(label)}"];'
@@ -460,38 +425,19 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         def edge_count(self) -> int:
             return self._inner.edge_count
 
-        def node_id(self, label: Hashable) -> int | str:
-            """Return the graph ID for a node label, or raise if it is absent.
-
-            For mixed or other hashable labels, the ID can change after mutation.
-            """
-            node_id = self._node_id(label)
-            if self._label_to_id is None and (
-                isinstance(node_id, int) and not 0 <= node_id <= (1 << 64) - 1
-                or not self._inner._has_node(node_id)
+        def _node_id(self, node: int) -> int:
+            if (
+                isinstance(node, bool)
+                or not isinstance(node, int)
+                or not 0 <= node < self.node_count
             ):
-                raise ValueError(f"node label {label!r} is not present in the graph")
-            return node_id
-
-        def _node_id(self, label: Hashable) -> int | str:
-            _ = self._inner
-            if self._label_to_id is None:
-                if not isinstance(label, int | str):
-                    raise ValueError(
-                        "table-backed graph ids must be integers or strings"
-                    )
-                return label
-            try:
-                return self._label_to_id[label]
-            except KeyError as exc:
-                raise ValueError(
-                    f"node label {label!r} is not present in the graph"
-                ) from exc
+                raise ValueError(f"node id {node!r} is not present in the graph")
+            return node
 
         def search(
             self,
             *,
-            start_nodes: Iterable[Hashable],
+            start_nodes: Iterable[int],
             kernel: str,
             params: Mapping[str, Any] | None = None,
             columns: Iterable[str] | None = None,
@@ -509,8 +455,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             """Run a stateful traversal using a registered Rust kernel.
 
             :param kernel: Registered kernel name.
-            :param params: Parameters passed to the kernel. For non-string and
-                non-unsigned-integer labels, use ``node_id`` when an ID is needed.
+            :param params: Parameters passed to the kernel.
             :param columns: Payload columns to load for a ``from_lazy`` graph.
             :param max_depth: Maximum accepted-edge depth per path.
             :param max_paths: Maximum number of returned paths.
@@ -542,14 +487,12 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 max_visits_per_node,
                 **_search_kwargs(timeout, optimizations, max_visits_per_cycle),
             )
-            return SearchResult._from_inner(
-                inner, self._id_to_label, self._edge_id_to_label
-            )
+            return SearchResult._from_inner(inner)
 
         def search_batches(
             self,
             *,
-            start_nodes: Iterable[Hashable],
+            start_nodes: Iterable[int],
             kernel: str,
             params: Mapping[str, Any] | None = None,
             columns: Iterable[str] | None = None,
@@ -600,12 +543,12 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 batch_size,
                 **_search_kwargs(timeout, optimizations, max_visits_per_cycle),
             )
-            return SearchStream(inner, self._id_to_label, self._edge_id_to_label)
+            return SearchStream(inner)
 
         def search_first(
             self,
             *,
-            start_nodes: Iterable[Hashable],
+            start_nodes: Iterable[int],
             kernel: str,
             params: Mapping[str, Any] | None = None,
             columns: Iterable[str] | None = None,
@@ -675,78 +618,65 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             self._loaded_node_cols = node_cols
             self._loaded_edge_cols = edge_cols
 
-        def bfs(self, start: Hashable, max_depth: int | None = None) -> list[Any]:
+        def bfs(self, start: int, max_depth: int | None = None) -> list[int]:
             """Breadth-first node order from ``start``.
 
             :param start: Node to start from.
             :param max_depth: Optional depth limit.
             """
-            return self._map_nodes(self._inner.bfs(self._node_id(start), max_depth))
+            return self._inner.bfs(self._node_id(start), max_depth)
 
-        def dfs(self, start: Hashable, max_depth: int | None = None) -> list[Any]:
+        def dfs(self, start: int, max_depth: int | None = None) -> list[int]:
             """Depth-first node order from ``start``.
 
             :param start: Node to start from.
             :param max_depth: Optional depth limit.
             """
-            return self._map_nodes(self._inner.dfs(self._node_id(start), max_depth))
+            return self._inner.dfs(self._node_id(start), max_depth)
 
-        def ancestors_many(self, targets: Iterable[Hashable]) -> list[Any]:
+        def ancestors_many(self, targets: Iterable[int]) -> list[int]:
             """Return nodes that can reach any target, excluding targets, in BFS order.
 
             Duplicate targets are ignored; missing targets raise ValueError.
             """
-            return self._map_nodes(
-                self._inner.ancestors_many([self._node_id(node) for node in targets])
-            )
+            return self._inner.ancestors_many([self._node_id(node) for node in targets])
 
-        def descendants_many(self, sources: Iterable[Hashable]) -> list[Any]:
+        def descendants_many(self, sources: Iterable[int]) -> list[int]:
             """Return nodes reachable from any source, excluding sources, in BFS order.
 
             Duplicate sources are ignored; missing sources raise ValueError.
             """
-            return self._map_nodes(
-                self._inner.descendants_many([self._node_id(node) for node in sources])
+            return self._inner.descendants_many(
+                [self._node_id(node) for node in sources]
             )
 
-        def shortest_path(self, source: Hashable, target: Hashable) -> list[Any] | None:
+        def shortest_path(self, source: int, target: int) -> list[int] | None:
             """Shortest path between two nodes, or ``None`` if unreachable.
 
             :param source: Start node.
             :param target: End node.
             """
-            path = self._inner.shortest_path(self._node_id(source), self._node_id(target))
+            path = self._inner.shortest_path(
+                self._node_id(source), self._node_id(target)
+            )
             if path is None:
                 return None
-            return self._map_nodes(path)
+            return path
 
-        def out_degrees(self) -> dict[Hashable, int]:
-            """Return each node's outgoing degree keyed by its label."""
-            return self._map_degrees(self._inner.out_degrees())
+        def out_degrees(self) -> dict[int, int]:
+            """Return each node's outgoing degree keyed by its graph-local ID."""
+            return self._inner.out_degrees()
 
-        def in_degrees(self) -> dict[Hashable, int]:
-            """Return each node's incoming degree keyed by its label."""
-            return self._map_degrees(self._inner.in_degrees())
+        def in_degrees(self) -> dict[int, int]:
+            """Return each node's incoming degree keyed by its graph-local ID."""
+            return self._inner.in_degrees()
 
-        def degrees(self) -> dict[Hashable, int]:
-            """Return each node's total degree keyed by its label."""
-            return self._map_degrees(self._inner.degrees())
+        def degrees(self) -> dict[int, int]:
+            """Return each node's total degree keyed by its graph-local ID."""
+            return self._inner.degrees()
 
-        def _map_degrees(self, degrees: dict[int | str, int]) -> dict[Hashable, int]:
-            if self._id_to_label is None:
-                return degrees
-            return {self._id_to_label[node]: degree for node, degree in degrees.items()}
-
-        def weakly_connected_components(self) -> list[list[Any]]:
-            return [
-                self._map_nodes(component)
-                for component in self._inner.weakly_connected_components()
-            ]
-
-        def _map_nodes(self, nodes: list[int]) -> list[Any]:
-            if self._id_to_label is None:
-                return nodes
-            return [self._id_to_label[node] for node in nodes]
+        def weakly_connected_components(self) -> list[list[int]]:
+            return self._inner.weakly_connected_components()
 
     class BidirectionalGraph(Graph):
         """Arrow-backed bidirectional graph."""
@@ -759,19 +689,18 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             if nodes is None or edges is None:
                 super().__init__(nodes, edges, _bidirectional=True)
                 return
-            edge_table, edge_id_to_label = build_bidirectional_edges(edges)
+            edge_table = build_bidirectional_edges(edges)
             super().__init__(
                 nodes,
                 edge_table,
-                _edge_id_to_label=edge_id_to_label,
             )
 
     @dataclass(slots=True)
     class SearchPath:
         """One yielded or completed path returned by a traversal."""
 
-        nodes: list[Any]
-        edges: list[Any]
+        nodes: list[int]
+        edges: list[int]
         state: dict[str, Any]
         intermediate_states: list[dict[str, Any]] | None = None
 
@@ -783,52 +712,28 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
         stats: SearchStats
 
         @classmethod
-        def _from_inner(
-            cls,
-            inner: _rxgraph.SearchResult,
-            id_to_label: list[Hashable] | None,
-            edge_id_to_label: dict[Hashable, Hashable] | None,
-        ) -> Self:
+        def _from_inner(cls, inner: _rxgraph.SearchResult) -> Self:
             return cls(
-                paths=_consume_path_rows(
-                    inner._take_paths(), id_to_label, edge_id_to_label
-                ),
+                paths=[
+                    SearchPath(nodes, edges, state, history)
+                    for nodes, edges, state, history in inner._take_paths()
+                ],
                 stats=inner.stats,
             )
-
-    def _consume_path_rows(rows, id_to_label, edge_id_to_label):
-        return [
-            SearchPath(
-                nodes=_map_search_nodes(nodes, id_to_label),
-                edges=_map_search_edges(edges, edge_id_to_label),
-                state=state,
-                intermediate_states=history,
-            )
-            for nodes, edges, state, history in rows
-        ]
 
     class SearchStream:
         """Synchronous batches of native search paths, with cumulative statistics."""
 
-        def __init__(self, inner, id_to_label, edge_id_to_label):
+        def __init__(self, inner):
             self._inner = inner
-            self._id_to_label = id_to_label
-            self._edge_id_to_label = edge_id_to_label
-            self._native_paths = id_to_label is None and edge_id_to_label is None
-            if self._native_paths:
-                inner._set_path_factory(SearchPath)
+            inner._set_path_factory(SearchPath)
 
         def __iter__(self):
             return self
 
         def __next__(self) -> list[SearchPath]:
             try:
-                rows = next(self._inner)
-                if self._native_paths:
-                    return rows
-                return _consume_path_rows(
-                    rows, self._id_to_label, self._edge_id_to_label
-                )
+                return next(self._inner)
             except BaseException:
                 self.close()
                 raise
@@ -839,29 +744,12 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
         def close(self) -> None:
             self._inner.close()
-            self._id_to_label = None
-            self._edge_id_to_label = None
 
         def __enter__(self):
             return self
 
         def __exit__(self, *_exc):
             self.close()
-
-    def _map_search_nodes(
-        nodes: list[Any], id_to_label: list[Hashable] | None
-    ) -> list[Any]:
-        if id_to_label is None:
-            return nodes
-        return [id_to_label[node] for node in nodes]
-
-    def _map_search_edges(
-        edges: list[Any],
-        edge_id_to_label: dict[Hashable, Hashable] | None,
-    ) -> list[Any]:
-        if edge_id_to_label is None:
-            return edges
-        return [edge_id_to_label[edge] for edge in edges]
 
     def _search_kwargs(
         timeout: float | None,
