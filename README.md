@@ -60,19 +60,6 @@ uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 200000000
 
 [![rxgraph and petgraph search and build benchmarks](benches/topology-benchmark.svg)](benches/topology-benchmark.svg)
 
-Python, on the same topology with 250K nodes (Python 3.12 and Polars 2.0):
-
-```sh
-uv run benches/python_topology.py --nodes 250000 --runs 3
-```
-
-| Operation | Latency | max RSS |
-|---|---:|---:|
-| Build | 54.7 ms | 240 MB |
-| Direct shortest path | 0.21 µs | 240 MB |
-| Two-hop shortest path | 0.25 µs | 240 MB |
-| Long shortest path | 1.39 ms | 240 MB |
-
 ### Multi-threaded
 
 Four identical searches run concurrently against one graph. Times are for the whole batch.
