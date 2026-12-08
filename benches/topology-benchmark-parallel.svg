@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="912" height="362" viewBox="0 0 912 362" role="img" aria-labelledby="title description">
+<title id="title">rxgraph and petgraph topology benchmarks</title>
+<desc id="description">Lower latency and peak memory cells are highlighted. Ratios are petgraph divided by rxgraph; values above one favor rxgraph.</desc>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;font-size:13px;fill:#222;font-variant-numeric:tabular-nums}</style>
+<rect width="912" height="362" fill="white"/>
+<rect width="912" height="38" fill="#f2f2f2"/>
+<text x="10" y="24" text-anchor="start" font-weight="600">Case</text>
+<text x="290" y="24" text-anchor="end" font-weight="600">rxgraph</text>
+<text x="412" y="24" text-anchor="end" font-weight="600">petgraph</text>
+<text x="524" y="24" text-anchor="end" font-weight="600">Speedup</text>
+<text x="646" y="24" text-anchor="end" font-weight="600">rxgraph MB</text>
+<text x="768" y="24" text-anchor="end" font-weight="600">petgraph MB</text>
+<text x="902" y="24" text-anchor="end" font-weight="600">Memory ratio</text>
+<rect x="178" y="38" width="122" height="36" fill="#e4f2e7"/>
+<rect x="656" y="38" width="122" height="36" fill="#e4f2e7"/>
+<text x="10" y="61">20M BFS</text>
+<text x="290" y="61" text-anchor="end">168ms</text>
+<text x="412" y="61" text-anchor="end">432ms</text>
+<text x="524" y="61" text-anchor="end">2.57×</text>
+<text x="646" y="61" text-anchor="end">2,419.4</text>
+<text x="768" y="61" text-anchor="end">2,377.7</text>
+<text x="902" y="61" text-anchor="end">0.98×</text>
+<rect x="178" y="74" width="122" height="36" fill="#e4f2e7"/>
+<rect x="534" y="74" width="122" height="36" fill="#e4f2e7"/>
+<text x="10" y="97">20M DFS</text>
+<text x="290" y="97" text-anchor="end">256ms</text>
+<text x="412" y="97" text-anchor="end">306ms</text>
+<text x="524" y="97" text-anchor="end">1.20×</text>
+<text x="646" y="97" text-anchor="end">2,744.1</text>
+<text x="768" y="97" text-anchor="end">3,181.4</text>
+<text x="902" y="97" text-anchor="end">1.16×</text>
+<rect x="178" y="110" width="122" height="36" fill="#e4f2e7"/>
+<rect x="534" y="110" width="122" height="36" fill="#e4f2e7"/>
+<text x="10" y="133">20M Shortest path</text>
+<text x="290" y="133" text-anchor="end">174ms</text>
+<text x="412" y="133" text-anchor="end">331ms</text>
+<text x="524" y="133" text-anchor="end">1.90×</text>
+<text x="646" y="133" text-anchor="end">1,917.0</text>
+<text x="768" y="133" text-anchor="end">2,570.2</text>
+<text x="902" y="133" text-anchor="end">1.34×</text>
+<rect x="178" y="146" width="122" height="36" fill="#e4f2e7"/>
+<rect x="656" y="146" width="122" height="36" fill="#e4f2e7"/>
+<text x="10" y="169">40M BFS</text>
+<text x="290" y="169" text-anchor="end">345ms</text>
+<text x="412" y="169" text-anchor="end">864ms</text>
+<text x="524" y="169" text-anchor="end">2.51×</text>
+<text x="646" y="169" text-anchor="end">4,819.9</text>
+<text x="768" y="169" text-anchor="end">4,735.5</text>
+<text x="902" y="169" text-anchor="end">0.98×</text>
+<rect x="178" y="182" width="122" height="36" fill="#e4f2e7"/>
+<rect x="534" y="182" width="122" height="36" fill="#e4f2e7"/>
+<text x="10" y="205">40M DFS</text>
+<text x="290" y="205" text-anchor="end">500ms</text>
+<text x="412" y="205" text-anchor="end">606ms</text>
+<text x="524" y="205" text-anchor="end">1.21×</text>
+<text x="646" y="205" text-anchor="end">5,464.2</text>
+<text x="768" y="205" text-anchor="end">6,336.6</text>
+<text x="902" y="205" text-anchor="end">1.16×</text>
+<rect x="178" y="218" width="122" height="36" fill="#e4f2e7"/>
+<rect x="534" y="218" width="122" height="36" fill="#e4f2e7"/>
+<text x="10" y="241">40M Shortest path</text>
+<text x="290" y="241" text-anchor="end">338ms</text>
+<text x="412" y="241" text-anchor="end">671ms</text>
+<text x="524" y="241" text-anchor="end">1.99×</text>
+<text x="646" y="241" text-anchor="end">3,814.5</text>
+<text x="768" y="241" text-anchor="end">5,123.9</text>
+<text x="902" y="241" text-anchor="end">1.34×</text>
+<rect x="178" y="254" width="122" height="36" fill="#e4f2e7"/>
+<rect x="656" y="254" width="122" height="36" fill="#e4f2e7"/>
+<text x="10" y="277">100M BFS</text>
+<text x="290" y="277" text-anchor="end">861ms</text>
+<text x="412" y="277" text-anchor="end">2.2s</text>
+<text x="524" y="277" text-anchor="end">2.56×</text>
+<text x="646" y="277" text-anchor="end">12,019.1</text>
+<text x="768" y="277" text-anchor="end">11,790.2</text>
+<text x="902" y="277" text-anchor="end">0.98×</text>
+<rect x="178" y="290" width="122" height="36" fill="#e4f2e7"/>
+<rect x="656" y="290" width="122" height="36" fill="#e4f2e7"/>
+<text x="10" y="313">100M DFS</text>
+<text x="290" y="313" text-anchor="end">1.3s</text>
+<text x="412" y="313" text-anchor="end">1.5s</text>
+<text x="524" y="313" text-anchor="end">1.13×</text>
+<text x="646" y="313" text-anchor="end">16,824.3</text>
+<text x="768" y="313" text-anchor="end">16,333.1</text>
+<text x="902" y="313" text-anchor="end">0.97×</text>
+<rect x="178" y="326" width="122" height="36" fill="#e4f2e7"/>
+<rect x="534" y="326" width="122" height="36" fill="#e4f2e7"/>
+<text x="10" y="349">100M Shortest path</text>
+<text x="290" y="349" text-anchor="end">847ms</text>
+<text x="412" y="349" text-anchor="end">1.7s</text>
+<text x="524" y="349" text-anchor="end">1.98×</text>
+<text x="646" y="349" text-anchor="end">9,348.5</text>
+<text x="768" y="349" text-anchor="end">12,680.2</text>
+<text x="902" y="349" text-anchor="end">1.36×</text>
+<line x1="0" y1="0" x2="912" y2="0" stroke="#ddd"/>
+<line x1="0" y1="38" x2="912" y2="38" stroke="#ddd"/>
+<line x1="0" y1="74" x2="912" y2="74" stroke="#ddd"/>
+<line x1="0" y1="110" x2="912" y2="110" stroke="#ddd"/>
+<line x1="0" y1="146" x2="912" y2="146" stroke="#ddd"/>
+<line x1="0" y1="182" x2="912" y2="182" stroke="#ddd"/>
+<line x1="0" y1="218" x2="912" y2="218" stroke="#ddd"/>
+<line x1="0" y1="254" x2="912" y2="254" stroke="#ddd"/>
+<line x1="0" y1="290" x2="912" y2="290" stroke="#ddd"/>
+<line x1="0" y1="326" x2="912" y2="326" stroke="#ddd"/>
+<line x1="0" y1="362" x2="912" y2="362" stroke="#ddd"/>
+<line x1="0" y1="0" x2="0" y2="362" stroke="#ddd"/>
+<line x1="178" y1="0" x2="178" y2="362" stroke="#ddd"/>
+<line x1="300" y1="0" x2="300" y2="362" stroke="#ddd"/>
+<line x1="422" y1="0" x2="422" y2="362" stroke="#ddd"/>
+<line x1="534" y1="0" x2="534" y2="362" stroke="#ddd"/>
+<line x1="656" y1="0" x2="656" y2="362" stroke="#ddd"/>
+<line x1="778" y1="0" x2="778" y2="362" stroke="#ddd"/>
+<line x1="912" y1="0" x2="912" y2="362" stroke="#ddd"/>
+</svg>

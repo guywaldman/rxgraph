@@ -46,10 +46,26 @@ See the [Rust guide](crates/rxgraph/README.md) for more examples.
 
 ## Benchmarks
 
-Both libraries use the same input and single-threaded workloads; petgraph preallocates capacity. Results are medians of three release runs on an Apple M3 Max (Rust 1.100); memory is peak RSS, and ratios are petgraph / rxgraph.
+Below is a benchmark comparison of rxgraph and petgraph on graphs of different sizes.
+You can run it yourself: `uv run benches/compare_topology.py --help`.
+
+### Single-threaded
+
+The comparison attempts to be apples to apples: same input, same workloads, both single-threaded.
+The benchmark below was run on an Apple M3 Max with Rust 1.100.
 
 ```sh
 uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 --runs 3 --svg benches/topology-benchmark.svg
 ```
 
 ![rxgraph and petgraph benchmark comparison](benches/topology-benchmark.svg)
+
+### Multi-threaded
+
+Four identical searches run concurrently against one graph. Times are for the whole batch.
+
+```sh
+uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 --threads 4 --runs 3 --svg benches/topology-benchmark-parallel.svg
+```
+
+![rxgraph and petgraph concurrent search comparison](benches/topology-benchmark-parallel.svg)

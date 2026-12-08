@@ -4,6 +4,7 @@ use petgraph::{
     graph::{DiGraph, NodeIndex},
     visit::{Bfs, Dfs},
 };
+use rayon::prelude::*;
 use rxgraph::Graph;
 use std::{env, hint::black_box, time::Instant};
 
@@ -38,6 +39,31 @@ fn shortest_path(graph: &DiGraph<(), ()>, n: usize) -> Option<Vec<usize>> {
     Some(path)
 }
 
+fn concurrent<T: Send>(
+    threads: usize,
+    task: impl Fn() -> Result<T> + Sync + Send,
+) -> Result<Vec<T>> {
+    (0..threads).into_par_iter().map(|_| task()).collect()
+}
+
+fn pet_bfs(graph: &DiGraph<(), ()>) -> Vec<usize> {
+    let mut walk = Bfs::new(graph, NodeIndex::new(0));
+    let mut result = Vec::new();
+    while let Some(node) = walk.next(graph) {
+        result.push(node.index());
+    }
+    result
+}
+
+fn pet_dfs(graph: &DiGraph<(), ()>) -> Vec<usize> {
+    let mut walk = Dfs::new(graph, NodeIndex::new(0));
+    let mut result = Vec::new();
+    while let Some(node) = walk.next(graph) {
+        result.push(node.index());
+    }
+    result
+}
+
 mod topology_fixture;
 use topology_fixture::Scenario;
 
@@ -45,6 +71,20 @@ fn main() -> Result<()> {
     let library = env::var("RXGRAPH_MEMORY_LIBRARY")?;
     let scenario = Scenario::from_env()?;
     let n = scenario.n;
+    let threads: usize = env::var("RXGRAPH_BENCH_THREADS")
+        .unwrap_or_else(|_| "1".into())
+        .parse()?;
+    anyhow::ensure!(threads > 0, "thread count must be positive");
+    if threads > 1 {
+        anyhow::ensure!(
+            scenario.operation != "build",
+            "parallel build is not supported"
+        );
+        anyhow::ensure!(
+            rayon::current_num_threads() == threads,
+            "Rayon thread count differs"
+        );
+    }
     let operation = &scenario.operation;
     let edges = &scenario.edges;
     let start = Instant::now();
@@ -57,20 +97,51 @@ fn main() -> Result<()> {
         )?;
         let build = start.elapsed().as_secs_f64();
         let start = Instant::now();
-        let (result, elapsed) = match operation.as_str() {
-            "bfs" => {
-                let result = black_box(graph.bfs(0_usize, None)?);
-                (result, start.elapsed().as_secs_f64())
+        let (result, elapsed) = if threads > 1 {
+            let results = concurrent(threads, || match operation.as_str() {
+                "bfs" => Ok(graph.bfs(0_usize, None)?),
+                "dfs" => Ok(graph.dfs(0_usize, None)?),
+                "shortest" => Ok(graph.shortest_path(0_usize, n - 1)?.context("no path")?),
+                _ => unreachable!(),
+            })?;
+            let elapsed = start.elapsed().as_secs_f64();
+            let mut count = None;
+            for result in &results {
+                let actual = if operation == "shortest" {
+                    scenario.validate_path(result.iter().map(|id| id.0))?
+                } else {
+                    result.len()
+                };
+                anyhow::ensure!(
+                    count.is_none_or(|expected| expected == actual),
+                    "concurrent search results differ"
+                );
+                count = Some(actual);
             }
-            "dfs" => {
-                let result = black_box(graph.dfs(0_usize, None)?);
-                (result, start.elapsed().as_secs_f64())
+            (
+                black_box(results)
+                    .into_iter()
+                    .next()
+                    .context("missing result")?,
+                elapsed,
+            )
+        } else {
+            match operation.as_str() {
+                "bfs" => {
+                    let result = black_box(graph.bfs(0_usize, None)?);
+                    (result, start.elapsed().as_secs_f64())
+                }
+                "dfs" => {
+                    let result = black_box(graph.dfs(0_usize, None)?);
+                    (result, start.elapsed().as_secs_f64())
+                }
+                "shortest" => {
+                    let result =
+                        black_box(graph.shortest_path(0_usize, n - 1)?.context("no path")?);
+                    (result, start.elapsed().as_secs_f64())
+                }
+                _ => (Vec::new(), 0.0),
             }
-            "shortest" => {
-                let result = black_box(graph.shortest_path(0_usize, n - 1)?.context("no path")?);
-                (result, start.elapsed().as_secs_f64())
-            }
-            _ => (Vec::new(), 0.0),
         };
         let count = if operation == "shortest" {
             scenario.validate_path(result.iter().map(|id| id.0))?
@@ -94,28 +165,58 @@ fn main() -> Result<()> {
         }
         let build = start.elapsed().as_secs_f64();
         let start = Instant::now();
-        let (result, elapsed) = match operation.as_str() {
-            "bfs" => {
-                let mut walk = Bfs::new(&graph, NodeIndex::new(0));
-                let mut result = Vec::new();
-                while let Some(node) = walk.next(&graph) {
-                    result.push(node.index());
+        let (result, elapsed) = if threads > 1 {
+            let results = concurrent(threads, || match operation.as_str() {
+                "bfs" => Ok(pet_bfs(&graph)),
+                "dfs" => Ok(pet_dfs(&graph)),
+                "shortest" => Ok(shortest_path(&graph, n).context("no path")?),
+                _ => unreachable!(),
+            })?;
+            let elapsed = start.elapsed().as_secs_f64();
+            let mut count = None;
+            for result in &results {
+                let actual = if operation == "shortest" {
+                    scenario.validate_path(result.iter().copied())?
+                } else {
+                    result.len()
+                };
+                anyhow::ensure!(
+                    count.is_none_or(|expected| expected == actual),
+                    "concurrent search results differ"
+                );
+                count = Some(actual);
+            }
+            (
+                black_box(results)
+                    .into_iter()
+                    .next()
+                    .context("missing result")?,
+                elapsed,
+            )
+        } else {
+            match operation.as_str() {
+                "bfs" => {
+                    let mut walk = Bfs::new(&graph, NodeIndex::new(0));
+                    let mut result = Vec::new();
+                    while let Some(node) = walk.next(&graph) {
+                        result.push(node.index());
+                    }
+                    (black_box(result), start.elapsed().as_secs_f64())
                 }
-                (black_box(result), start.elapsed().as_secs_f64())
-            }
-            "dfs" => {
-                let mut walk = Dfs::new(&graph, NodeIndex::new(0));
-                let mut result = Vec::new();
-                while let Some(node) = walk.next(&graph) {
-                    result.push(node.index());
+                "dfs" => {
+                    let mut walk = Dfs::new(&graph, NodeIndex::new(0));
+                    let mut result = Vec::new();
+                    while let Some(node) = walk.next(&graph) {
+                        result.push(node.index());
+                    }
+                    (black_box(result), start.elapsed().as_secs_f64())
                 }
-                (black_box(result), start.elapsed().as_secs_f64())
+                "shortest" => {
+                    let result = black_box(shortest_path(&graph, n).context("no path")?);
+                    (result, start.elapsed().as_secs_f64())
+                }
+                _ => (Vec::new(), 0.0),
             }
-            "shortest" => {
-                let result = black_box(shortest_path(&graph, n).context("no path")?);
-                (result, start.elapsed().as_secs_f64())
-            }
-            _ => (Vec::new(), 0.0),
         };
         let count = if operation == "shortest" {
             scenario.validate_path(result.iter().copied())?

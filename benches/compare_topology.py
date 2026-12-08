@@ -36,14 +36,17 @@ def build(command: list[str], target: str) -> str:
     raise RuntimeError(f"Cargo did not report the {target} executable")
 
 
-def sample(executable: str, library: str, operation: str, n: int, shape: str) -> dict:
+def sample(
+    executable: str, library: str, operation: str, n: int, shape: str, threads: int
+) -> dict:
     env = os.environ.copy()
     env.update(
         RXGRAPH_MEMORY_LIBRARY=library,
         RXGRAPH_MEMORY_OPERATION=operation,
         RXGRAPH_PETGRAPH_NODES=str(n),
         RXGRAPH_BENCH_SHAPE=shape,
-        RAYON_NUM_THREADS="1",
+        RXGRAPH_BENCH_THREADS=str(threads),
+        RAYON_NUM_THREADS=str(threads),
     )
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen([executable], stdout=out, stderr=err, env=env)
@@ -214,15 +217,22 @@ def main() -> None:
     parser.add_argument("--nodes", type=int, nargs="+", default=[1_000_000])
     parser.add_argument("--shape", choices=("branching", "chain"), default="branching")
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--svg", type=Path, help="write a highlighted SVG table")
     parser.add_argument(
-        "--operations", nargs="+", choices=OPERATIONS, default=OPERATIONS
+        "--threads", type=int, default=1, help="concurrent searches per graph"
     )
+    parser.add_argument("--svg", type=Path, help="write a highlighted SVG table")
+    parser.add_argument("--operations", nargs="+", choices=OPERATIONS)
     args = parser.parse_args()
     if sys.platform not in ("darwin", "linux"):
         parser.error("peak RSS measurement requires macOS or Linux")
-    if args.runs < 1 or any(n < 2 for n in args.nodes):
-        parser.error("runs must be positive and node counts must be at least 2")
+    if args.runs < 1 or args.threads < 1 or any(n < 2 for n in args.nodes):
+        parser.error(
+            "runs and threads must be positive and node counts must be at least 2"
+        )
+    if args.operations is None:
+        args.operations = OPERATIONS if args.threads == 1 else OPERATIONS[1:]
+    if args.threads > 1 and "build" in args.operations:
+        parser.error("concurrent searches do not benchmark graph construction")
     if len(set(args.nodes)) != len(args.nodes) or len(set(args.operations)) != len(
         args.operations
     ):
@@ -240,7 +250,9 @@ def main() -> None:
             random.Random(7 + repeat).shuffle(cases)
             for operation in args.operations:
                 for library in cases:
-                    row = sample(bins[library], library, operation, n, args.shape)
+                    row = sample(
+                        bins[library], library, operation, n, args.shape, args.threads
+                    )
                     rows.append(row)
                     print(
                         f"{n:,} nodes {operation} {library} run {repeat + 1}/{args.runs}: "
