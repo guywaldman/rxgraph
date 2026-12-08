@@ -91,7 +91,7 @@ def _write_fixture(scale: Scale, node_path: Path, edge_path: Path) -> None:
             "src": pl.Series("src", src, dtype=pl.UInt64),
             "dest": pl.Series("dest", dest, dtype=pl.UInt64),
             "amount": pl.Series(
-                "amount", [float(i % 500) for i in range(len(src))], dtype=pl.Float64
+                "amount", [i % 500 for i in range(len(src))], dtype=pl.UInt64
             ),
         }
     )
@@ -99,26 +99,13 @@ def _write_fixture(scale: Scale, node_path: Path, edge_path: Path) -> None:
 
 
 def _run_searches(graph: rxg.Graph) -> None:
-    # A risk-graph style traversal:
-    # Follow non-trivial transactions into allowed countries, accumulating spend, peak risk,
-    # and the tags seen along the path.
-    # It reads several node/edge columns (incl. the compound tags list), so the
-    # projection pulls exactly those and skips every pad column.
+    # Read the weight column while leaving the wide padding columns unprojected.
     for _ in range(3):
         graph.search(
             start_nodes=[0],
-            visit=(pl.col("edge.amount") > 0) & (pl.col("dest.country") != "FR"),
-            next_state={
-                "spend": pl.col("state.spend") + pl.col("edge.amount"),
-                "peak_risk": pl.when(
-                    pl.col("dest.risk_score") > pl.col("state.peak_risk")
-                )
-                .then(pl.col("dest.risk_score"))
-                .otherwise(pl.col("state.peak_risk")),
-                "tags": pl.col("state.tags").list.set_union(pl.col("dest.tags")),
-            },
-            initial_state={"spend": 0.0, "peak_risk": 0, "tags": []},
-            stop=pl.col("dest.id") == 0,
+            kernel="weighted_budget",
+            params={"weight_col": "amount", "budget": 100000, "target": 0},
+            columns=["amount"],
             strategy="bfs",
             max_depth=6,
             max_paths=1,

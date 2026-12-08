@@ -1,5 +1,5 @@
 use crate::{
-    DslKernel, Evaluation, Graph, GraphId, OwnedGraphId, SearchOptions, SearchResult, SearchStats,
+    Evaluation, GraphStorage as Graph, NodeId, NodeIndex, SearchOptions, SearchResult, SearchStats,
     StateRow, TargetOptions, TraversalStrategy, Value,
     plugin::{OwnedSearchResult, ParquetPaths, TypedPayloadCache, TypedSource},
     traversal::{try_build_kernel, try_build_typed_kernel},
@@ -28,7 +28,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGraph>()?;
     m.add_class::<PyNodeIterator>()?;
     m.add_class::<PyEdgeIterator>()?;
-    m.add_class::<PyKernel>()?;
     m.add_class::<PySearchResult>()?;
     m.add_class::<PySearchStream>()?;
     m.add_class::<PySearchStats>()?;
@@ -114,11 +113,8 @@ struct PyGraph {
     typed_cache: TypedPayloadCache,
 }
 
-fn python_id(py: Python<'_>, id: GraphId<'_>) -> PyResult<Py<PyAny>> {
-    match id {
-        GraphId::U64(id) => id.into_py_any(py),
-        GraphId::Str(id) => id.into_py_any(py),
-    }
+fn python_id(py: Python<'_>, id: NodeId) -> PyResult<Py<PyAny>> {
+    id.0.into_py_any(py)
 }
 
 #[pyclass(name = "_NodeIterator")]
@@ -133,7 +129,7 @@ impl PyNodeIterator {
         slf
     }
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<(usize, Py<PyAny>)>> {
-        let Some(id) = self.graph.repo.external_node(self.index as u32) else {
+        let Some(id) = self.graph.repo.external_node(NodeIndex(self.index as u32)) else {
             return Ok(None);
         };
         let item = (self.index, python_id(py, id)?);
@@ -158,15 +154,18 @@ impl PyEdgeIterator {
     }
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyEdgeRow>> {
         while self.source < self.graph.node_count() {
-            let (edges, destinations) = self.graph.repo.outgoing_slice(self.source as u32);
+            let (edges, destinations) = self
+                .graph
+                .repo
+                .outgoing_slice(NodeIndex(self.source as u32));
             if let Some(&edge) = edges.get(self.index) {
                 let repo = &self.graph.repo;
                 let result = (
-                    edge,
+                    edge.0,
                     python_id(py, repo.external_edge(edge).expect("valid edge"))?,
                     python_id(
                         py,
-                        repo.external_node(self.source as u32)
+                        repo.external_node(NodeIndex(self.source as u32))
                             .expect("valid source"),
                     )?,
                     python_id(
@@ -234,7 +233,7 @@ impl PyGraph {
     fn new(nodes: PyTable, edges: PyTable) -> PyResult<Self> {
         Ok(Self {
             inner: Arc::new(
-                Graph::from_arrow(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
+                Graph::<()>::from_arrow(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
                     .map_err(to_py_value_err)?,
             ),
             parquet: None,
@@ -253,9 +252,11 @@ impl PyGraph {
         let mode = parse_payload_mode(payloads)?;
         let paths = ParquetPaths { nodes, edges };
         let inner = match mode {
-            PayloadMode::Eager => Graph::from_parquet(paths.nodes.clone(), paths.edges.clone()),
+            PayloadMode::Eager => {
+                Graph::<()>::from_parquet(paths.nodes.clone(), paths.edges.clone())
+            }
             PayloadMode::Lazy => {
-                Graph::from_parquet_topology(paths.nodes.clone(), paths.edges.clone())
+                Graph::<()>::from_parquet_topology(paths.nodes.clone(), paths.edges.clone())
             }
         }
         .map_err(to_py_value_err)?;
@@ -266,44 +267,6 @@ impl PyGraph {
         })
     }
 
-    #[pyo3(signature = (kernel, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, timeout = None, max_visits_per_cycle = None))]
-    #[allow(clippy::too_many_arguments)]
-    fn search(
-        &self,
-        py: Python<'_>,
-        kernel: &PyKernel,
-        start_nodes: Vec<PyGraphId>,
-        max_depth: Option<usize>,
-        max_paths: Option<usize>,
-        strategy: &str,
-        parallel: bool,
-        intermediate_states: bool,
-        progress: bool,
-        max_visits_per_node: usize,
-        timeout: Option<f64>,
-        max_visits_per_cycle: Option<usize>,
-    ) -> PyResult<PySearchResult> {
-        let options = SearchOptions {
-            start_nodes: start_nodes.into_iter().map(|id| id.0).collect(),
-            max_depth,
-            max_paths,
-            timeout: parse_timeout(timeout)?,
-            strategy: parse_strategy(strategy)?,
-            max_visits_per_node,
-            max_visits_per_cycle,
-            parallel,
-            intermediate_states,
-            progress,
-            optimizations: None,
-        };
-        PySearchResult::from_result(
-            py,
-            self.inner
-                .search(kernel.inner.clone(), options)
-                .map_err(to_py_runtime_err)?,
-        )
-    }
-
     /// Run a named, natively-registered Rust kernel selected by `name` with
     /// runtime `params`.
     ///
@@ -312,7 +275,6 @@ impl PyGraph {
     /// any node-label-valued params (e.g. `target`) into engine IDs before
     /// calling this; no ID remapping happens here.
     ///
-    /// Result marshalling is identical to the DSL `search` path.
     #[pyo3(signature = (name, params, start_nodes, max_depth = None, max_paths = None, strategy = "dfs", parallel = true, intermediate_states = false, progress = false, max_visits_per_node = 1, optimizations = None, timeout = None, max_visits_per_cycle = None))]
     #[allow(clippy::too_many_arguments)]
     fn search_kernel(
@@ -320,7 +282,7 @@ impl PyGraph {
         py: Python<'_>,
         name: &str,
         params: &Bound<'_, PyAny>,
-        start_nodes: Vec<PyGraphId>,
+        start_nodes: Vec<PyId>,
         max_depth: Option<usize>,
         max_paths: Option<usize>,
         strategy: &str,
@@ -386,7 +348,7 @@ impl PyGraph {
         &self,
         name: &str,
         params: &Bound<'_, PyAny>,
-        start_nodes: Vec<PyGraphId>,
+        start_nodes: Vec<PyId>,
         max_depth: Option<usize>,
         max_paths: Option<usize>,
         strategy: &str,
@@ -447,134 +409,108 @@ impl PyGraph {
     }
 
     #[pyo3(signature = (start, max_depth = None))]
-    fn bfs(
-        &self,
-        py: Python<'_>,
-        start: PyGraphId,
-        max_depth: Option<usize>,
-    ) -> PyResult<Py<PyAny>> {
-        if let OwnedGraphId::U64(value) = &start.0
-            && let Some(ids) = self
-                .inner
-                .bfs_u64(*value, max_depth)
-                .map_err(to_py_value_err)?
+    fn bfs(&self, py: Python<'_>, start: PyId, max_depth: Option<usize>) -> PyResult<Py<PyAny>> {
+        match self
+            .inner
+            .bfs_u64(start.0.0 as u64, max_depth)
+            .map_err(to_py_value_err)?
         {
-            return ids.into_py_any(py);
+            Some(ids) => ids.into_py_any(py),
+            None => ids_to_py(
+                py,
+                self.inner
+                    .bfs(start.0, max_depth)
+                    .map_err(to_py_value_err)?,
+            ),
         }
-        ids_to_py(
-            py,
-            self.inner
-                .bfs(start.0, max_depth)
-                .map_err(to_py_value_err)?,
-        )
     }
 
     #[pyo3(signature = (start, max_depth = None))]
-    fn dfs(
-        &self,
-        py: Python<'_>,
-        start: PyGraphId,
-        max_depth: Option<usize>,
-    ) -> PyResult<Py<PyAny>> {
-        if let OwnedGraphId::U64(value) = &start.0
-            && let Some(ids) = self
-                .inner
-                .dfs_u64(*value, max_depth)
-                .map_err(to_py_value_err)?
+    fn dfs(&self, py: Python<'_>, start: PyId, max_depth: Option<usize>) -> PyResult<Py<PyAny>> {
+        match self
+            .inner
+            .dfs_u64(start.0.0 as u64, max_depth)
+            .map_err(to_py_value_err)?
         {
-            return ids.into_py_any(py);
+            Some(ids) => ids.into_py_any(py),
+            None => ids_to_py(
+                py,
+                self.inner
+                    .dfs(start.0, max_depth)
+                    .map_err(to_py_value_err)?,
+            ),
         }
-        ids_to_py(
-            py,
-            self.inner
-                .dfs(start.0, max_depth)
-                .map_err(to_py_value_err)?,
-        )
     }
 
-    /// Nodes that can reach any target, excluding all targets, in BFS order.
-    fn ancestors_many(&self, py: Python<'_>, targets: Vec<PyGraphId>) -> PyResult<Py<PyAny>> {
-        let numeric: Option<Vec<_>> = targets
-            .iter()
-            .map(|target| match &target.0 {
-                OwnedGraphId::U64(value) => Some(*value),
-                _ => None,
-            })
-            .collect();
-        if let Some(targets) = numeric
-            && let Some(ids) = self
-                .inner
-                .ancestors_many_u64(&targets)
-                .map_err(to_py_value_err)?
+    fn ancestors_many(&self, py: Python<'_>, targets: Vec<PyId>) -> PyResult<Py<PyAny>> {
+        let ids: Vec<_> = targets.iter().map(|node| node.0.0 as u64).collect();
+        match self
+            .inner
+            .ancestors_many_u64(&ids)
+            .map_err(to_py_value_err)?
         {
-            return ids.into_py_any(py);
+            Some(result) => result.into_py_any(py),
+            None => ids_to_py(
+                py,
+                self.inner
+                    .ancestors_many(&targets.iter().map(|n| n.0).collect::<Vec<_>>())
+                    .map_err(to_py_value_err)?,
+            ),
         }
-        let targets: Vec<_> = targets.iter().map(|target| target.0.as_ref()).collect();
-        ids_to_py(
-            py,
-            self.inner
-                .ancestors_many(&targets)
-                .map_err(to_py_value_err)?,
-        )
     }
 
-    /// Nodes reachable from any source, excluding all sources, in BFS order.
-    fn descendants_many(&self, py: Python<'_>, sources: Vec<PyGraphId>) -> PyResult<Py<PyAny>> {
-        let numeric: Option<Vec<_>> = sources
-            .iter()
-            .map(|source| match &source.0 {
-                OwnedGraphId::U64(value) => Some(*value),
-                _ => None,
-            })
-            .collect();
-        if let Some(sources) = numeric
-            && let Some(ids) = self
-                .inner
-                .descendants_many_u64(&sources)
-                .map_err(to_py_value_err)?
+    fn descendants_many(&self, py: Python<'_>, sources: Vec<PyId>) -> PyResult<Py<PyAny>> {
+        let ids: Vec<_> = sources.iter().map(|node| node.0.0 as u64).collect();
+        match self
+            .inner
+            .descendants_many_u64(&ids)
+            .map_err(to_py_value_err)?
         {
-            return ids.into_py_any(py);
+            Some(result) => result.into_py_any(py),
+            None => ids_to_py(
+                py,
+                self.inner
+                    .descendants_many(&sources.iter().map(|n| n.0).collect::<Vec<_>>())
+                    .map_err(to_py_value_err)?,
+            ),
         }
-        let sources: Vec<_> = sources.iter().map(|source| source.0.as_ref()).collect();
-        ids_to_py(
-            py,
-            self.inner
-                .descendants_many(&sources)
-                .map_err(to_py_value_err)?,
-        )
     }
 
     fn shortest_path(
         &self,
         py: Python<'_>,
-        source: PyGraphId,
-        target: PyGraphId,
+        source: PyId,
+        target: PyId,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if let (OwnedGraphId::U64(source), OwnedGraphId::U64(target)) = (&source.0, &target.0)
-            && let Some(path) = self
-                .inner
-                .shortest_path_u64(*source, *target)
-                .map_err(to_py_value_err)?
-        {
-            return path.map(|path| path.into_py_any(py)).transpose();
-        }
-        self.inner
-            .shortest_path(source.0, target.0)
+        match self
+            .inner
+            .shortest_path_u64(source.0.0 as u64, target.0.0 as u64)
             .map_err(to_py_value_err)?
-            .map(|path| ids_to_py(py, path))
-            .transpose()
+        {
+            Some(path) => path.map(|path| path.into_py_any(py)).transpose(),
+            None => self
+                .inner
+                .shortest_path(source.0, target.0)
+                .map_err(to_py_value_err)?
+                .map(|path| ids_to_py(py, path))
+                .transpose(),
+        }
     }
 
-    fn out_degrees(&self) -> Vec<usize> {
-        self.inner.out_degrees()
+    fn _has_node(&self, node: PyId) -> bool {
+        self.inner.resolve_node(node.0).is_some()
     }
 
-    fn in_degrees(&self) -> Vec<usize> {
-        self.inner.in_degrees()
+    fn out_degrees(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        degrees_to_py(py, &self.inner, self.inner.repo.out_degrees())
     }
 
-    fn degrees(&self) -> Vec<usize> {
-        self.inner.degrees()
+    fn in_degrees(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        degrees_to_py(py, &self.inner, self.inner.repo.in_degrees())
+    }
+
+    fn degrees(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        degrees_to_py(py, &self.inner, self.inner.repo.degrees())
     }
 
     fn weakly_connected_components(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -612,6 +548,18 @@ impl PyGraph {
     }
 }
 
+fn degrees_to_py(py: Python<'_>, graph: &Graph, values: Vec<usize>) -> PyResult<Py<PyAny>> {
+    let result = PyDict::new(py);
+    for (index, degree) in values.into_iter().enumerate() {
+        let id = graph
+            .repo
+            .external_node(NodeIndex(index as u32))
+            .expect("valid node ID");
+        result.set_item(python_id(py, id)?, degree)?;
+    }
+    Ok(result.into_any().unbind())
+}
+
 fn one_batch(table: PyTable, label: &str) -> PyResult<arrow::record_batch::RecordBatch> {
     let (mut batches, _) = table.into_inner();
     if batches.len() != 1 {
@@ -620,75 +568,6 @@ fn one_batch(table: PyTable, label: &str) -> PyResult<arrow::record_batch::Recor
         )));
     }
     Ok(batches.remove(0))
-}
-
-#[pyclass(name = "Kernel", unsendable)]
-struct PyKernel {
-    inner: DslKernel,
-}
-
-#[pymethods]
-impl PyKernel {
-    #[new]
-    #[pyo3(signature = (visit, next_state, stop, initial_state, emit = None))]
-    fn new(
-        visit: &Bound<'_, PyAny>,
-        next_state: &Bound<'_, PyDict>,
-        stop: &Bound<'_, PyAny>,
-        initial_state: &Bound<'_, PyDict>,
-        emit: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Self> {
-        let next_state = next_state
-            .iter()
-            .map(|(key, value)| {
-                let key = key
-                    .cast::<PyString>()
-                    .map_err(|_| PyTypeError::new_err("next_state keys must be strings"))?
-                    .to_str()?
-                    .to_string();
-                Ok((key, serialize_polars_expr(&value)?))
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-
-        let initial_state = initial_state
-            .iter()
-            .map(|(key, value)| {
-                let key = key
-                    .cast::<PyString>()
-                    .map_err(|_| PyTypeError::new_err("initial_state keys must be strings"))?
-                    .to_str()?
-                    .to_string();
-                Ok((key, py_to_value(&value)?))
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-
-        let mut inner = DslKernel::from_polars_json(
-            &serialize_polars_expr(visit)?,
-            next_state,
-            &serialize_polars_expr(stop)?,
-            initial_state,
-        )
-        .map_err(to_py_value_err)?;
-        if let Some(emit) = emit {
-            let expr = crate::DslExpr::from_polars_json(&serialize_polars_expr(emit)?)
-                .map_err(to_py_value_err)?;
-            inner = inner.with_emit(expr);
-        }
-        Ok(Self { inner })
-    }
-}
-
-fn serialize_polars_expr(value: &Bound<'_, PyAny>) -> PyResult<String> {
-    if let Ok(json) = value.extract::<String>() {
-        return Ok(json);
-    }
-
-    let meta = value.getattr("meta").map_err(|_| {
-        PyTypeError::new_err("expected a Polars Expr or serialized Polars expression JSON")
-    })?;
-    let kwargs = PyDict::new(value.py());
-    kwargs.set_item("format", "json")?;
-    meta.call_method("serialize", (), Some(&kwargs))?.extract()
 }
 
 #[pyclass(name = "SearchResult")]
@@ -720,7 +599,7 @@ impl PySearchResult {
 }
 
 impl PySearchResult {
-    fn from_result(py: Python<'_>, result: SearchResult<'_>) -> PyResult<Self> {
+    fn from_result(py: Python<'_>, result: SearchResult) -> PyResult<Self> {
         Ok(Self {
             paths: result
                 .paths
@@ -826,17 +705,17 @@ impl From<SearchStats> for PySearchStats {
 #[pyclass(name = "SearchPath", frozen, skip_from_py_object)]
 #[derive(Clone)]
 struct PySearchPath {
-    nodes: Vec<OwnedGraphId>,
-    edges: Vec<OwnedGraphId>,
+    nodes: Vec<NodeId>,
+    edges: Vec<NodeId>,
     state: StateRow,
     intermediate_states: Option<Vec<StateRow>>,
 }
 
 impl PySearchPath {
-    fn from_path(_py: Python<'_>, path: crate::GraphPath<'_>) -> PyResult<Self> {
+    fn from_path(_py: Python<'_>, path: crate::GraphPath) -> PyResult<Self> {
         Ok(Self {
-            nodes: path.nodes.into_iter().map(GraphId::into_owned).collect(),
-            edges: path.edges.into_iter().map(GraphId::into_owned).collect(),
+            nodes: path.nodes,
+            edges: path.edges,
             state: path.state,
             intermediate_states: path.intermediate_states,
         })
@@ -878,70 +757,29 @@ impl PySearchPath {
     }
 }
 
-struct PyGraphId(OwnedGraphId);
+struct PyId(NodeId);
 
-impl FromPyObject<'_, '_> for PyGraphId {
+impl FromPyObject<'_, '_> for PyId {
     type Error = PyErr;
-
     fn extract(obj: Borrowed<'_, '_, PyAny>) -> Result<Self, Self::Error> {
-        if let Ok(value) = obj.extract::<u64>() {
-            return Ok(Self(OwnedGraphId::U64(value)));
-        }
-        if let Ok(value) = obj.extract::<String>() {
-            return Ok(Self(OwnedGraphId::Str(value)));
-        }
-        Err(PyTypeError::new_err("graph IDs must be int or str"))
+        obj.extract::<usize>().map(|value| Self(NodeId(value)))
     }
 }
 
-fn ids_to_py(py: Python<'_>, ids: Vec<GraphId<'_>>) -> PyResult<Py<PyAny>> {
-    if ids.iter().all(|id| matches!(id, GraphId::U64(_))) {
-        ids.into_iter()
-            .map(|id| match id {
-                GraphId::U64(value) => value,
-                GraphId::Str(_) => unreachable!(),
-            })
-            .collect::<Vec<_>>()
-            .into_py_any(py)
-    } else {
-        ids.into_iter()
-            .map(|id| match id {
-                GraphId::Str(value) => value.to_owned(),
-                GraphId::U64(_) => unreachable!(),
-            })
-            .collect::<Vec<_>>()
-            .into_py_any(py)
-    }
-}
-
-fn owned_ids_into_py(py: Python<'_>, ids: Vec<OwnedGraphId>) -> PyResult<Py<PyAny>> {
+fn ids_to_py(py: Python<'_>, ids: Vec<NodeId>) -> PyResult<Py<PyAny>> {
     ids.into_iter()
-        .map(|id| match id {
-            OwnedGraphId::U64(n) => n.into_py_any(py),
-            OwnedGraphId::Str(s) => s.into_py_any(py),
-        })
-        .collect::<PyResult<Vec<_>>>()?
+        .map(|id| id.0)
+        .collect::<Vec<_>>()
         .into_py_any(py)
 }
-
-fn owned_ids_to_py(py: Python<'_>, ids: &[OwnedGraphId]) -> PyResult<Py<PyAny>> {
-    if ids.iter().all(|id| matches!(id, OwnedGraphId::U64(_))) {
-        ids.iter()
-            .map(|id| match id {
-                OwnedGraphId::U64(value) => *value,
-                OwnedGraphId::Str(_) => unreachable!(),
-            })
-            .collect::<Vec<_>>()
-            .into_py_any(py)
-    } else {
-        ids.iter()
-            .map(|id| match id {
-                OwnedGraphId::Str(value) => value.clone(),
-                OwnedGraphId::U64(_) => unreachable!(),
-            })
-            .collect::<Vec<_>>()
-            .into_py_any(py)
-    }
+fn owned_ids_into_py(py: Python<'_>, ids: Vec<NodeId>) -> PyResult<Py<PyAny>> {
+    ids_to_py(py, ids)
+}
+fn owned_ids_to_py(py: Python<'_>, ids: &[NodeId]) -> PyResult<Py<PyAny>> {
+    ids.iter()
+        .map(|id| id.0)
+        .collect::<Vec<_>>()
+        .into_py_any(py)
 }
 
 fn states_to_py(py: Python<'_>, states: Vec<StateRow>) -> PyResult<Py<PyAny>> {
@@ -985,88 +823,12 @@ fn value_to_py(py: Python<'_>, value: Value) -> PyResult<Py<PyAny>> {
     }
 }
 
-fn components_to_py(py: Python<'_>, components: Vec<Vec<GraphId<'_>>>) -> PyResult<Py<PyAny>> {
-    let u64_mode = components
-        .iter()
-        .flat_map(|component| component.iter())
-        .all(|id| matches!(id, GraphId::U64(_)));
-
-    if u64_mode {
-        components
-            .into_iter()
-            .map(|component| {
-                component
-                    .into_iter()
-                    .map(|id| match id {
-                        GraphId::U64(value) => value,
-                        GraphId::Str(_) => unreachable!(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>()
-            .into_py_any(py)
-    } else {
-        components
-            .into_iter()
-            .map(|component| {
-                component
-                    .into_iter()
-                    .map(|id| match id {
-                        GraphId::Str(value) => value.to_owned(),
-                        GraphId::U64(_) => unreachable!(),
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>()
-            .into_py_any(py)
-    }
-}
-
-fn py_to_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
-    if value.is_none() {
-        return Ok(Value::Null);
-    }
-    if let Ok(value) = value.extract::<bool>() {
-        return Ok(Value::Bool(value));
-    }
-    if let Ok(value) = value.extract::<u64>() {
-        return Ok(Value::U64(value));
-    }
-    if let Ok(value) = value.extract::<i64>() {
-        return Ok(Value::I64(value));
-    }
-    if let Ok(value) = value.extract::<f64>() {
-        return Ok(Value::F64(value));
-    }
-    if let Ok(value) = value.cast::<PyString>() {
-        return Ok(Value::Str(std::sync::Arc::from(value.to_str()?)));
-    }
-    if let Ok(values) = value.cast::<PyList>() {
-        return values
-            .iter()
-            .map(|value| py_to_value(&value))
-            .collect::<PyResult<Vec<_>>>()
-            .map(Value::List);
-    }
-    if let Ok(fields) = value.cast::<PyDict>() {
-        return fields
-            .iter()
-            .map(|(key, value)| {
-                let key = key
-                    .cast::<PyString>()
-                    .map_err(|_| PyTypeError::new_err("struct keys must be strings"))?
-                    .to_str()?
-                    .to_string();
-                Ok((key, py_to_value(&value)?))
-            })
-            .collect::<PyResult<Vec<_>>>()
-            .map(Value::Struct);
-    }
-
-    Err(PyTypeError::new_err(format!(
-        "cannot convert {} to DSL value",
-        value.get_type().name()?
-    )))
+fn components_to_py(py: Python<'_>, components: Vec<Vec<NodeId>>) -> PyResult<Py<PyAny>> {
+    components
+        .into_iter()
+        .map(|nodes| nodes.into_iter().map(|id| id.0).collect::<Vec<_>>())
+        .collect::<Vec<_>>()
+        .into_py_any(py)
 }
 
 fn parse_timeout(seconds: Option<f64>) -> PyResult<Option<Duration>> {

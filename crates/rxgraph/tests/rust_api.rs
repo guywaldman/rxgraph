@@ -1,42 +1,39 @@
 use anyhow::Result as AnyResult;
-use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions, Transition, native};
+use rxgraph::ColumnarGraph;
+use rxgraph::{Graph, NodeId, SearchOptions, Transition, native};
 use std::result::Result;
 
 #[test]
 fn build_and_search_without_arrow() -> AnyResult<()> {
-    let graph = Graph::from_topology(
-        ["isolated", "dest", "src"],
-        [("first", "src", "dest"), ("parallel", "src", "dest")],
-    )?;
-    assert_eq!(graph.node_count(), 3);
-    assert_eq!(graph.edge_count(), 2);
-    assert_eq!(graph.bfs("isolated", None)?, [GraphId::Str("isolated")]);
-
-    let kernel = DslKernel::new(
-        e::bool_lit(true),
-        [],
-        e::dest_id().eq(e::string_lit("dest")),
-        [],
-    );
-    let result = graph.search(
-        kernel,
+    let graph = Graph::from_parts([(), (), ()], [(2_usize, 1_usize), (2, 1)])?;
+    assert_eq!((graph.node_count(), graph.edge_count()), (3, 2));
+    assert_eq!(graph.bfs(NodeId(0), None)?, [NodeId(0)]);
+    let result = graph.search_with(
+        (),
+        |cx| {
+            Ok(if cx.dest_id() == NodeId(1) {
+                Transition::Complete(())
+            } else {
+                Transition::Continue(())
+            })
+        },
         SearchOptions {
             parallel: false,
-            ..SearchOptions::new(["src"])
+            ..SearchOptions::new([NodeId(2)])
         },
     )?;
-    assert_eq!(result.paths[0].edges, [GraphId::Str("first")]);
-    assert_eq!(result.paths[1].edges, [GraphId::Str("parallel")]);
+    assert_eq!(result.paths[0].edges, [NodeId(0)]);
+    assert_eq!(result.paths[1].edges, [NodeId(1)]);
     Ok(())
 }
 
 #[test]
-fn from_edges_validates_ids_and_references() -> AnyResult<()> {
-    assert_eq!(Graph::from_topology::<u64>([], [])?.node_count(), 0);
-    assert!(Graph::from_topology([1_u64, 1], []).is_err());
-    assert!(Graph::from_topology([1_u64], [(5, 1, 1), (5, 1, 1)]).is_err());
-    assert!(Graph::from_topology([1_u64], [(5, 1, 2)]).is_err());
-    assert!(Graph::from_topology([GraphId::Str("a"), GraphId::U64(1)], []).is_err());
+fn from_parts_validates_references() -> AnyResult<()> {
+    assert_eq!(
+        Graph::from_parts([] as [(); 0], [] as [(usize, usize); 0])?.node_count(),
+        0
+    );
+    assert!(Graph::from_parts([()], [(0_usize, 1_usize)]).is_err());
     Ok(())
 }
 
@@ -63,7 +60,7 @@ impl rxgraph::Kernel for Cost {
 
 #[test]
 fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> AnyResult<()> {
-    let graph = Graph::from_topology([10_u64, 20, 30], [(7, 20, 30), (8, 10, 20)])?;
+    let graph = Graph::from_parts([(), (), ()], [(1_usize, 2_usize), (0, 1)])?;
     let weights = [Weight(5), Weight(9)];
     assert!(
         graph
@@ -71,7 +68,7 @@ fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> AnyResult<()> {
             .is_err()
     );
     let view = graph.with_store((&[(), (), ()][..], &weights[..]))?;
-    let options = SearchOptions::new([10_u64]);
+    let options = SearchOptions::new([NodeId(0)]);
     let result = view.search(Cost, options.clone())?;
     let first = view.search_first(Cost, options.clone())?.path.unwrap();
     let streamed = {
@@ -81,7 +78,7 @@ fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> AnyResult<()> {
 
     for path in [&result.paths[0], &first, &streamed] {
         assert_eq!(path.state, 9);
-        assert_eq!(path.edges[0].external_id, Some(GraphId::U64(8)));
+        assert_eq!(path.edges[0].id, NodeId(1));
         assert!(std::ptr::eq(path.edges[0].payload, &weights[1]));
     }
     Ok(())
@@ -102,11 +99,11 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> AnyResult<()> {
         type Node = ();
         type Edge = Weight;
 
-        fn node(&self, _: rxgraph::NodeId) -> Result<&(), rxgraph::GraphError> {
+        fn node(&self, _: NodeId) -> Result<&(), rxgraph::GraphError> {
             Ok(&())
         }
 
-        fn edge(&self, _: rxgraph::EdgeId) -> Result<&Weight, rxgraph::GraphError> {
+        fn edge(&self, _: NodeId) -> Result<&Weight, rxgraph::GraphError> {
             Ok(&self.weight)
         }
 
@@ -116,46 +113,35 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> AnyResult<()> {
 
         fn prefetch_payloads(
             &self,
-            _: &Graph,
-            sources: &[rxgraph::NodeId],
+            _: &ColumnarGraph,
+            sources: &[NodeId],
         ) -> Result<(), rxgraph::GraphError> {
             self.prefetches.fetch_add(sources.len(), Ordering::Relaxed);
             Ok(())
         }
     }
 
-    let topology = Graph::from_topology([1_u64, 2], [(10, 1, 2)])?;
+    let topology = Graph::from_parts([(), ()], [(0_usize, 1_usize)])?;
     let prefetches = Arc::new(AtomicUsize::new(0));
     let graph = topology.with_store(Store {
         weight: Weight(12),
         prefetches: Arc::clone(&prefetches),
     })?;
-    let result = graph.search(Cost, SearchOptions::new([1_u64]))?;
+    let result = graph.search(Cost, SearchOptions::new([NodeId(0)]))?;
     assert_eq!(result.paths[0].state, 12);
     assert!(prefetches.load(Ordering::Relaxed) > 0);
     Ok(())
 }
 
 #[test]
-fn row_graph_owns_ids_and_payloads_in_input_order() -> AnyResult<()> {
-    let graph = {
-        let source = String::from("source");
-        let target = String::from("target");
-        Graph::from_parts(
-            [(target.as_str(), ()), (source.as_str(), ())],
-            [("trip", source.as_str(), target.as_str(), Weight(9))],
-        )?
-    };
-
-    let result = graph.search(Cost, SearchOptions::new(["source"]))?;
-    assert_eq!(
-        graph.bfs("source", None)?,
-        [GraphId::Str("source"), GraphId::Str("target")]
-    );
+fn row_graph_assigns_ids_and_payloads_in_input_order() -> AnyResult<()> {
+    let graph = Graph::from_parts([(), ()], [(1_usize, 0_usize, Weight(9))])?;
+    let result = graph.search(Cost, SearchOptions::new([NodeId(1)]))?;
+    assert_eq!(graph.bfs(NodeId(1), None)?, [NodeId(1), NodeId(0)]);
     let path = &result.paths[0];
     assert_eq!(path.state, 9);
-    assert_eq!(path.nodes[1].external_id, Some(GraphId::Str("target")));
-    assert_eq!(path.edges[0].external_id, Some(GraphId::Str("trip")));
+    assert_eq!(path.nodes[1].id, NodeId(0));
+    assert_eq!(path.edges[0].id, NodeId(0));
     assert_eq!(path.edges[0].payload.0, 9);
     Ok(())
 }
@@ -163,21 +149,19 @@ fn row_graph_owns_ids_and_payloads_in_input_order() -> AnyResult<()> {
 #[test]
 fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> AnyResult<()> {
     let mut graph = Graph::from_parts(
-        [(10_u64, ()), (20, ()), (30, ())],
-        [(7, 20, 30, Weight(5)), (8, 10, 20, Weight(9))],
+        [(), (), ()],
+        [(1_usize, 2_usize, Weight(5)), (0, 1, Weight(9))],
     )?;
-    graph.add_node(Some(40_u64.into()), ());
-    graph.add_edge(Some(9_u64.into()), 20_u64, 40_u64, Weight(11))?;
-    graph.add_edge(Some(9_u64.into()), 20_u64, 40_u64, Weight(12))?;
-    graph.add_node(Some(10_u64.into()), ());
-    assert_eq!(graph.remove_edge(7_u64)?.unwrap().0, 5);
+    let added = graph.add_node(());
+    graph.add_edge(NodeId(1), added, Weight(12))?;
+    assert_eq!(graph.remove_edge(NodeId(0))?.unwrap().0, 5);
     assert_eq!(
-        graph.search(Cost, SearchOptions::new([20_u64]))?.paths[0].state,
+        graph.search(Cost, SearchOptions::new([NodeId(1)]))?.paths[0].state,
         12
     );
-    graph.remove_node(10_u64)?;
+    graph.remove_node(NodeId(0))?;
     assert_eq!(
-        graph.search(Cost, SearchOptions::new([20_u64]))?.paths[0].state,
+        graph.search(Cost, SearchOptions::new([NodeId(0)]))?.paths[0].state,
         12
     );
     assert_eq!(graph.edge_count(), 1);
@@ -185,23 +169,22 @@ fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> AnyResult<()> {
 }
 
 #[test]
-fn empty_typed_graph_accepts_string_ids() -> AnyResult<()> {
-    let mut graph = Graph::new::<(), Weight>()?;
-    graph.add_node(Some("start".into()), ());
-    graph.add_node(Some("end".into()), ());
-    graph.add_edge(Some("route".into()), "start", "end", Weight(7))?;
+fn typed_graphs_use_local_ids_and_invalidate_reach_indexes() -> AnyResult<()> {
+    let mut graph = Graph::<(), Weight>::new()?;
+    let start = graph.add_node(());
+    let end = graph.add_node(());
+    graph.add_edge(start, end, Weight(7))?;
     assert_eq!(
-        graph.search(Cost, SearchOptions::new(["start"]))?.paths[0].state,
+        graph.search(Cost, SearchOptions::new([start]))?.paths[0].state,
         7
     );
-    let destination = graph.internal_node_id("end").unwrap();
     let index = graph.reach_index(rxgraph::ReachSpec {
-        sets: vec![(1, vec![destination])],
+        sets: vec![(1, vec![end])],
         skip_edge: None,
     })?;
-    assert!(index.reaches(&graph, 1, graph.internal_node_id("start").unwrap())?);
-    graph.add_node(Some("other".into()), ());
-    assert!(index.reaches(&graph, 1, 0).is_err());
+    assert!(index.reaches(&graph, 1, start)?);
+    graph.add_node(());
+    assert!(index.reaches(&graph, 1, start).is_err());
     Ok(())
 }
 
@@ -232,11 +215,11 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
     fs::create_dir(&dir)?;
     let nodes_path = dir.join("nodes.parquet");
     let edges_path = dir.join("edges.parquet");
-    let nodes = record_batch!(("id", Utf8, ["target", "start", "elsewhere"]))?;
+    let nodes = record_batch!(("id", UInt64, [0, 1, 2]))?;
     let edges = record_batch!(
-        ("id", Utf8, ["trip", "unreachable"]),
-        ("src_id", Utf8, ["start", "elsewhere"]),
-        ("dest_id", Utf8, ["target", "target"]),
+        ("id", UInt64, [0, 1]),
+        ("src_id", UInt64, [1, 2]),
+        ("dest_id", UInt64, [0, 0]),
         ("weight", UInt64, vec![Some(9), None])
     )?;
     for (path, batch) in [(&nodes_path, nodes), (&edges_path, edges)] {
@@ -245,12 +228,9 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
         writer.close()?;
     }
 
-    let eager = Graph::from_parts(
-        [("target", ()), ("start", ()), ("elsewhere", ())],
-        [("trip", "start", "target", Weight(9))],
-    )?;
+    let eager = Graph::from_parts([(), (), ()], [(1_usize, 0_usize, Weight(9))])?;
     let lazy = Graph::from_parquet_lazy::<(), Weight>(&nodes_path, &edges_path)?;
-    let options = SearchOptions::new(["start"]);
+    let options = SearchOptions::new([NodeId(1)]);
     let eager_result = eager.search(Cost, options.clone())?;
     let mut stream = lazy.search_batches(Cost, options.clone(), 4)?;
     assert_eq!(stream.stats().lazy_payload_read_calls, 0);
@@ -264,7 +244,7 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
     let lazy_first = lazy.search_first(Cost, options)?.path.unwrap();
     for path in [&eager_result.paths[0], &lazy_paths[0], &lazy_first] {
         assert_eq!(path.state, 9);
-        assert_eq!(path.edges[0].external_id, Some(GraphId::Str("trip")));
+        assert_eq!(path.edges[0].id, NodeId(0));
         assert_eq!(path.edges[0].payload.0, 9);
     }
     let shared = Graph::from_parquet_lazy::<(), Weight>(&nodes_path, &edges_path)?;
@@ -274,7 +254,7 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
             .map(|_| {
                 scope.spawn(|| -> AnyResult<()> {
                     barrier.wait();
-                    let result = shared.search(Cost, SearchOptions::new(["start"]))?;
+                    let result = shared.search(Cost, SearchOptions::new([NodeId(1)]))?;
                     assert_eq!(result.paths[0].state, 9);
                     Ok(())
                 })
@@ -287,7 +267,7 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
     })?;
     assert_eq!(
         shared
-            .search(Cost, SearchOptions::new(["start"]))?
+            .search(Cost, SearchOptions::new([NodeId(1)]))?
             .stats
             .lazy_payload_read_calls,
         1
@@ -297,5 +277,21 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
     drop(lazy);
     drop(shared);
     fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn typed_context_uses_graph_local_ids() -> AnyResult<()> {
+    let graph = Graph::from_parts([(), ()], [(0_usize, 1_usize, ())])?;
+    let mut seen = false;
+    graph.bfs_with(NodeId(0), None, |cx| {
+        assert_eq!(
+            (cx.src_id(), cx.dest_id(), cx.edge_id()),
+            (NodeId(0), NodeId(1), NodeId(0))
+        );
+        seen = true;
+        false
+    })?;
+    assert!(seen);
     Ok(())
 }

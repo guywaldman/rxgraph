@@ -112,14 +112,14 @@ def test_invalid_batch_size(graph, size):
         graph.search_batches(**options(), batch_size=size)
 
 
-def test_labeled_results():
-    graph = rxg.Graph.from_edges([("a", "b", {"cost": 1}), ("b", "c", {"cost": 2})])
+def test_local_id_results():
+    graph = rxg.Graph.from_edges([(0, 1, {"cost": 1}), (1, 2, {"cost": 2})])
     with graph.search_batches(
-        start_nodes=["a"],
+        start_nodes=[0],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 5, "target": "c"},
+        params={"weight_col": "cost", "budget": 5, "target": 2},
     ) as stream:
-        assert next(stream)[0].nodes == ["a", "b", "c"]
+        assert next(stream)[0].nodes == [0, 1, 2]
 
 
 def test_payload_replacement_requires_closing_stream(graph):
@@ -133,25 +133,16 @@ def test_payload_replacement_requires_closing_stream(graph):
     graph._inner.set_payloads(nodes, edges)
 
 
-def test_close_releases_label_mapping():
-    import weakref
-
-    class Label:
-        pass
-
-    label = Label()
-    reference = weakref.ref(label)
-    graph = rxg.Graph.from_edges([(label, "target", {"cost": 1})])
+def test_stream_keeps_graph_topology_alive():
+    graph = rxg.Graph.from_edges([(0, 1, {"cost": 1})])
     stream = graph.search_batches(
-        start_nodes=[label],
+        start_nodes=[0],
         kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 2, "target": "target"},
+        params={"weight_col": "cost", "budget": 2, "target": 1},
     )
-    del label, graph
-    assert reference() is not None
+    del graph
+    assert next(stream)[0].nodes == [0, 1]
     stream.close()
-    gc.collect()
-    assert reference() is None
 
 
 @pytest.mark.parametrize("mode", ["eager", "lazy"])

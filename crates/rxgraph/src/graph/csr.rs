@@ -1,20 +1,20 @@
 use anyhow::{Result, bail};
 
-use super::repo::{EdgeId, NodeId};
+use super::repo::{EdgeIndex, NodeIndex};
 
 /// Type used for CSR row offsets. `u32` keeps per-node overhead small; edge counts are
-/// already bounded by `EdgeId = u32`, so offsets cannot exceed `u32::MAX`.
+/// already bounded by `EdgeIndex = u32`, so offsets cannot exceed `u32::MAX`.
 pub(crate) type Offset = u32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Csr {
     pub(crate) offsets: Vec<Offset>,
-    pub(crate) edge_ids: Vec<EdgeId>,
-    pub(crate) dests: Vec<NodeId>,
+    pub(crate) edge_ids: Vec<EdgeIndex>,
+    pub(crate) dests: Vec<NodeIndex>,
 }
 
 /// Constructs a CSR (Compressed Sparse Row) data structure for outgoing edges.
-pub(crate) fn build_csr(node_count: usize, edges: &[(NodeId, NodeId)]) -> Result<Csr> {
+pub(crate) fn build_csr(node_count: usize, edges: &[(NodeIndex, NodeIndex)]) -> Result<Csr> {
     if edges.len() > Offset::MAX as usize {
         bail!(
             "too many edges for u32 CSR offsets ({} > {})",
@@ -26,22 +26,32 @@ pub(crate) fn build_csr(node_count: usize, edges: &[(NodeId, NodeId)]) -> Result
     let mut offsets = vec![0 as Offset; node_count + 1];
 
     for &(src, _dest) in edges {
-        offsets[src as usize + 1] += 1;
+        offsets[usize::from(src) + 1] += 1;
     }
 
     for i in 1..offsets.len() {
         offsets[i] += offsets[i - 1];
     }
 
-    let mut edge_ids = vec![0; edges.len()];
-    let mut dests = vec![0; edges.len()];
+    if edges.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
+        return Ok(Csr {
+            offsets,
+            edge_ids: (0..edges.len())
+                .map(|index| EdgeIndex(index as u32))
+                .collect(),
+            dests: edges.iter().map(|&(_, dest)| dest).collect(),
+        });
+    }
+
+    let mut edge_ids = vec![EdgeIndex(0); edges.len()];
+    let mut dests = vec![NodeIndex(0); edges.len()];
     let mut cursor = offsets.clone();
 
     for (edge_id, &(src, dest)) in edges.iter().enumerate() {
-        let pos = cursor[src as usize] as usize;
-        edge_ids[pos] = edge_id as EdgeId;
+        let pos = cursor[usize::from(src)] as usize;
+        edge_ids[pos] = EdgeIndex(edge_id as u32);
         dests[pos] = dest;
-        cursor[src as usize] += 1;
+        cursor[usize::from(src)] += 1;
     }
 
     Ok(Csr {
@@ -71,7 +81,16 @@ mod tests {
 
     #[test]
     fn builds_csr_grouped_by_src() {
-        let csr = build_csr(4, &[(0, 1), (2, 3), (0, 2), (3, 0)]).unwrap();
+        let csr = build_csr(
+            4,
+            &[
+                (crate::NodeIndex(0), crate::NodeIndex(1)),
+                (crate::NodeIndex(2), crate::NodeIndex(3)),
+                (crate::NodeIndex(0), crate::NodeIndex(2)),
+                (crate::NodeIndex(3), crate::NodeIndex(0)),
+            ],
+        )
+        .unwrap();
 
         assert_eq!(csr.offsets, vec![0, 2, 2, 3, 4]);
         assert_eq!(csr.edge_ids, vec![0, 2, 1, 3]);

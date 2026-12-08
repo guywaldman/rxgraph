@@ -18,9 +18,11 @@ mod targets;
 mod timeout;
 mod typed;
 
-use crate::{dsl::StateRow, graph::GraphId};
+use crate::{
+    graph::{EdgeId, NodeId},
+    value::StateRow,
+};
 
-pub use algo::SearchKernel;
 pub use config::{SearchOptions, TraversalStrategy};
 pub(crate) use engine::Candidate;
 pub use kernel::{EdgeCtx, EdgeField, FieldValue, Kernel, NodeField};
@@ -44,15 +46,13 @@ pub(crate) use typed::{read_parquet_tables, read_parquet_topology};
 
 /// One materialized path returned by a traversal.
 ///
-/// IDs are borrowed from the graph. For integer-ID graphs the variants are
-/// [`GraphId::U64`](crate::graph::GraphId::U64); for string-ID graphs they are
-/// [`GraphId::Str`](crate::graph::GraphId::Str).
+/// Nodes and edges are identified by graph-local row positions.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GraphPath<'a, S = StateRow> {
-    /// External node IDs in path order, including the start and final node.
-    pub nodes: Vec<GraphId<'a>>,
+pub struct GraphPath<S = StateRow> {
+    /// Node IDs in path order, including the start and final node.
+    pub nodes: Vec<NodeId>,
     /// Edge IDs in path order.
-    pub edges: Vec<GraphId<'a>>,
+    pub edges: Vec<EdgeId>,
     /// Final named state after the last accepted edge.
     ///
     /// For a zero-edge path this is the kernel's initial state.
@@ -83,22 +83,22 @@ pub enum Transition<S> {
 /// `paths` contains paths emitted by `Yield` or `Complete`, not other frontier states.
 /// Use `stats` to inspect how much work was evaluated.
 #[derive(Debug)]
-pub struct SearchResult<'a, S = StateRow> {
+pub struct SearchResult<S = StateRow> {
     /// Materialized paths. Order is unspecified when parallel traversal is enabled.
-    pub paths: Vec<GraphPath<'a, S>>,
+    pub paths: Vec<GraphPath<S>>,
     /// Counters for the completed work.
     pub stats: SearchStats,
 }
 
 /// Deterministic first emitted path plus traversal counters.
 #[derive(Debug)]
-pub struct FirstResult<'a, S = StateRow> {
-    pub path: Option<GraphPath<'a, S>>,
+pub struct FirstResult<S = StateRow> {
+    pub path: Option<GraphPath<S>>,
     pub stats: SearchStats,
 }
 
-impl<'a, S> SearchResult<'a, S> {
-    pub(crate) fn into_first(mut self) -> FirstResult<'a, S> {
+impl<S> SearchResult<S> {
+    pub(crate) fn into_first(mut self) -> FirstResult<S> {
         FirstResult {
             path: self.paths.pop(),
             stats: self.stats,
@@ -109,7 +109,7 @@ impl<'a, S> SearchResult<'a, S> {
     pub(crate) fn try_map_state<T, E>(
         self,
         mut map: impl FnMut(&S) -> Result<T, E>,
-    ) -> Result<SearchResult<'a, T>, E> {
+    ) -> Result<SearchResult<T>, E> {
         let paths = self
             .paths
             .into_iter()
@@ -145,7 +145,7 @@ pub struct SearchStats {
     pub start_nodes: usize,
     /// Number of path states allocated or created.
     pub path_entries: usize,
-    /// Candidate edges evaluated by the DSL kernel.
+    /// Candidate edges evaluated by the kernel.
     pub evaluated_edges: usize,
     /// Candidate edges evaluated in Rayon-backed parallel work.
     ///
@@ -158,7 +158,7 @@ pub struct SearchStats {
     pub rejected_edges: usize,
     /// Candidate edges skipped before evaluation because of revisit limits.
     pub skipped_revisits: usize,
-    /// Paths emitted by `Complete` (or the DSL `stop` predicate).
+    /// Paths emitted by `Complete`.
     pub stopped_paths: usize,
     /// Maximum accepted-edge depth reached by any completed path state.
     pub max_depth: usize,

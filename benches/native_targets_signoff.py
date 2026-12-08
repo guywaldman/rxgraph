@@ -6,9 +6,13 @@ import os
 import platform
 import statistics
 import subprocess
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__:
+    from ._isolated import execute as execute_isolated
+else:
+    from _isolated import execute as execute_isolated
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/release/examples/native_targets_signoff"
@@ -30,22 +34,14 @@ def execute(case, strategy, mode, arm=0):
         RX_NATIVE_SIGNOFF_MODE=mode,
         RX_NATIVE_SIGNOFF_ARM=str(arm),
     )
-    with (
-        tempfile.TemporaryFile(mode="w+") as stdout,
-        tempfile.TemporaryFile(mode="w+") as stderr,
-    ):
-        child = subprocess.Popen(
-            [str(BINARY)], cwd=ROOT, env=env, stdout=stdout, stderr=stderr
-        )
-        _, status, usage = os.wait4(child.pid, 0)
-        child.returncode = os.waitstatus_to_exitcode(status)
-        stdout.seek(0)
-        stderr.seek(0)
-        if child.returncode:
-            raise RuntimeError(f"{case} {strategy} {mode} arm={arm}: {stderr.read()}")
-        result = json.loads(stdout.read())
-        result["process_peak_rss_bytes"] = usage.ru_maxrss
-        return result
+    return execute_isolated(
+        BINARY,
+        ROOT,
+        env,
+        f"{case} {strategy} {mode} arm={arm}",
+        rss_key="process_peak_rss_bytes",
+        normalize_rss=False,
+    )
 
 
 def main():

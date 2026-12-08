@@ -1,3 +1,4 @@
+use rxgraph::ColumnarGraph;
 use std::{hint::black_box, sync::Arc, time::Instant};
 
 use arrow::{
@@ -6,7 +7,74 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use criterion::{Criterion, criterion_group, criterion_main};
-use rxgraph::{DslExpr as e, DslKernel, Graph, SearchOptions, TraversalStrategy, Value};
+use rxgraph::plugin::{ColumnarEdgeCtx, ColumnarKernel};
+use rxgraph::{Graph, GraphError, NodeId, SearchOptions, Transition, TraversalStrategy, Value};
+
+#[derive(Clone)]
+struct RiskState {
+    amount: u64,
+    hops: u64,
+    time: u64,
+    risk: i64,
+}
+struct RiskKernel {
+    depth: u64,
+    limit: u64,
+}
+impl ColumnarKernel for RiskKernel {
+    type State = RiskState;
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<RiskState, GraphError> {
+        Ok(RiskState {
+            amount: 0,
+            hops: 0,
+            time: 0,
+            risk: 0,
+        })
+    }
+    fn transition(
+        &self,
+        cx: &ColumnarEdgeCtx<'_, RiskState>,
+    ) -> Result<Transition<RiskState>, GraphError> {
+        let state = cx.state();
+        if matches!(cx.edge_value("kind")?, Value::Str(ref kind) if kind.as_ref() == "noise")
+            || cx.edge_value("flagged")? != Value::Bool(false)
+            || cx.edge_value("success")? != Value::Bool(true)
+            || cx.dest_value("frozen")? != Value::Bool(false)
+            || state.hops >= self.depth
+        {
+            return Ok(Transition::Reject);
+        }
+        let amount = cx.edge_u64("amount")?.unwrap_or(0);
+        if state.amount + amount > self.limit {
+            return Ok(Transition::Reject);
+        }
+        let time = cx.edge_u64("time")?.unwrap_or(0);
+        if time < state.time {
+            return Ok(Transition::Reject);
+        }
+        let risk = match cx.dest_value("risk")? {
+            Value::I64(v) => v,
+            other => return Err(GraphError::message(format!("invalid risk: {other:?}"))),
+        };
+        if state.risk + risk > 85 {
+            return Ok(Transition::Reject);
+        }
+        let next = RiskState {
+            amount: state.amount + amount,
+            hops: state.hops + 1,
+            time: time + 1,
+            risk: state.risk + risk,
+        };
+        Ok(
+            if matches!(cx.dest_value("segment")?, Value::Str(ref segment) if segment.as_ref() == "cashout")
+            {
+                Transition::Complete(next)
+            } else {
+                Transition::Continue(next)
+            },
+        )
+    }
+}
 
 fn bench_payment_risk(c: &mut Criterion) {
     let workload = Workload::new(500_000);
@@ -75,7 +143,7 @@ impl Workload {
         }
     }
 
-    fn graph(self) -> Graph {
+    fn graph(self) -> ColumnarGraph {
         Graph::from_arrow(self.accounts_table(), self.transactions_table()).unwrap()
     }
 
@@ -85,50 +153,20 @@ impl Workload {
             max_paths: Some(self.cases()),
             strategy: TraversalStrategy::BreadthFirst,
             parallel,
-            ..SearchOptions::new((0..self.cases()).map(|case| account_id(self.chain(case)[0])))
+            ..SearchOptions::new((0..self.cases()).map(|case| NodeId(self.chain(case)[0])))
         }
     }
 
-    fn kernel(self) -> DslKernel {
-        let visit = e::edge("kind")
-            .ne(e::string_lit("noise"))
-            .and(e::edge("flagged").eq(e::bool_lit(false)))
-            .and(e::edge("success").eq(e::bool_lit(true)))
-            .and(e::dest("frozen").eq(e::bool_lit(false)))
-            .and(e::state("hops").lt(e::int_lit(self.depth() as i64)))
-            .and(
-                e::state("amount")
-                    .plus(e::edge("amount"))
-                    .le(e::int_lit(self.limit() as i64)),
-            )
-            .and(e::edge("time").ge(e::state("time")))
-            .and(e::state("risk").plus(e::dest("risk")).le(e::int_lit(85)));
-        let stop = e::dest("segment").eq(e::string_lit("cashout"));
-
-        DslKernel::new(
-            visit,
-            [
-                (
-                    "amount".to_string(),
-                    e::state("amount").plus(e::edge("amount")),
-                ),
-                ("hops".to_string(), e::state("hops").plus(e::int_lit(1))),
-                ("time".to_string(), e::edge("time").plus(e::int_lit(1))),
-                ("risk".to_string(), e::state("risk").plus(e::dest("risk"))),
-            ],
-            stop,
-            [
-                ("amount".to_string(), Value::U64(0)),
-                ("hops".to_string(), Value::U64(0)),
-                ("time".to_string(), Value::U64(0)),
-                ("risk".to_string(), Value::I64(0)),
-            ],
-        )
+    fn kernel(self) -> RiskKernel {
+        RiskKernel {
+            depth: self.depth() as u64,
+            limit: self.limit(),
+        }
     }
 
     fn accounts_table(self) -> RecordBatch {
         let count = self.accounts();
-        let ids = (0..count).map(account_id).collect::<Vec<_>>();
+        let ids = (0..count as u64).collect::<Vec<_>>();
         let mut segment = vec!["retail"; count];
         let mut risk = (0..count)
             .map(|i| ((i * 13) % 40) as i32)
@@ -149,13 +187,13 @@ impl Workload {
 
         batch(
             vec![
-                Field::new("id", DataType::Utf8, false),
+                Field::new("id", DataType::UInt64, false),
                 Field::new("segment", DataType::Utf8, false),
                 Field::new("risk", DataType::Int32, false),
                 Field::new("frozen", DataType::Boolean, false),
             ],
             vec![
-                Arc::new(StringArray::from(ids)) as ArrayRef,
+                Arc::new(UInt64Array::from(ids)) as ArrayRef,
                 Arc::new(StringArray::from(segment)),
                 Arc::new(Int32Array::from(risk)),
                 Arc::new(BooleanArray::from(frozen)),
@@ -241,9 +279,9 @@ impl Workload {
 
 #[derive(Default)]
 struct Edges {
-    id: Vec<String>,
-    src: Vec<String>,
-    dest: Vec<String>,
+    id: Vec<u64>,
+    src: Vec<u64>,
+    dest: Vec<u64>,
     amount: Vec<u64>,
     time: Vec<u64>,
     kind: Vec<&'static str>,
@@ -263,9 +301,9 @@ impl Edges {
         flagged: bool,
         success: bool,
     ) {
-        self.id.push(format!("tx{:08}", self.id.len()));
-        self.src.push(account_id(src));
-        self.dest.push(account_id(dest));
+        self.id.push(self.id.len() as u64);
+        self.src.push(src as u64);
+        self.dest.push(dest as u64);
         self.amount.push(amount);
         self.time.push(time);
         self.kind.push(kind);
@@ -276,9 +314,9 @@ impl Edges {
     fn into_batch(self) -> RecordBatch {
         batch(
             vec![
-                Field::new("id", DataType::Utf8, false),
-                Field::new("src", DataType::Utf8, false),
-                Field::new("dest", DataType::Utf8, false),
+                Field::new("id", DataType::UInt64, false),
+                Field::new("src", DataType::UInt64, false),
+                Field::new("dest", DataType::UInt64, false),
                 Field::new("amount", DataType::UInt64, false),
                 Field::new("time", DataType::UInt64, false),
                 Field::new("kind", DataType::Utf8, false),
@@ -286,9 +324,9 @@ impl Edges {
                 Field::new("success", DataType::Boolean, false),
             ],
             vec![
-                Arc::new(StringArray::from(self.id)) as ArrayRef,
-                Arc::new(StringArray::from(self.src)),
-                Arc::new(StringArray::from(self.dest)),
+                Arc::new(UInt64Array::from(self.id)) as ArrayRef,
+                Arc::new(UInt64Array::from(self.src)),
+                Arc::new(UInt64Array::from(self.dest)),
                 Arc::new(UInt64Array::from(self.amount)),
                 Arc::new(UInt64Array::from(self.time)),
                 Arc::new(StringArray::from(self.kind)),
@@ -301,8 +339,4 @@ impl Edges {
 
 fn batch(fields: Vec<Field>, columns: Vec<ArrayRef>) -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
-}
-
-fn account_id(i: usize) -> String {
-    format!("acct{i:08}")
 }

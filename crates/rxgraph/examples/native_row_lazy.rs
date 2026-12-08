@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result as AnyResult};
 use rxgraph::{
-    GraphId, NodeId, SearchOptions, Transition, TraversalStrategy,
+    NodeId, SearchOptions, Transition, TraversalStrategy,
     native::{self, GraphStore, OutgoingEdge},
 };
 
@@ -49,7 +49,7 @@ fn run_search(
             require_checkpoint: true,
         },
         SearchOptions {
-            start_nodes: vec![0_u64.into()],
+            start_nodes: vec![NodeId(0)],
             strategy: TraversalStrategy::BreadthFirst,
             intermediate_states,
             ..SearchOptions::default()
@@ -151,7 +151,7 @@ struct FraudStore {
     transfer_cache: Vec<OnceLock<Transfer>>,
     outgoing_cache: Vec<OnceLock<Vec<OutgoingEdge>>>,
     account_loads: RefCell<BTreeSet<NodeId>>,
-    transfer_loads: RefCell<BTreeSet<u32>>,
+    transfer_loads: RefCell<BTreeSet<NodeId>>,
     outgoing_loads: RefCell<BTreeSet<NodeId>>,
 }
 
@@ -191,32 +191,32 @@ impl FraudStore {
         ];
         let transfers = vec![
             TransferRow {
-                src: 0,
-                dest: 1,
+                src: NodeId(0),
+                dest: NodeId(1),
                 transfer: Transfer {
                     risk: 2,
                     allowed: true,
                 },
             },
             TransferRow {
-                src: 1,
-                dest: 2,
+                src: NodeId(1),
+                dest: NodeId(2),
                 transfer: Transfer {
                     risk: 4,
                     allowed: true,
                 },
             },
             TransferRow {
-                src: 1,
-                dest: 4,
+                src: NodeId(1),
+                dest: NodeId(4),
                 transfer: Transfer {
                     risk: 1,
                     allowed: true,
                 },
             },
             TransferRow {
-                src: 3,
-                dest: 2,
+                src: NodeId(3),
+                dest: NodeId(2),
                 transfer: Transfer {
                     risk: 1,
                     allowed: true,
@@ -229,7 +229,7 @@ impl FraudStore {
     fn new(accounts: Vec<Account>, transfers: Vec<TransferRow>) -> Self {
         let mut outgoing_index = vec![Vec::new(); accounts.len()];
         for (edge, transfer) in transfers.iter().enumerate() {
-            outgoing_index[transfer.src as usize].push(edge);
+            outgoing_index[usize::from(transfer.src)].push(edge);
         }
         let account_cache = (0..accounts.len()).map(|_| OnceLock::new()).collect();
         let transfer_cache = (0..transfers.len()).map(|_| OnceLock::new()).collect();
@@ -251,7 +251,7 @@ impl FraudStore {
         self.account_loads.borrow().clone()
     }
 
-    fn loaded_edges(&self) -> BTreeSet<u32> {
+    fn loaded_edges(&self) -> BTreeSet<NodeId> {
         self.transfer_loads.borrow().clone()
     }
 
@@ -264,26 +264,12 @@ impl GraphStore for FraudStore {
     type Node = Account;
     type Edge = Transfer;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>, rxgraph::GraphError> {
-        Ok(match external {
-            GraphId::U64(value) if (value as usize) < self.accounts.len() => Some(value as NodeId),
-            _ => None,
-        })
-    }
-
-    fn external_node(&self, internal: NodeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
-        Ok(((internal as usize) < self.accounts.len()).then_some(GraphId::U64(internal as u64)))
-    }
-
-    fn external_edge(
-        &self,
-        internal: rxgraph::EdgeId,
-    ) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
-        Ok(((internal as usize) < self.transfers.len()).then_some(GraphId::U64(internal as u64)))
+    fn dense_node_count(&self) -> Option<usize> {
+        Some(self.accounts.len())
     }
 
     fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
-        let src_index = src as usize;
+        let src_index = usize::from(src);
         let edge_ids = self
             .outgoing_index
             .get(src_index)
@@ -297,7 +283,7 @@ impl GraphStore for FraudStore {
                 edge_ids
                     .iter()
                     .map(|&edge| OutgoingEdge {
-                        edge: edge as rxgraph::EdgeId,
+                        edge: NodeId(edge),
                         dest: self.transfers[edge].dest,
                     })
                     .collect()
@@ -306,7 +292,7 @@ impl GraphStore for FraudStore {
     }
 
     fn node(&self, id: NodeId) -> Result<&Self::Node, rxgraph::GraphError> {
-        let index = id as usize;
+        let index = usize::from(id);
         let account = self
             .accounts
             .get(index)
@@ -321,8 +307,8 @@ impl GraphStore for FraudStore {
             }))
     }
 
-    fn edge(&self, id: rxgraph::EdgeId) -> Result<&Self::Edge, rxgraph::GraphError> {
-        let index = id as usize;
+    fn edge(&self, id: NodeId) -> Result<&Self::Edge, rxgraph::GraphError> {
+        let index = usize::from(id);
         let transfer = self
             .transfers
             .get(index)
@@ -359,8 +345,14 @@ mod tests {
             vec!["origin", "merchant", "sink"]
         );
         assert_eq!(path.state.total_risk, 6);
-        assert_eq!(path.state.visited, BTreeSet::from([0, 1, 2]));
-        assert_eq!(path.state.checkpoints, BTreeMap::from([(1, "merchant")]));
+        assert_eq!(
+            path.state.visited,
+            BTreeSet::from([NodeId(0), NodeId(1), NodeId(2)])
+        );
+        assert_eq!(
+            path.state.checkpoints,
+            BTreeMap::from([(NodeId(1), "merchant")])
+        );
         assert_eq!(
             path.nodes
                 .iter()
@@ -376,8 +368,17 @@ mod tests {
         let result = run_search(&store, false).unwrap();
 
         assert_eq!(result.stats.evaluated_edges, 3);
-        assert_eq!(store.loaded_outgoing(), BTreeSet::from([0, 1]));
-        assert_eq!(store.loaded_nodes(), BTreeSet::from([0, 1, 2, 4]));
-        assert_eq!(store.loaded_edges(), BTreeSet::from([0, 1, 2]));
+        assert_eq!(
+            store.loaded_outgoing(),
+            BTreeSet::from([NodeId(0), NodeId(1)])
+        );
+        assert_eq!(
+            store.loaded_nodes(),
+            BTreeSet::from([NodeId(0), NodeId(1), NodeId(2), NodeId(4)])
+        );
+        assert_eq!(
+            store.loaded_edges(),
+            BTreeSet::from([NodeId(0), NodeId(1), NodeId(2)])
+        );
     }
 }

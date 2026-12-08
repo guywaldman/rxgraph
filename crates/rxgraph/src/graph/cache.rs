@@ -152,10 +152,10 @@ mod tests {
     use anyhow::{Result as AnyResult, anyhow};
     use arrow::array::record_batch;
 
-    use crate::Graph;
+    use crate::GraphStorage as Graph;
 
     fn graph() -> AnyResult<Graph> {
-        Ok(Graph::from_arrow(
+        Ok(Graph::<()>::from_arrow(
             record_batch!(("id", UInt64, [0, 1]), ("value", UInt64, [10, 20]))?,
             record_batch!(
                 ("id", UInt64, [0]),

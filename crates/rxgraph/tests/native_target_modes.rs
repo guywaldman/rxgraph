@@ -9,8 +9,7 @@ use std::{
 
 use anyhow::Result as AnyResult;
 use rxgraph::{
-    EdgeId, Evaluation, GraphId, NodeId, SearchOptions, TargetOptions, Transition,
-    TraversalStrategy,
+    Evaluation, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
     native::{self, GraphStore, OutgoingEdge},
 };
 
@@ -24,11 +23,23 @@ impl Store {
             dense,
             edges: vec![
                 vec![
-                    OutgoingEdge { edge: 0, dest: 1 },
-                    OutgoingEdge { edge: 1, dest: 2 },
+                    OutgoingEdge {
+                        edge: NodeId(0),
+                        dest: NodeId(1),
+                    },
+                    OutgoingEdge {
+                        edge: NodeId(1),
+                        dest: NodeId(2),
+                    },
                 ],
-                vec![OutgoingEdge { edge: 2, dest: 3 }],
-                vec![OutgoingEdge { edge: 3, dest: 4 }],
+                vec![OutgoingEdge {
+                    edge: NodeId(2),
+                    dest: NodeId(3),
+                }],
+                vec![OutgoingEdge {
+                    edge: NodeId(3),
+                    dest: NodeId(4),
+                }],
                 vec![],
                 vec![],
             ],
@@ -38,28 +49,19 @@ impl Store {
 impl GraphStore for Store {
     type Node = ();
     type Edge = ();
-    fn resolve_node(&self, id: GraphId<'_>) -> Result<Option<NodeId>, rxgraph::GraphError> {
-        Ok(match id {
-            GraphId::U64(id) if id < self.edges.len() as u64 => Some(id as NodeId),
-            _ => None,
-        })
-    }
-    fn external_node(&self, id: NodeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
-        Ok(Some(GraphId::U64(id as u64)))
-    }
-    fn external_edge(&self, id: EdgeId) -> Result<Option<GraphId<'_>>, rxgraph::GraphError> {
-        Ok(Some(GraphId::U64(id as u64)))
+    fn contains_node(&self, id: NodeId) -> Result<bool, rxgraph::GraphError> {
+        Ok(id.0 < self.edges.len())
     }
     fn dense_node_count(&self) -> Option<usize> {
         self.dense.then_some(self.edges.len())
     }
     fn outgoing(&self, id: NodeId) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
-        Ok(&self.edges[id as usize])
+        Ok(&self.edges[id.0])
     }
     fn node(&self, _: NodeId) -> Result<&(), rxgraph::GraphError> {
         Ok(&())
     }
-    fn edge(&self, _: EdgeId) -> Result<&(), rxgraph::GraphError> {
+    fn edge(&self, _: NodeId) -> Result<&(), rxgraph::GraphError> {
         Ok(&())
     }
 }
@@ -82,7 +84,7 @@ impl native::Kernel for Machine {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), (), u32>,
     ) -> Result<Transition<u32>, Self::Error> {
-        Ok(if cx.dest_id() == 3 {
+        Ok(if cx.dest_id() == NodeId(3) {
             Transition::Complete(cx.state() + 1)
         } else {
             Transition::Continue(cx.state() + 1)
@@ -132,7 +134,7 @@ impl native::Kernel for StateRefines {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), (), u32>,
     ) -> Result<Transition<u32>, Self::Error> {
-        Ok(if cx.dest_id() == 3 {
+        Ok(if cx.dest_id() == NodeId(3) {
             Transition::Complete(cx.state() + 1)
         } else {
             Transition::Continue(cx.state() + 1)
@@ -147,15 +149,15 @@ impl native::Kernel for StateRefines {
                 edge,
                 child: Some(1),
                 ..
-            } if edge.dest_id() == 2 => Ok(Some(Cow::Borrowed(&[]))),
-            _ => Ok(Some(Cow::Borrowed(&[3]))),
+            } if edge.dest_id() == NodeId(2) => Ok(Some(Cow::Borrowed(&[]))),
+            _ => Ok(Some(Cow::Borrowed(&[NodeId(3)]))),
         }
     }
 }
 
 fn run() -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![0u64.into()],
+        start_nodes: vec![NodeId(0)],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
         intermediate_states: true,
@@ -177,7 +179,7 @@ fn native_target_modes_match_search_and_stream() -> AnyResult<()> {
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
         for reverse in [false, true] {
             let kernel = Machine {
-                targets: vec![3],
+                targets: vec![NodeId(3)],
                 stateful: true,
                 post: post.clone(),
             };
@@ -234,7 +236,7 @@ fn native_post_transition_hook_is_optional() -> AnyResult<()> {
     for stateful in [false, true] {
         let post = Arc::new(AtomicUsize::new(0));
         let kernel = Machine {
-            targets: vec![3],
+            targets: vec![NodeId(3)],
             stateful,
             post: post.clone(),
         };
@@ -253,7 +255,7 @@ fn native_post_transition_hook_is_optional() -> AnyResult<()> {
 fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()> {
     let post = Arc::new(AtomicUsize::new(0));
     let unknown = Machine {
-        targets: vec![99],
+        targets: vec![NodeId(99)],
         stateful: false,
         post: post.clone(),
     };
@@ -265,7 +267,7 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()>
     .unwrap_err();
     assert!(err.to_string().contains("unknown target node"));
     let kernel = Machine {
-        targets: vec![3],
+        targets: vec![NodeId(3)],
         stateful: false,
         post,
     };
@@ -291,7 +293,7 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()>
 fn native_unknown_bounds_preserve_paths() -> AnyResult<()> {
     let store = Store::new(true);
     let kernel = Machine {
-        targets: vec![3],
+        targets: vec![NodeId(3)],
         stateful: false,
         post: Arc::new(AtomicUsize::new(0)),
     };

@@ -1,4 +1,5 @@
 //! Cached state must be released when a composable stream finishes or closes.
+use rxgraph::ColumnarGraph;
 use std::result::Result;
 use std::sync::{
     Arc,
@@ -46,14 +47,14 @@ struct TestKernel {
 }
 impl Kernel for TestKernel {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(State::new(0, &self.live))
     }
     fn transition(
         &self,
         cx: &EdgeCtx<'_, State>,
     ) -> Result<Transition<State>, rxgraph::GraphError> {
-        if self.fail && cx.edge() == 1 {
+        if self.fail && cx.edge_id() == NodeId(1) {
             return Err(rxgraph::GraphError::message("intentional failure"));
         }
         Ok(Transition::Complete(State::new(
@@ -76,7 +77,7 @@ enum End {
     Error,
 }
 
-fn graph() -> AnyResult<Graph> {
+fn graph() -> AnyResult<ColumnarGraph> {
     Ok(Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2]))?,
         record_batch!(
@@ -99,7 +100,7 @@ fn cached_states_drop_before_stream_object_after_close_exhaustion_or_error() -> 
             }
             .memoized(16);
             let run = SearchOptions {
-                start_nodes: vec![0u64.into()],
+                start_nodes: vec![NodeId(0)],
                 strategy: TraversalStrategy::DepthFirst,
                 parallel: false,
                 ..Default::default()
@@ -158,7 +159,7 @@ fn regular_stream_releases_composed_cache_on_close_exhaustion_and_error() -> Any
         }
         .memoized(16);
         let run = SearchOptions {
-            start_nodes: vec![0u64.into()],
+            start_nodes: vec![NodeId(0)],
             strategy: TraversalStrategy::DepthFirst,
             parallel: false,
             ..Default::default()
@@ -204,7 +205,7 @@ fn returned_states_outlive_the_closed_stream() -> AnyResult<()> {
         }
         .memoized(16);
         let run = SearchOptions {
-            start_nodes: vec![0u64.into()],
+            start_nodes: vec![NodeId(0)],
             strategy: TraversalStrategy::DepthFirst,
             parallel: false,
             ..Default::default()

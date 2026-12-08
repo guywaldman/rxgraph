@@ -1,7 +1,7 @@
 //! Opt-in search that evaluates the exact kernel when a possible ending is reached.
 use std::sync::Arc;
 
-use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId};
+use crate::{EdgeIndex, GraphPath, GraphStorage as Graph, NodeId, NodeIndex};
 use anyhow::{Result, bail};
 
 use super::{
@@ -12,9 +12,9 @@ use super::{
 #[derive(Clone)]
 struct Frame {
     parent: Option<Arc<Frame>>,
-    src: NodeId,
-    edge: EdgeId,
-    dest: NodeId,
+    src: NodeIndex,
+    edge: EdgeIndex,
+    dest: NodeIndex,
 }
 
 impl Drop for Frame {
@@ -34,7 +34,7 @@ impl Drop for Frame {
 
 #[derive(Clone)]
 pub(crate) struct LazyState<S> {
-    start: NodeId,
+    start: NodeIndex,
     path: Option<Arc<Frame>>,
     targets: TargetBound,
     pub(crate) final_state: Option<S>,
@@ -53,10 +53,10 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
     type Path = A::Path;
     type Cache = A::Cache;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>> {
-        self.inner.resolve_node(external)
+    fn node_index(&self, external: NodeId) -> Result<Option<NodeIndex>> {
+        self.inner.node_index(external)
     }
-    fn initial_state(&self, start: NodeId) -> Result<Self::State> {
+    fn initial_state(&self, start: NodeIndex) -> Result<Self::State> {
         let targets = self.inner.possible_start(start, None)?;
         Ok(LazyState {
             start,
@@ -72,15 +72,15 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
     fn prefetches_outgoing(&self) -> bool {
         self.inner.prefetches_outgoing()
     }
-    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> Result<()> {
+    fn prefetch_outgoing(&self, nodes: &[NodeIndex]) -> Result<()> {
         self.inner.prefetch_outgoing(nodes)
     }
-    fn out_degree(&self, node: NodeId) -> Result<usize> {
+    fn out_degree(&self, node: NodeIndex) -> Result<usize> {
         self.inner.out_degree(node)
     }
-    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, visit: F) -> Result<()>
+    fn for_each_range<F>(&self, node: NodeIndex, start: usize, end: usize, visit: F) -> Result<()>
     where
-        F: FnMut(EdgeId, NodeId) -> Result<bool>,
+        F: FnMut(EdgeIndex, NodeIndex) -> Result<bool>,
     {
         self.inner.for_each_range(node, start, end, visit)
     }
@@ -220,13 +220,13 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
     }
 }
 
-pub(crate) fn materialize_graph_lazy<'g, S, O>(
-    graph: &'g Graph,
+pub(crate) fn materialize_graph_lazy<S, O>(
+    graph: &Graph,
     arena: &[PathEntry<LazyState<S>>],
     path: usize,
     history: bool,
     project: impl Fn(&S) -> Result<O>,
-) -> Result<GraphPath<'g, O>> {
+) -> Result<GraphPath<O>> {
     let completed = arena[path].state();
     let state = project(
         completed
@@ -264,9 +264,9 @@ mod tests {
         for i in 0..100_000 {
             path = Some(Arc::new(Frame {
                 parent: path,
-                src: i,
-                edge: i,
-                dest: i + 1,
+                src: crate::NodeIndex(i),
+                edge: crate::EdgeIndex(i),
+                dest: crate::NodeIndex(i + 1),
             }));
         }
         drop(path);

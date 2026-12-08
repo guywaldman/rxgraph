@@ -1,8 +1,9 @@
+use rxgraph::ColumnarGraph;
 use std::{borrow::Cow, cell::Cell, collections::HashSet, result::Result};
 
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphError, GraphId, ImplicitGraph, Kernel, NodeId, SearchOptions,
-    StartCtx, TargetOptions, Transition, TraversalStrategy,
+    EdgeCtx, Evaluation, Graph, GraphError, ImplicitGraph, Kernel, NodeId, SearchOptions, StartCtx,
+    TargetOptions, Transition, TraversalStrategy,
     plugin::{ColumnarEdgeCtx, ColumnarKernel, ColumnarTargetCtx as TargetCtx, MemoizableKernel},
 };
 
@@ -11,12 +12,12 @@ struct YieldKernel;
 
 impl ColumnarKernel for YieldKernel {
     type State = usize;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<usize, GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<usize, GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, usize>) -> Result<Transition<usize>, GraphError> {
         let state = cx.state() + 1;
-        Ok(if cx.dest() == 3 {
+        Ok(if cx.dest_id() == NodeId(3) {
             Transition::Complete(state)
         } else {
             Transition::Yield(state)
@@ -26,7 +27,7 @@ impl ColumnarKernel for YieldKernel {
         &'a self,
         _: &TargetCtx<'_, usize>,
     ) -> Result<Option<Cow<'a, [NodeId]>>, GraphError> {
-        Ok(Some(Cow::Borrowed(&[1, 2, 3])))
+        Ok(Some(Cow::Borrowed(&[NodeId(1), NodeId(2), NodeId(3)])))
     }
 }
 impl MemoizableKernel for YieldKernel {
@@ -57,12 +58,12 @@ impl Kernel for NativeYield {
         })
     }
 }
-fn graph() -> Graph {
-    Graph::from_topology([0_u64, 1, 2, 3], [(0, 0, 1), (1, 1, 2), (2, 2, 3)]).unwrap()
+fn graph() -> ColumnarGraph {
+    Graph::from_parts([(), (), (), ()], [(0_usize, 1_usize), (1, 2), (2, 3)]).unwrap()
 }
 fn options(strategy: TraversalStrategy, parallel: bool) -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![0_u64.into()],
+        start_nodes: vec![NodeId(0)],
         strategy,
         parallel,
         intermediate_states: true,
@@ -151,7 +152,7 @@ fn target_and_memo_optimizations_keep_yielded_paths() -> Result<(), Box<dyn std:
         [1, 2, 3]
     );
     let repeated = SearchOptions {
-        start_nodes: vec![0_u64.into(), 0_u64.into()],
+        start_nodes: vec![NodeId(0), NodeId(0)],
         ..run.clone()
     };
     let memoized = graph.search(YieldKernel.memoized(32), repeated)?;
@@ -191,8 +192,8 @@ fn target_and_memo_optimizations_keep_yielded_paths() -> Result<(), Box<dyn std:
 #[test]
 fn typed_and_implicit_native_kernels_yield() -> Result<(), Box<dyn std::error::Error>> {
     let graph = Graph::from_parts(
-        [(0_u64, 0_u64), (1, 1), (2, 2), (3, 3)],
-        [(0, 0, 1, ()), (1, 1, 2, ()), (2, 2, 3, ())],
+        [0_u64, 1, 2, 3],
+        [(0_usize, 1_usize, ()), (1, 2, ()), (2, 3, ())],
     )?;
     let run = options(TraversalStrategy::DepthFirst, false);
     assert_eq!(
@@ -245,7 +246,7 @@ fn parallel_batches_enforce_global_limit_for_yields()
             TraversalStrategy::BreadthFirst,
         ] {
             let run = SearchOptions {
-                start_nodes: vec![0_u64.into(); 512],
+                start_nodes: vec![NodeId(0); 512],
                 max_paths: Some(1000),
                 ..options(strategy, true)
             };
@@ -264,7 +265,7 @@ fn parallel_batches_enforce_global_limit_for_yields()
 
 #[test]
 fn yield_and_complete_remain_distinct_with_revisits() -> Result<(), Box<dyn std::error::Error>> {
-    let graph = Graph::from_topology([0_u64, 1, 2, 3], [(0, 0, 1), (1, 1, 0), (2, 0, 3)])?;
+    let graph = Graph::from_parts([(), (), (), ()], [(0_usize, 1_usize), (1, 0), (0, 3)])?;
     let run = SearchOptions {
         max_visits_per_node: 3,
         max_visits_per_cycle: Some(1),
@@ -277,19 +278,8 @@ fn yield_and_complete_remain_distinct_with_revisits() -> Result<(), Box<dyn std:
         .into_iter()
         .map(|p| p.nodes)
         .collect();
-    assert!(paths.contains(&vec![
-        GraphId::U64(0),
-        GraphId::U64(1),
-        GraphId::U64(0),
-        GraphId::U64(3)
-    ]));
-    assert!(!paths.contains(&vec![
-        GraphId::U64(0),
-        GraphId::U64(1),
-        GraphId::U64(0),
-        GraphId::U64(1),
-        GraphId::U64(0)
-    ]));
+    assert!(paths.contains(&vec![NodeId(0), NodeId(1), NodeId(0), NodeId(3)]));
+    assert!(!paths.contains(&vec![NodeId(0), NodeId(1), NodeId(0), NodeId(1), NodeId(0)]));
     Ok(())
 }
 
@@ -320,7 +310,7 @@ fn typed_plugin_yields_in_eager_and_streaming_searches() -> Result<(), Box<dyn s
             let state = State {
                 depth: cx.state().depth + 1,
             };
-            Ok(if cx.dest_id() == 3 {
+            Ok(if cx.dest_id() == NodeId(3) {
                 Transition::Complete(state)
             } else {
                 Transition::Yield(state)
@@ -347,29 +337,6 @@ fn typed_plugin_yields_in_eager_and_streaming_searches() -> Result<(), Box<dyn s
             .iter()
             .map(|p| (&p.nodes, &p.state))
             .collect::<Vec<_>>()
-    );
-    Ok(())
-}
-
-#[test]
-fn rust_dsl_can_emit_without_stopping() -> Result<(), Box<dyn std::error::Error>> {
-    use rxgraph::{DslExpr as E, DslKernel};
-    let kernel = DslKernel::new(
-        E::bool_lit(true),
-        [],
-        E::dest_id().eq(E::lit(rxgraph::Value::U64(3))),
-        [],
-    )
-    .with_emit(E::bool_lit(true));
-    let graph = graph();
-    let result = graph.search(kernel, options(TraversalStrategy::BreadthFirst, false))?;
-    assert_eq!(
-        result
-            .paths
-            .iter()
-            .map(|p| p.nodes.len())
-            .collect::<Vec<_>>(),
-        [2, 3, 4]
     );
     Ok(())
 }
@@ -421,7 +388,7 @@ fn yielding_typed_kernel_reads_lazy_parquet_payloads() -> Result<(), Box<dyn std
             let state = State {
                 total: cx.state().total + cx.edge()?.0,
             };
-            Ok(if cx.dest_id() == 3 {
+            Ok(if cx.dest_id() == NodeId(3) {
                 Transition::Complete(state)
             } else {
                 Transition::Yield(state)

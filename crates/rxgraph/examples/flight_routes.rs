@@ -1,3 +1,4 @@
+use rxgraph::ColumnarGraph;
 use std::{env, sync::Arc, time::Instant};
 
 use anyhow::{Result, bail};
@@ -6,7 +7,97 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use rxgraph::{DslExpr as e, DslKernel, Graph, GraphId, SearchOptions, TraversalStrategy, Value};
+use rxgraph::plugin::{ColumnarEdgeCtx, ColumnarKernel};
+use rxgraph::{Graph, GraphError, NodeId, SearchOptions, Transition, TraversalStrategy, Value};
+
+#[derive(Clone)]
+struct FlightState {
+    spent: u64,
+    hops: u64,
+    ready_at: u64,
+    risk: i64,
+    detours: u64,
+}
+
+#[derive(Clone)]
+struct FlightKernel {
+    target: u64,
+    budget: u64,
+}
+
+impl ColumnarKernel for FlightKernel {
+    type State = FlightState;
+    fn initial_state(
+        &self,
+        _: &ColumnarGraph,
+        _: NodeId,
+    ) -> std::result::Result<FlightState, GraphError> {
+        Ok(FlightState {
+            spent: 0,
+            hops: 0,
+            ready_at: 0,
+            risk: 0,
+            detours: 0,
+        })
+    }
+    fn transition(
+        &self,
+        cx: &ColumnarEdgeCtx<'_, FlightState>,
+    ) -> std::result::Result<Transition<FlightState>, GraphError> {
+        let state = cx.state();
+        if state.detours != 0 || cx.dest_value("closed")? != Value::Bool(false) {
+            return Ok(Transition::Reject);
+        }
+        let reliability = match cx.edge_value("reliability")? {
+            Value::I64(v) => v,
+            other => {
+                return Err(GraphError::message(format!(
+                    "invalid reliability: {other:?}"
+                )));
+            }
+        };
+        if reliability < 70
+            || matches!(cx.edge_value("route_kind")?, Value::Str(ref kind) if kind.as_ref() == "decoy")
+            || state.hops >= Workload::MAX_HOPS as u64
+        {
+            return Ok(Transition::Reject);
+        }
+        let price = cx.edge_u64("price")?.unwrap_or(0);
+        if state.spent + price > self.budget
+            || cx.edge_u64("departure")?.unwrap_or(0) < state.ready_at
+        {
+            return Ok(Transition::Reject);
+        }
+        let risk = match cx.dest_value("risk")? {
+            Value::I64(v) => v,
+            other => return Err(GraphError::message(format!("invalid risk: {other:?}"))),
+        };
+        if state.risk + risk > 90 {
+            return Ok(Transition::Reject);
+        }
+        let arrival = cx.edge_u64("arrival")?.unwrap_or(0);
+        let connection = match cx.dest_value("min_connection")? {
+            Value::U64(v) => v,
+            other => {
+                return Err(GraphError::message(format!(
+                    "invalid connection: {other:?}"
+                )));
+            }
+        };
+        let next = FlightState {
+            spent: state.spent + price,
+            hops: state.hops + 1,
+            ready_at: arrival + connection,
+            risk: state.risk + risk,
+            detours: state.detours + cx.edge_u64("detour_cost")?.unwrap_or(0),
+        };
+        Ok(if cx.dest_id() == NodeId(self.target as usize) {
+            Transition::Complete(next)
+        } else {
+            Transition::Continue(next)
+        })
+    }
+}
 
 fn main() -> Result<()> {
     let airports = arg(1)?.unwrap_or(10_000).max(2);
@@ -95,7 +186,7 @@ struct Workload {
 }
 
 impl Workload {
-    fn graph(self) -> Graph {
+    fn graph(self) -> ColumnarGraph {
         Graph::from_arrow(self.airports_table(), self.flights_table()).unwrap()
     }
 
@@ -105,49 +196,15 @@ impl Workload {
             max_paths: Some(self.max_paths),
             strategy,
             parallel,
-            ..SearchOptions::new([0_u64])
+            ..SearchOptions::new([NodeId(0)])
         }
     }
 
-    fn kernel(self) -> DslKernel {
-        let visit = e::state("detours")
-            .eq(e::uint_lit(0))
-            .and(e::dest("closed").not())
-            .and(e::edge("reliability").ge(e::int_lit(70)))
-            .and(e::edge("route_kind").ne(e::string_lit("decoy")))
-            .and(e::state("hops").lt(e::uint_lit(Self::MAX_HOPS as u64)))
-            .and(
-                e::state("spent")
-                    .plus(e::edge("price"))
-                    .le(e::uint_lit(self.budget())),
-            )
-            .and(e::edge("departure").ge(e::state("ready_at")))
-            .and(e::state("risk").plus(e::dest("risk")).le(e::int_lit(90)));
-
-        DslKernel::new(
-            visit,
-            [
-                ("spent".into(), e::state("spent").plus(e::edge("price"))),
-                ("hops".into(), e::state("hops").plus(e::uint_lit(1))),
-                (
-                    "ready_at".into(),
-                    e::edge("arrival").plus(e::dest("min_connection")),
-                ),
-                ("risk".into(), e::state("risk").plus(e::dest("risk"))),
-                (
-                    "detours".into(),
-                    e::state("detours").plus(e::edge("detour_cost")),
-                ),
-            ],
-            e::dest_id().eq(e::uint_lit((self.airports - 1) as u64)),
-            [
-                ("spent".into(), Value::U64(0)),
-                ("hops".into(), Value::U64(0)),
-                ("ready_at".into(), Value::U64(0)),
-                ("risk".into(), Value::I64(0)),
-                ("detours".into(), Value::U64(0)),
-            ],
-        )
+    fn kernel(self) -> FlightKernel {
+        FlightKernel {
+            target: (self.airports - 1) as u64,
+            budget: self.budget(),
+        }
     }
 
     fn airports_table(self) -> RecordBatch {
@@ -340,14 +397,8 @@ fn batch(fields: Vec<Field>, columns: Vec<ArrayRef>) -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
 }
 
-fn summarize_nodes(nodes: &[GraphId<'_>]) -> String {
-    let ids = nodes
-        .iter()
-        .map(|id| match id {
-            GraphId::U64(value) => value.to_string(),
-            GraphId::Str(value) => value.to_string(),
-        })
-        .collect::<Vec<_>>();
+fn summarize_nodes(nodes: &[NodeId]) -> String {
+    let ids = nodes.iter().map(ToString::to_string).collect::<Vec<_>>();
     if ids.len() <= 10 {
         return format!("[{}]", ids.join(", "));
     }

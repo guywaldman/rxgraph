@@ -1,3 +1,4 @@
+use rxgraph::ColumnarGraph;
 use rxgraph::{
     Evaluation, Graph, GraphError, NodeId, SearchOptions, TargetOptions, Transition,
     TraversalStrategy,
@@ -8,11 +9,11 @@ use std::{borrow::Cow, result::Result};
 struct DepthKernel;
 impl ColumnarKernel for DepthKernel {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), GraphError> {
         Ok(())
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, ()>) -> Result<Transition<()>, GraphError> {
-        Ok(if cx.dest() == 2 {
+        Ok(if cx.dest_id() == NodeId(2) {
             if cx.depth() == 3 {
                 Transition::Complete(())
             } else {
@@ -29,7 +30,7 @@ impl ColumnarKernel for DepthKernel {
         if let ColumnarTargetCtx::Edge { edge, .. } = cx {
             assert!(edge.depth() >= 1);
         }
-        Ok(Some(Cow::Borrowed(&[2])))
+        Ok(Some(Cow::Borrowed(&[NodeId(2)])))
     }
 }
 impl MemoizableKernel for DepthKernel {
@@ -40,7 +41,7 @@ impl MemoizableKernel for DepthKernel {
 #[test]
 fn depth_is_correct_through_memoization_and_lazy_replay() -> Result<(), Box<dyn std::error::Error>>
 {
-    let graph = Graph::from_topology([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 0, 2)])?;
+    let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 0), (0, 2)])?;
     for strategy in [
         TraversalStrategy::BreadthFirst,
         TraversalStrategy::DepthFirst,
@@ -50,7 +51,7 @@ fn depth_is_correct_through_memoization_and_lazy_replay() -> Result<(), Box<dyn 
             max_visits_per_node: 2,
             strategy,
             parallel: false,
-            ..SearchOptions::new([0_u64])
+            ..SearchOptions::new([NodeId(0)])
         };
         assert_eq!(
             graph
@@ -120,19 +121,19 @@ fn depth_reaches_native_kernels_and_target_hooks() -> Result<(), Box<dyn std::er
             if let TargetCtx::Edge { edge, .. } = cx {
                 assert!(edge.depth() >= 1);
             }
-            Ok(Some(Cow::Borrowed(&[2])))
+            Ok(Some(Cow::Borrowed(&[NodeId(2)])))
         }
     }
     let graph = Graph::from_parts(
-        [(0_u64, 0_u64), (1, 1), (2, 2)],
-        [(0, 0, 1, ()), (1, 1, 0, ()), (2, 0, 2, ())],
+        [0_u64, 1, 2],
+        [(0_usize, 1_usize, ()), (1, 0, ()), (0, 2, ())],
     )?;
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
         let run = SearchOptions {
             max_depth: Some(3),
             max_visits_per_node: 2,
             parallel: false,
-            ..SearchOptions::new([0_u64])
+            ..SearchOptions::new([NodeId(0)])
         }
         .with_optimizations(TargetOptions {
             evaluation,
@@ -156,13 +157,13 @@ fn depth_is_correct_in_parallel_traversal() -> Result<(), Box<dyn std::error::Er
 {
     let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
     pool.install(|| {
-        let graph = Graph::from_topology([0_u64, 1, 2], [(0, 0, 1), (1, 1, 0), (2, 0, 2)])?;
+        let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 0), (0, 2)])?;
         for strategy in [
             TraversalStrategy::BreadthFirst,
             TraversalStrategy::DepthFirst,
         ] {
             let run = SearchOptions {
-                start_nodes: vec![0_u64.into(); 512],
+                start_nodes: vec![NodeId(0); 512],
                 strategy,
                 max_depth: Some(3),
                 max_visits_per_node: 2,

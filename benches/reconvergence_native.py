@@ -6,9 +6,13 @@ import os
 import platform
 import statistics
 import subprocess
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__:
+    from ._isolated import execute as execute_isolated
+else:
+    from _isolated import execute as execute_isolated
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/release/examples/reconvergence_native"
@@ -29,21 +33,14 @@ CASES = [
 def execute(case, mode, arm=0):
     env = os.environ.copy()
     env.update(RX_NATIVE_CASE=case, RX_NATIVE_MODE=mode, RX_NATIVE_ARM=str(arm))
-    with (
-        tempfile.TemporaryFile(mode="w+") as stdout,
-        tempfile.TemporaryFile(mode="w+") as stderr,
-    ):
-        child = subprocess.Popen(
-            [str(BINARY)], cwd=ROOT, env=env, stdout=stdout, stderr=stderr
-        )
-        _, status, usage = os.wait4(child.pid, 0)
-        stdout.seek(0)
-        stderr.seek(0)
-        if os.waitstatus_to_exitcode(status):
-            raise RuntimeError(f"{case} {mode} arm={arm}: {stderr.read()}")
-        result = json.loads(stdout.read())
-        result["process_peak_rss_bytes"] = usage.ru_maxrss
-        return result
+    return execute_isolated(
+        BINARY,
+        ROOT,
+        env,
+        f"{case} {mode} arm={arm}",
+        rss_key="process_peak_rss_bytes",
+        normalize_rss=False,
+    )
 
 
 def main():

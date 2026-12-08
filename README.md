@@ -1,136 +1,71 @@
 # rxgraph
 
-Fast graph algorithms and stateful path search for Rust and Python. A search
-kernel can read node and edge data, carry state along each path, and decide
-which paths to return.
+rxgraph is a vision for what a hyper-performant graph library could be.<br>
+It addresees a gap in leading graph libraries: the ability to search a graph with **arbitrary state, constraints and complex state transitions** during traversal.
+
+rxgraph is a Rust crate ([crates.io/crates/rxgraph](https://crates.io/crates/rxgraph)) with a Python wrapper ([PyPI](https://pypi.org/project/rxgraph/)).
+While supporting small scales, it is primarily designed for in-memory processing of **large graphs** (hundreds of millions of nodes) and **arbitrarily complex search problems**.
 
 ## Python
 
-Install with `uv add rxgraph polars` or `pip install rxgraph polars`.
-Requires Python 3.11+ and Polars 1.x (1.40.1 or newer) or 2.x.
-
-Build a graph from Python labels and attributes. This search tracks the total
-fare and returns a route to `"airport"` within the budget.
-
-```pycon
->>> import rxgraph as rxg
->>> graph = rxg.Graph.from_edges([
-...     ("home", "station", {"fare": 2}),
-...     ("station", "airport", {"fare": 3}),
-...     ("home", "airport", {"fare": 12}),
-... ])
->>> graph.shortest_path("home", "airport")
-['home', 'airport']
->>> fare = rxg.col("state.fare") + rxg.col("edge.fare")
->>> kernel = rxg.Kernel(
-...     initial_state={"fare": 0},
-...     visit=fare <= 5,
-...     next_state={"fare": fare},
-...     stop=rxg.col("dest.id") == rxg.lit(graph.node_id("airport")),
-... )
->>> result = graph.search(start_nodes=["home"], kernel=kernel)
->>> result.paths[0].nodes
-['home', 'station', 'airport']
->>> result.paths[0].state
-{'fare': 5}
-
->>> prefixes = graph.search(start_nodes=["home"], emit=rxg.lit(True))
->>> [path.nodes for path in prefixes.paths]
-[['home', 'station'], ['home', 'station', 'airport'], ['home', 'airport']]
-
-```
-
-`emit` returns a matching path and continues exploring from it. `stop` returns
-the path and stops that branch.
-
-Use `Graph()` with `add_node` and `add_edge` to build incrementally. Edge
-endpoints are added automatically. Graphs built with `from_edges` can also be
-modified using `add_node`, `add_edge`, `remove_node`, and `remove_edge`.
-The native graph rebuilds on the next read after a change. `Graph` is directed
-and `DiGraph` adds reverse edges.
+Install with `uv add rxgraph` or `pip install rxgraph` (Python 3.11+).
 
 ```python
-graph = rxg.Graph()
-home = graph.add_node(name="Home")  # Returns a generated ID; a label can be supplied.
-airport = graph.add_node("airport", name="Airport")
-edge = graph.add_edge(home, airport, fare=12)  # Returns an edge ID.
-for node_id, payload in graph.nodes():
-    print(node_id, payload)
-for edge_id, source, destination, payload in graph.edges():
-    print(edge_id, source, destination, payload)
+import rxgraph as rxg
+
+graph = rxg.Graph.from_edges([(0, 1, {"fare": 2}), (1, 2, {"fare": 3})])
+
+result = graph.search(
+    start_nodes=[0],
+    kernel="weighted_budget",
+    params={"weight_col": "fare", "budget": 5, "target": 2},
+)
+print(result.paths[0].nodes)  # [0, 1, 2]
+print(result.paths[0].state)  # {'spent': 5}
 ```
-
-Iterators retain a snapshot of mutable graphs. Lazy graph payloads are read in
-batches as iteration advances. `DiGraph.edges()` includes both directions.
-
-For columnar data, pass Polars DataFrames to `Graph(nodes, edges)` or use
-`Graph.from_lazy` and `Graph.from_parquet`. Node tables require `id` and edge
-tables require `id`, `src`, and `dest`. Identity columns use unsigned integer
-IDs or strings.
 
 ## Rust
 
-Pass node IDs and `(edge_id, source, destination)` tuples to build the graph
-directly from Rust data.
+Add rxgraph with `cargo add rxgraph`.
 
 ```rust
-use std::result::Result;
-use rxgraph::{Graph, GraphId};
+use rxgraph::{Graph, NodeId};
 
 fn main() -> Result<(), rxgraph::GraphError> {
-    let graph = Graph::from_topology(
-        ["home", "station", "airport"],
-        [("train-1", "home", "station"), ("train-2", "station", "airport")],
-    )?;
-    assert_eq!(
-        graph.shortest_path("home", "airport")?,
-        Some(vec![GraphId::Str("home"), GraphId::Str("station"), GraphId::Str("airport")]),
-    );
+    let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 2)])?;
+    let path = graph.shortest_path(NodeId(0), NodeId(2))?;
+
+    assert_eq!(path, Some(vec![NodeId(0), NodeId(1), NodeId(2)]));
     Ok(())
 }
 ```
 
-Use `graph.search(kernel, options)` with a Rust `Kernel` on typed graphs
-or a `DslKernel` on columnar graphs.
-For a custom parallel BFS over Rust structs, the runnable example builds a
-graph with `Graph::from_parts`. The kernel reads station and route payloads
-from its context. `Graph::from_parquet_lazy` supplies typed payloads from files
-to the same kernel API.
+Store a typed graph as `Graph<Node, Edge>`. Node and edge IDs are graph-local
+positions; removing an item shifts later IDs.
+See the [Rust guide](crates/rxgraph/README.md) for more examples.
+
+## Benchmarks
+
+Below is a benchmark comparison of rxgraph and petgraph on graphs of different sizes.
+You can run it yourself: `uv run benches/compare_topology.py --help`.
+
+### Single-threaded
+
+Both use the same source-sorted graph (up to four outgoing edges per node) and traversal order.
+Results are medians of three runs on an Apple M3 Max with Rust 1.100; max RSS includes input and graph construction.
 
 ```sh
-cargo run -p rxgraph --example parallel_bfs
+uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 200000000 --runs 3 --svg benches/topology-benchmark.svg
 ```
 
-Mutable typed graphs can generate IDs or accept explicit IDs. Reusing an ID
-replaces its payload; for edges it also updates the endpoints.
+[![rxgraph and petgraph search and build benchmarks](benches/topology-benchmark.svg)](benches/topology-benchmark.svg)
 
-```rust
-use rxgraph::Graph;
-# fn main() -> Result<(), rxgraph::GraphError> {
-let mut graph = Graph::new::<&str, u32>()?;
-let home = graph.add_node(None, "Home");
-let airport = graph.add_node(Some(42_u64.into()), "Airport");
-let edge = graph.add_edge(None, home, airport, 12)?;
-for node in graph.nodes() {
-    let (id, payload) = node?;
-    println!("{id}: {payload}");
-}
-for edge in graph.edges() {
-    let (id, source, destination, payload) = edge?;
-    println!("{id}: {source} -> {destination}, {payload}");
-}
-# Ok(())
-# }
+### Multi-threaded
+
+Four identical searches run concurrently against one graph. Times are for the whole batch.
+
+```sh
+uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 200000000 --threads 4 --runs 3 --svg benches/topology-benchmark-parallel.svg
 ```
 
-Rust iterators return per-item results so custom and lazy stores can report
-payload loading errors. Edge iteration is grouped by source node.
-
-## More examples
-
-- [Custom parallel BFS with Rust payloads](crates/rxgraph/examples/parallel_bfs.rs)
-- [Search an infinite grid in Rust and Python](examples/rust-kernel-plugin/README.md#implicit-grid)
-- [Rust API, target-aware search, and streaming](crates/rxgraph/README.md)
-- [Expose a Rust kernel to Python](examples/rust-kernel-plugin/README.md)
-- [Python search with list and struct state](examples/nyc_taxi_zone_search.py)
-- [Native performance benchmarks](benches/native_acceptance.py)
+![rxgraph and petgraph concurrent search comparison](benches/topology-benchmark-parallel.svg)

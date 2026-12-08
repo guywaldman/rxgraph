@@ -8,7 +8,7 @@ use anyhow::{Context, Result as AnyResult};
 
 use super::{EdgeCtx, FirstResult, GraphStore, Kernel, OutgoingEdge, SearchResult, StartCtx};
 use crate::{
-    EdgeId, Graph, GraphId, NodeId, OwnedGraphId, SearchOptions,
+    Edge, EdgeId, GraphStorage as Graph, Node, NodeId, NodeIndex, SearchOptions,
     traversal::{ownership::Owner, stream::TypedSearchStream},
 };
 
@@ -56,8 +56,6 @@ pub struct Native<'a, P> {
     payloads: P,
     pub(super) outgoing: OutgoingRows,
     parallel: bool,
-    next_node_id: u64,
-    next_edge_id: u64,
 }
 
 impl<P> Graph<Native<'_, P>> {
@@ -73,8 +71,6 @@ impl<P> Graph<Native<'_, P>> {
                 payloads,
                 outgoing: OnceLock::new(),
                 parallel: true,
-                next_node_id: 0,
-                next_edge_id: 0,
             },
         }
     }
@@ -91,38 +87,69 @@ impl<P> Graph<Native<'_, P>> {
 }
 
 impl<P: GraphStore> Graph<Native<'_, P>> {
+    /// Render DOT labels with IDs and `Debug` payloads, loading rows as needed.
+    /// Returns an error if a payload cannot be read.
+    pub fn dot(&self) -> Result<crate::Dot, crate::GraphError>
+    where
+        P::Node: std::fmt::Debug,
+        P::Edge: std::fmt::Debug,
+    {
+        crate::graph::render_dot(
+            self.nodes(),
+            self.edges(),
+            |payload| Some(format!("{payload:?}")),
+            |payload| Some(format!("{payload:?}")),
+        )
+    }
+
+    /// Read a node payload by graph-local ID.
+    pub fn node_at(&self, node: impl Into<crate::NodeId>) -> Result<&P::Node, crate::GraphError> {
+        let node = node.into();
+        let index = self
+            .resolve_node(node)
+            .ok_or_else(|| crate::GraphError::message(format!("unknown node {node}")))?;
+        self.data.payloads.node(index.into())
+    }
+
+    /// Read an edge payload by graph-local ID.
+    pub fn edge_at(&self, edge: impl Into<crate::EdgeId>) -> Result<&P::Edge, crate::GraphError> {
+        let edge = edge.into();
+        let index = self
+            .resolve_edge(edge)
+            .ok_or_else(|| crate::GraphError::message(format!("unknown edge {edge}")))?;
+        self.data.payloads.edge(index.into())
+    }
+
     /// Iterate over node IDs and payloads in input order. Payloads are loaded on demand.
-    pub fn nodes(
-        &self,
-    ) -> impl Iterator<Item = Result<(GraphId<'_>, &P::Node), crate::GraphError>> + '_ {
+    pub fn nodes(&self) -> impl Iterator<Item = Result<Node<&P::Node>, crate::GraphError>> + '_ {
         (0..self.node_count()).map(|id| {
-            Ok((
-                self.repo
-                    .external_node(id as NodeId)
+            Ok(Node {
+                id: self
+                    .repo
+                    .external_node(NodeIndex(id as u32))
                     .expect("valid node ID"),
-                self.data.payloads.node(id as NodeId)?,
-            ))
+                payload: self.data.payloads.node(NodeId(id))?,
+            })
         })
     }
 
     /// Iterate over edge IDs, endpoints and payloads, grouped by source node.
     /// Payloads are loaded on demand.
-    pub fn edges(
-        &self,
-    ) -> impl Iterator<
-        Item = Result<(GraphId<'_>, GraphId<'_>, GraphId<'_>, &P::Edge), crate::GraphError>,
-    > + '_ {
+    pub fn edges(&self) -> impl Iterator<Item = Result<Edge<&P::Edge>, crate::GraphError>> + '_ {
         (0..self.node_count()).flat_map(move |src| {
-            self.repo.outgoing(src as NodeId).map(move |(edge, dest)| {
-                Ok((
-                    self.repo.external_edge(edge).expect("valid edge ID"),
-                    self.repo
-                        .external_node(src as NodeId)
-                        .expect("valid source ID"),
-                    self.repo.external_node(dest).expect("valid destination ID"),
-                    self.data.payloads.edge(edge)?,
-                ))
-            })
+            self.repo
+                .outgoing(NodeIndex(src as u32))
+                .map(move |(edge, dest)| {
+                    Ok(Edge {
+                        id: self.repo.external_edge(edge).expect("valid edge ID"),
+                        source: self
+                            .repo
+                            .external_node(NodeIndex(src as u32))
+                            .expect("valid source ID"),
+                        destination: self.repo.external_node(dest).expect("valid destination ID"),
+                        payload: self.data.payloads.edge(edge.into())?,
+                    })
+                })
         })
     }
 }
@@ -130,20 +157,16 @@ impl<P: GraphStore> Graph<Native<'_, P>> {
 impl Graph {
     /// Creates an empty graph for typed node and edge payloads.
     ///
-    /// IDs may be integers or strings. The first node establishes the ID type.
+    /// Node and edge IDs are their positions in the graph.
     pub fn new<N, E>() -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>, crate::GraphError>
     {
-        Self::from_parts::<u64, N, E>([], [])
+        Self::from_parts_typed([] as [N; 0], [] as [(NodeId, NodeId, E); 0])
     }
 
     /// Builds topology and typed payload storage from node and edge rows.
-    ///
-    /// Nodes are `(id, payload)`; edges are `(id, source, destination, payload)`.
-    /// Payloads are moved into graph-local row order. ID validation is shared
-    /// with [`Graph::from_topology`].
-    pub fn from_parts<'id, I: Into<GraphId<'id>>, N, E>(
-        nodes: impl IntoIterator<Item = (I, N)>,
-        edges: impl IntoIterator<Item = (I, I, I, E)>,
+    pub(crate) fn from_parts_typed<I: Into<NodeId>, N, E>(
+        nodes: impl IntoIterator<Item = N>,
+        edges: impl IntoIterator<Item = (I, I, E)>,
     ) -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>, crate::GraphError> {
         let nodes = nodes.into_iter();
         let edges = edges.into_iter();
@@ -151,14 +174,14 @@ impl Graph {
             nodes: Vec::with_capacity(nodes.size_hint().0),
             edges: Vec::with_capacity(edges.size_hint().0),
         };
-        let graph = Graph::from_topology(
-            nodes.map(|(id, payload)| {
+        let graph = Graph::from_topology_internal(
+            nodes.enumerate().map(|(id, payload)| {
                 payloads.nodes.push(payload);
-                id
+                NodeId(id)
             }),
-            edges.map(|(id, src, dest, payload)| {
+            edges.enumerate().map(|(id, (src, dest, payload))| {
                 payloads.edges.push(payload);
-                (id, src, dest)
+                (NodeId(id), src.into(), dest.into())
             }),
         )?;
         Ok(Graph::with_native(Owner::Shared(Arc::new(graph)), payloads))
@@ -174,157 +197,173 @@ impl Graph {
     }
 }
 
+impl Graph<Native<'static, InMemoryPayloads<(), ()>>> {
+    /// Build a columnar graph from Arrow tables.
+    pub fn from_arrow(
+        nodes: arrow::record_batch::RecordBatch,
+        edges: arrow::record_batch::RecordBatch,
+    ) -> Result<Graph, crate::GraphError> {
+        Graph::<()>::from_arrow(nodes, edges)
+    }
+
+    /// Load a columnar graph from Parquet files.
+    pub fn from_parquet(
+        nodes: std::path::PathBuf,
+        edges: std::path::PathBuf,
+    ) -> Result<Graph, crate::GraphError> {
+        Graph::<()>::from_parquet(nodes, edges)
+    }
+
+    /// Load graph topology from Parquet files.
+    pub fn from_parquet_topology(
+        nodes: std::path::PathBuf,
+        edges: std::path::PathBuf,
+    ) -> Result<Graph, crate::GraphError> {
+        Graph::<()>::from_parquet_topology(nodes, edges)
+    }
+
+    /// Load topology and decode typed Parquet payloads on demand.
+    pub fn from_parquet_lazy<N, E>(
+        nodes: impl Into<std::path::PathBuf>,
+        edges: impl Into<std::path::PathBuf>,
+    ) -> Result<Graph<Native<'static, crate::native::ParquetPayloads<N, E>>>, crate::GraphError>
+    where
+        N: for<'row> TryFrom<crate::ArrowRow<'row>, Error = crate::GraphError>,
+        E: for<'row> TryFrom<crate::ArrowRow<'row>, Error = crate::GraphError>,
+    {
+        Graph::<()>::from_parquet_lazy(nodes, edges)
+    }
+}
+
 impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
-    /// Add a node and return its external ID.
-    ///
-    /// Pass `None` to generate an ID, or `Some(id)` to choose one. An existing
-    /// ID replaces that node's payload. Generated IDs follow the graph's ID
-    /// type: integers for a new graph, or strings for a string-ID graph.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the supplied ID has the wrong type for this graph or the
-    /// generated ID space is exhausted.
-    pub fn add_node(&mut self, id: Option<OwnedGraphId>, payload: N) -> OwnedGraphId {
-        let (mut nodes, edges) = self.identities();
-        let id = if let Some(id) = id {
-            id
-        } else {
-            let strings = matches!(nodes.first(), Some(OwnedGraphId::Str(_)));
-            loop {
-                let number = self.data.next_node_id;
-                self.data.next_node_id = number.checked_add(1).expect("node ID space exhausted");
-                let id = if strings {
-                    OwnedGraphId::Str(number.to_string())
-                } else {
-                    OwnedGraphId::U64(number)
-                };
-                if self.repo.internal_node(id.as_ref()).is_none() {
-                    break id;
-                }
-            }
-        };
-        let existing = nodes.iter().position(|node| *node == id);
-        if existing.is_none() {
-            nodes.push(id.clone());
+    /// Build a topology-only or typed graph from its rows.
+    pub fn from_parts<NR, ER>(
+        nodes: impl IntoIterator<Item = NR>,
+        edges: impl IntoIterator<Item = ER>,
+    ) -> Result<NR::Output, crate::GraphError>
+    where
+        NR: crate::GraphRows<ER, Node = N, Edge = E>,
+    {
+        Graph::<()>::from_parts(nodes, edges)
+    }
+
+    /// Create an empty graph with typed payloads.
+    pub fn new() -> Result<Self, crate::GraphError> {
+        Graph::<()>::new::<N, E>()
+    }
+
+    /// Append nodes and edges in one topology rebuild.
+    pub fn extend(
+        &mut self,
+        nodes: impl IntoIterator<Item = N>,
+        edges: impl IntoIterator<Item = (crate::NodeId, crate::NodeId, E)>,
+    ) -> Result<(), crate::GraphError> {
+        let nodes: Vec<_> = nodes.into_iter().collect();
+        let edges: Vec<_> = edges.into_iter().collect();
+        let node_count = self
+            .node_count()
+            .checked_add(nodes.len())
+            .ok_or_else(|| crate::GraphError::message("too many nodes"))?;
+        let (_, mut edge_rows) = self.identities();
+        for (source, dest, _) in &edges {
+            edge_rows.push((crate::EdgeId(edge_rows.len()), *source, *dest));
         }
-        let graph = rebuild(&nodes, &edges).expect("invalid node ID or graph capacity exceeded");
-        if let Some(index) = existing {
-            self.data.payloads.nodes[index] = payload;
-        } else {
-            self.data.payloads.nodes.push(payload);
-        }
+        let node_ids: Vec<_> = (0..node_count).map(crate::NodeId).collect();
+        let graph = rebuild(&node_ids, &edge_rows)?;
+        self.data.payloads.nodes.extend(nodes);
+        self.data
+            .payloads
+            .edges
+            .extend(edges.into_iter().map(|(_, _, payload)| payload));
         self.replace_topology(graph);
+        Ok(())
+    }
+
+    /// Append a node and return its graph-local ID.
+    pub fn add_node(&mut self, payload: N) -> crate::NodeId {
+        let id = crate::NodeId(self.node_count());
+        self.extend([payload], []).expect("graph capacity exceeded");
         id
     }
 
-    /// Add an edge and return its external ID.
-    ///
-    /// Pass `None` to generate an ID, or `Some(id)` to choose one. An existing
-    /// edge ID updates that edge's endpoints and payload. Both endpoints must
-    /// exist, and explicit IDs must use the graph's ID type.
+    /// Append an edge and return its graph-local ID.
     pub fn add_edge(
         &mut self,
-        id: Option<OwnedGraphId>,
-        source: impl Into<OwnedGraphId>,
-        destination: impl Into<OwnedGraphId>,
+        source: crate::NodeId,
+        destination: crate::NodeId,
         payload: E,
-    ) -> Result<OwnedGraphId, crate::GraphError> {
-        let (nodes, mut edges) = self.identities();
-        let source = source.into();
-        let destination = destination.into();
-        if self.repo.internal_node(source.as_ref()).is_none() {
-            return Err(crate::GraphError::invalid_input(anyhow::anyhow!(
-                "unknown source node {source}"
-            )));
-        }
-        if self.repo.internal_node(destination.as_ref()).is_none() {
-            return Err(crate::GraphError::invalid_input(anyhow::anyhow!(
-                "unknown destination node {destination}"
-            )));
-        }
-        let id = if let Some(id) = id {
-            id
-        } else {
-            let strings = matches!(nodes.first(), Some(OwnedGraphId::Str(_)));
-            // Existing graphs can have densely populated, caller-supplied IDs.
-            // Start after their maximum instead of repeatedly scanning from zero.
-            let max_id = edges
-                .iter()
-                .filter_map(|(id, _, _)| match id {
-                    OwnedGraphId::U64(id) => Some(*id),
-                    OwnedGraphId::Str(id) => id.parse::<u64>().ok(),
-                })
-                .max();
-            if let Some(next) = max_id.and_then(|id| id.checked_add(1)) {
-                self.data.next_edge_id = self.data.next_edge_id.max(next);
-            }
-            loop {
-                let number = self.data.next_edge_id;
-                let id = if strings {
-                    OwnedGraphId::Str(number.to_string())
-                } else {
-                    OwnedGraphId::U64(number)
-                };
-                if !edges.iter().any(|edge| edge.0 == id) {
-                    self.data.next_edge_id = number.saturating_add(1);
-                    break id;
-                }
-                self.data.next_edge_id = number.checked_add(1).ok_or_else(|| {
-                    crate::GraphError::invalid_input(anyhow::anyhow!("edge ID space exhausted"))
-                })?;
-            }
-        };
-        let existing = edges.iter().position(|edge| edge.0 == id);
-        if let Some(index) = existing {
-            edges[index] = (id.clone(), source, destination);
-        } else {
-            edges.push((id.clone(), source, destination));
-        }
-        let graph = rebuild(&nodes, &edges)?;
-        if let Some(index) = existing {
-            self.data.payloads.edges[index] = payload;
-        } else {
-            self.data.payloads.edges.push(payload);
-        }
-        self.replace_topology(graph);
+    ) -> Result<crate::EdgeId, crate::GraphError> {
+        let id = crate::EdgeId(self.edge_count());
+        self.extend([], [(source, destination, payload)])?;
         Ok(id)
     }
 
-    /// Remove an edge and return its payload.
-    pub fn remove_edge(
+    /// Replace a node payload, returning the previous payload if the ID exists.
+    pub fn replace_node(&mut self, id: NodeId, payload: N) -> Option<N> {
+        self.data
+            .payloads
+            .nodes
+            .get_mut(id.0)
+            .map(|old| std::mem::replace(old, payload))
+    }
+
+    /// Replace an edge's endpoints and payload without changing its ID.
+    pub fn replace_edge(
         &mut self,
-        id: impl Into<OwnedGraphId>,
+        id: EdgeId,
+        source: NodeId,
+        destination: NodeId,
+        payload: E,
     ) -> Result<Option<E>, crate::GraphError> {
-        let id = id.into();
         let (nodes, mut edges) = self.identities();
-        let Some(index) = edges.iter().position(|edge| edge.0 == id) else {
+        if id.0 >= edges.len() {
             return Ok(None);
-        };
-        edges.remove(index);
+        }
+        edges[id.0] = (id, source, destination);
         let graph = rebuild(&nodes, &edges)?;
-        let payload = self.data.payloads.edges.remove(index);
+        let previous = std::mem::replace(&mut self.data.payloads.edges[id.0], payload);
+        self.replace_topology(graph);
+        Ok(Some(previous))
+    }
+
+    /// Remove an edge. Later edge IDs shift down by one.
+    pub fn remove_edge(&mut self, id: crate::EdgeId) -> Result<Option<E>, crate::GraphError> {
+        let (nodes, mut edges) = self.identities();
+        if id.0 >= edges.len() {
+            return Ok(None);
+        }
+        edges.remove(id.0);
+        for (index, edge) in edges.iter_mut().enumerate() {
+            edge.0 = crate::EdgeId(index);
+        }
+        let graph = rebuild(&nodes, &edges)?;
+        let payload = self.data.payloads.edges.remove(id.0);
         self.replace_topology(graph);
         Ok(Some(payload))
     }
 
-    /// Remove a node and all its incident edges, returning the node payload.
-    pub fn remove_node(
-        &mut self,
-        id: impl Into<OwnedGraphId>,
-    ) -> Result<Option<N>, crate::GraphError> {
-        let id = id.into();
-        let (mut nodes, mut edges) = self.identities();
-        let Some(node_index) = nodes.iter().position(|node| *node == id) else {
+    /// Remove a node and its incident edges. Later IDs shift down.
+    pub fn remove_node(&mut self, id: crate::NodeId) -> Result<Option<N>, crate::GraphError> {
+        let (nodes, mut edges) = self.identities();
+        if id.0 >= nodes.len() {
             return Ok(None);
-        };
-        nodes.remove(node_index);
+        }
         let mut keep = Vec::with_capacity(edges.len());
         edges.retain(|edge| {
             let retained = edge.1 != id && edge.2 != id;
             keep.push(retained);
             retained
         });
+        for (index, edge) in edges.iter_mut().enumerate() {
+            edge.0 = crate::EdgeId(index);
+            if edge.1.0 > id.0 {
+                edge.1.0 -= 1;
+            }
+            if edge.2.0 > id.0 {
+                edge.2.0 -= 1;
+            }
+        }
+        let nodes: Vec<_> = (0..nodes.len() - 1).map(crate::NodeId).collect();
         let graph = rebuild(&nodes, &edges)?;
         let mut index = 0;
         self.data.payloads.edges.retain(|_| {
@@ -332,37 +371,24 @@ impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
             index += 1;
             retained
         });
-        let payload = self.data.payloads.nodes.remove(node_index);
+        let payload = self.data.payloads.nodes.remove(id.0);
         self.replace_topology(graph);
         Ok(Some(payload))
     }
 
-    fn identities(
-        &self,
-    ) -> (
-        Vec<OwnedGraphId>,
-        Vec<(OwnedGraphId, OwnedGraphId, OwnedGraphId)>,
-    ) {
+    fn identities(&self) -> (Vec<NodeId>, Vec<(EdgeId, NodeId, NodeId)>) {
         let repo = &self.repo;
-        let nodes: Vec<_> = (0..repo.node_count())
-            .map(|id| repo.external_node(id as NodeId).unwrap().into_owned())
-            .collect();
+        let nodes: Vec<_> = (0..repo.node_count()).map(NodeId).collect();
         let mut endpoints = vec![(0, 0); repo.edge_count()];
         for source in 0..repo.node_count() {
-            for (edge, destination) in repo.outgoing(source as NodeId) {
-                endpoints[edge as usize] = (source, destination as usize);
+            for (edge, destination) in repo.outgoing(NodeIndex(source as u32)) {
+                endpoints[usize::from(edge)] = (source, usize::from(destination));
             }
         }
         let edges = endpoints
             .into_iter()
             .enumerate()
-            .map(|(id, (src, dest))| {
-                (
-                    repo.external_edge(id as EdgeId).unwrap().into_owned(),
-                    nodes[src].clone(),
-                    nodes[dest].clone(),
-                )
-            })
+            .map(|(id, (src, dest))| (EdgeId(id), nodes[src], nodes[dest]))
             .collect();
         (nodes, edges)
     }
@@ -374,15 +400,10 @@ impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
     }
 }
 
-fn rebuild(
-    nodes: &[OwnedGraphId],
-    edges: &[(OwnedGraphId, OwnedGraphId, OwnedGraphId)],
-) -> AnyResult<Graph> {
-    Ok(Graph::from_topology(
-        nodes.iter().map(OwnedGraphId::as_ref),
-        edges
-            .iter()
-            .map(|(id, src, dest)| (id.as_ref(), src.as_ref(), dest.as_ref())),
+fn rebuild(nodes: &[NodeId], edges: &[(EdgeId, NodeId, NodeId)]) -> AnyResult<Graph> {
+    Ok(Graph::from_topology_internal(
+        nodes.iter().copied(),
+        edges.iter().map(|(id, src, dest)| (*id, *src, *dest)),
     )?)
 }
 
@@ -394,28 +415,30 @@ where
     /// Breadth-first traversal with a callback for each newly discovered node.
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
+    /// Return `true` to stop after including the discovered node, or `false` to continue.
     pub fn bfs_with(
         &self,
-        start: impl Into<OwnedGraphId>,
+        start: impl Into<crate::NodeId>,
         max_depth: Option<usize>,
-        mut visit: impl FnMut(&EdgeCtx<'_, '_, P::Node, P::Edge, ()>),
-    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
+        mut visit: impl FnMut(&EdgeCtx<'_, '_, P::Node, P::Edge, ()>) -> bool,
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
         self.bfs_observe(start, max_depth, |candidate| {
-            visit(&EdgeCtx::new(self, candidate, &()));
+            visit(&EdgeCtx::new(self, candidate, &()))
         })
     }
 
     /// Depth-first traversal with a callback for each newly discovered node.
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
+    /// Return `true` to stop after including the discovered node, or `false` to continue.
     pub fn dfs_with(
         &self,
-        start: impl Into<OwnedGraphId>,
+        start: impl Into<crate::NodeId>,
         max_depth: Option<usize>,
-        mut visit: impl FnMut(&EdgeCtx<'_, '_, P::Node, P::Edge, ()>),
-    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
+        mut visit: impl FnMut(&EdgeCtx<'_, '_, P::Node, P::Edge, ()>) -> bool,
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
         self.dfs_observe(start, max_depth, |candidate| {
-            visit(&EdgeCtx::new(self, candidate, &()));
+            visit(&EdgeCtx::new(self, candidate, &()))
         })
     }
 
@@ -514,43 +537,30 @@ impl<P: GraphStore> GraphStore for Graph<Native<'_, P>> {
         Some(&self.data.graph)
     }
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>, crate::GraphError> {
-        Ok(self.repo.internal_node(external))
-    }
-
-    fn external_node(&self, internal: NodeId) -> Result<Option<GraphId<'_>>, crate::GraphError> {
-        Ok(self.repo.external_node(internal))
-    }
-
-    fn external_edge(&self, internal: EdgeId) -> Result<Option<GraphId<'_>>, crate::GraphError> {
-        Ok(self.repo.external_edge(internal))
-    }
-
     fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge], crate::GraphError> {
-        let (edges, dests) = self
-            .outgoing_columns(src)
+        let index = self
+            .resolve_node(src)
             .context("source node is out of range")?;
-        // Only callers explicitly requesting row-shaped adjacency allocate this cache.
+        let (edges, dests) = self.repo.outgoing_slice(index);
         let slots = self
             .data
             .outgoing
             .get_or_init(|| (0..self.node_count()).map(|_| OnceLock::new()).collect());
-        Ok(slots[src as usize].get_or_init(|| {
+        Ok(slots[src.0].get_or_init(|| {
             edges
                 .iter()
                 .zip(dests)
-                .map(|(&edge, &dest)| OutgoingEdge { edge, dest })
+                .map(|(&edge, &dest)| OutgoingEdge {
+                    edge: edge.into(),
+                    dest: dest.into(),
+                })
                 .collect()
         }))
     }
 
-    fn outgoing_columns(&self, src: NodeId) -> Option<(&[EdgeId], &[NodeId])> {
-        ((src as usize) < self.node_count()).then(|| self.repo.outgoing_slice(src))
-    }
-
     fn prefetch_outgoing(&self, sources: &[NodeId]) -> Result<(), crate::GraphError> {
         if self.data.payloads.prefetches_outgoing() {
-            if !sources.iter().all(|&id| (id as usize) < self.node_count()) {
+            if !sources.iter().all(|id| id.0 < self.node_count()) {
                 return Err(crate::GraphError::message(
                     "prefetch source node is out of range",
                 ));
@@ -590,11 +600,11 @@ impl<N, E> GraphStore for InMemoryPayloads<N, E> {
     type Edge = E;
 
     fn node(&self, id: NodeId) -> Result<&N, crate::GraphError> {
-        payload_row(&self.nodes, id, "node")
+        payload_row(&self.nodes, id.0, "node")
     }
 
     fn edge(&self, id: EdgeId) -> Result<&E, crate::GraphError> {
-        payload_row(&self.edges, id, "edge")
+        payload_row(&self.edges, id.0, "edge")
     }
 }
 
@@ -634,16 +644,16 @@ impl<N, E> GraphStore for (&[N], &[E]) {
     }
 
     fn node(&self, id: NodeId) -> Result<&N, crate::GraphError> {
-        payload_row(self.0, id, "node")
+        payload_row(self.0, id.0, "node")
     }
 
     fn edge(&self, id: EdgeId) -> Result<&E, crate::GraphError> {
-        payload_row(self.1, id, "edge")
+        payload_row(self.1, id.0, "edge")
     }
 }
 
-fn payload_row<'a, T>(rows: &'a [T], id: u32, table: &str) -> Result<&'a T, crate::GraphError> {
-    rows.get(id as usize)
+fn payload_row<'a, T>(rows: &'a [T], id: usize, table: &str) -> Result<&'a T, crate::GraphError> {
+    rows.get(id)
         .with_context(|| format!("{table} row {id} is out of range"))
         .map_err(Into::into)
 }

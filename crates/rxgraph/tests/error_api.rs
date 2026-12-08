@@ -55,11 +55,11 @@ impl Kernel for FailingKernel {
 #[test]
 fn typed_kernel_errors_survive_eager_parallel_and_streaming_searches() -> Result<(), Box<dyn Error>>
 {
-    let graph = Graph::from_parts([(0_u64, ()), (1, ())], [(0, 0, 1, ())])?;
+    let graph = Graph::from_parts([(), ()], [(0_usize, 1_usize, ())])?;
     for parallel in [false, true] {
         let options = SearchOptions {
             parallel,
-            ..SearchOptions::new([0_u64])
+            ..SearchOptions::new([NodeId(0)])
         };
         assert!(matches!(
             graph.search(FailingKernel(Failure::Start), options.clone()),
@@ -80,11 +80,11 @@ fn typed_kernel_errors_survive_eager_parallel_and_streaming_searches() -> Result
         native::search(
             &graph,
             FailingKernel(Failure::Edge),
-            SearchOptions::new([0_u64])
+            SearchOptions::new([NodeId(0)])
         ),
         Err(SearchError::Kernel(Failure::Edge))
     ));
-    let options = SearchOptions::new([0_u64]).with_optimizations(TargetOptions::default());
+    let options = SearchOptions::new([NodeId(0)]).with_optimizations(TargetOptions::default());
     assert!(matches!(
         graph.search(FailingKernel(Failure::Targets), options.clone()),
         Err(SearchError::Kernel(Failure::Targets))
@@ -101,12 +101,13 @@ fn typed_kernel_errors_survive_eager_parallel_and_streaming_searches() -> Result
 fn graph_errors_preserve_source_and_do_not_become_kernel_errors() {
     let err = rxgraph::GraphError::new(std::io::Error::other("store failed"));
     assert!(err.downcast_ref::<std::io::Error>().is_some());
-    let graph = Graph::from_parts([(0_u64, ())], []).unwrap();
-    let result = graph.search(FailingKernel(Failure::Edge), SearchOptions::new([99_u64]));
+    let graph = Graph::<(), ()>::new().unwrap();
+    let result = graph.search(
+        FailingKernel(Failure::Edge),
+        SearchOptions::new([NodeId(99)]),
+    );
     assert!(matches!(result, Err(SearchError::Graph(_))));
-    let err = Graph::from_topology([0_u64], [(0_u64, 0_u64, 1_u64)])
-        .err()
-        .unwrap();
+    let err = Graph::from_parts([()], [(0_usize, 1_usize)]).err().unwrap();
     assert_eq!(err.kind(), rxgraph::GraphErrorKind::InvalidInput);
     assert_eq!(
         std::mem::size_of::<rxgraph::GraphError>(),

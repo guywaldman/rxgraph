@@ -1,16 +1,15 @@
 //! High-level graph API.
 //!
 //! [`Graph`] owns validated Arrow node/edge tables plus compact CSR adjacency.
-//! Construction validates the identity schema once, maps external IDs to dense
-//! internal `u32` IDs, and leaves all non-topology columns in Arrow for DSL
-//! reads.
+//! Node and edge IDs are graph-local row positions. CSR adjacency uses compact
+//! `u32` indexes; non-topology columns remain in Arrow for kernel reads.
 //!
 //! The methods here are for topology-only queries: BFS/DFS reachability,
 //! shortest path, degrees, and weakly connected components. Stateful path
 //! enumeration lives in [`Graph::search`](Self::search), implemented by the
 //! traversal module.
 
-use std::result::Result;
+use std::{fmt, result::Result};
 use std::{path::PathBuf, sync::Arc};
 
 #[cfg(any(feature = "python", test))]
@@ -19,13 +18,135 @@ use anyhow::anyhow;
 use arrow::record_batch::RecordBatch;
 
 use crate::{
-    graph::{GraphId, NodeId, OwnedGraphId, repo::Repo},
+    graph::{EdgeId, EdgeIndex, NodeId, NodeIndex, repo::Repo},
     traversal::{ParquetPaths, read_parquet_tables, read_parquet_topology},
 };
 
 pub struct Graph<T = ()> {
     pub(crate) repo: Arc<Repo>,
     pub(crate) data: T,
+}
+
+/// A node and its payload, returned by [`Graph::nodes`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node<P> {
+    /// Node ID.
+    pub id: NodeId,
+    /// Node payload.
+    pub payload: P,
+}
+
+/// An edge and its payload, returned by [`Graph::edges`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edge<P> {
+    /// Edge ID.
+    pub id: EdgeId,
+    /// Source node ID.
+    pub source: NodeId,
+    /// Destination node ID.
+    pub destination: NodeId,
+    /// Edge payload.
+    pub payload: P,
+}
+
+impl<P: fmt::Debug> fmt::Display for Node<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Node(id={}, payload={:?})", self.id, self.payload)
+    }
+}
+
+impl<P: fmt::Debug> fmt::Display for Edge<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Edge(id={}, source={}, destination={}, payload={:?})",
+            self.id, self.source, self.destination, self.payload
+        )
+    }
+}
+
+/// A Graphviz DOT representation of a graph.
+pub struct Dot(String);
+
+impl fmt::Display for Dot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for Dot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl<T> fmt::Debug for Graph<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Graph")
+            .field("node_count", &self.node_count())
+            .field("edge_count", &self.edge_count())
+            .finish()
+    }
+}
+
+fn dot_label(id: usize, payload: Option<String>) -> String {
+    let label = match payload {
+        Some(payload) => format!("{id}: {payload}"),
+        None => id.to_string(),
+    };
+    let mut escaped = String::with_capacity(label.len());
+    for ch in label.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            ch => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+pub(crate) fn render_dot<N, E>(
+    nodes: impl Iterator<Item = Result<Node<N>, crate::GraphError>>,
+    edges: impl Iterator<Item = Result<Edge<E>, crate::GraphError>>,
+    node_payload: impl Fn(&N) -> Option<String>,
+    edge_payload: impl Fn(&E) -> Option<String>,
+) -> Result<Dot, crate::GraphError> {
+    use std::fmt::Write;
+
+    let mut output = String::from("digraph {\n");
+    for node in nodes {
+        let node = node?;
+        let label = dot_label(node.id.0, node_payload(&node.payload));
+        writeln!(output, "    n{} [label=\"{label}\"];", node.id.0).unwrap();
+    }
+    for edge in edges {
+        let edge = edge?;
+        let label = dot_label(edge.id.0, edge_payload(&edge.payload));
+        writeln!(
+            output,
+            "    n{} -> n{} [label=\"{label}\"];",
+            edge.source.0, edge.destination.0
+        )
+        .unwrap();
+    }
+    output.push_str("}\n");
+    Ok(Dot(output))
+}
+
+impl Graph {
+    /// Render DOT labels with IDs and Arrow payloads.
+    ///
+    /// Returns an error if a payload cannot be read.
+    pub fn dot(&self) -> Result<Dot, crate::GraphError> {
+        render_dot(
+            self.nodes(),
+            self.edges(),
+            |row| (!row.schema().fields().is_empty()).then(|| format!("{row:?}")),
+            |row| (!row.schema().fields().is_empty()).then(|| format!("{row:?}")),
+        )
+    }
 }
 
 impl<T> Graph<T> {
@@ -53,22 +174,79 @@ impl<T> Graph<T> {
     }
 }
 
+/// Input rows accepted by [`Graph::from_parts`].
+#[doc(hidden)]
+pub trait GraphRows<E>: Sized {
+    /// Graph produced for these row types.
+    type Output;
+    #[doc(hidden)]
+    type Node;
+    #[doc(hidden)]
+    type Edge;
+    /// Build the graph from its node and edge rows.
+    fn build(
+        nodes: impl IntoIterator<Item = Self>,
+        edges: impl IntoIterator<Item = E>,
+    ) -> Result<Self::Output, crate::GraphError>;
+}
+
+impl<I: Into<NodeId>> GraphRows<(I, I)> for () {
+    type Output = Graph;
+    type Node = ();
+    type Edge = ();
+
+    fn build(
+        nodes: impl IntoIterator<Item = ()>,
+        edges: impl IntoIterator<Item = (I, I)>,
+    ) -> Result<Self::Output, crate::GraphError> {
+        Graph::from_topology_internal(
+            nodes.into_iter().enumerate().map(|(id, ())| NodeId(id)),
+            edges
+                .into_iter()
+                .enumerate()
+                .map(|(id, (src, dest))| (NodeId(id), src.into(), dest.into())),
+        )
+    }
+}
+
+impl<I: Into<NodeId>, N, E> GraphRows<(I, I, E)> for N {
+    type Output = Graph<crate::native::Native<'static, crate::native::InMemoryPayloads<N, E>>>;
+    type Node = N;
+    type Edge = E;
+
+    fn build(
+        nodes: impl IntoIterator<Item = N>,
+        edges: impl IntoIterator<Item = (I, I, E)>,
+    ) -> Result<Self::Output, crate::GraphError> {
+        Graph::from_parts_typed(nodes, edges)
+    }
+}
+
 impl Graph {
-    /// Builds a directed graph from node IDs and `(edge_id, source, destination)` tuples.
+    /// Build a graph whose node and edge IDs are their positions in the input.
     ///
-    /// Include every endpoint in `nodes`, along with any isolated nodes. IDs
-    /// must be unique within each collection and use the same type throughout
-    /// (`u64` or strings). Parallel edges and self-loops are supported.
-    /// Node and edge order follow the input iterators.
+    /// Use unit node rows and `(source, destination)` edges for topology only,
+    /// or node payloads and `(source, destination, payload)` edges for a typed graph.
     ///
     /// ```
-    /// use rxgraph::{Graph, GraphId};
-    ///
-    /// let graph = Graph::from_topology(["a", "b", "c"], [("ab", "a", "b")])?;
-    /// assert_eq!(graph.shortest_path("a", "b")?, Some(vec![GraphId::Str("a"), GraphId::Str("b")]));
+    /// use rxgraph::{Graph, NodeId};
+    /// let topology = Graph::from_parts([(), ()], [(NodeId(0), NodeId(1))])?;
+    /// assert_eq!(topology.shortest_path(NodeId(0), NodeId(1))?, Some(vec![NodeId(0), NodeId(1)]));
+    /// let typed = Graph::from_parts([10, 20], [(NodeId(0), NodeId(1), 5)])?;
+    /// assert_eq!(*typed.nodes().next().unwrap()?.payload, 10);
     /// # Ok::<(), rxgraph::GraphError>(())
     /// ```
-    pub fn from_topology<'id, I: Into<GraphId<'id>>>(
+    pub fn from_parts<N, E>(
+        nodes: impl IntoIterator<Item = N>,
+        edges: impl IntoIterator<Item = E>,
+    ) -> Result<N::Output, crate::GraphError>
+    where
+        N: GraphRows<E>,
+    {
+        N::build(nodes, edges)
+    }
+
+    pub(crate) fn from_topology_internal<I: Into<NodeId>>(
         nodes: impl IntoIterator<Item = I>,
         edges: impl IntoIterator<Item = (I, I, I)>,
     ) -> Result<Self, crate::GraphError> {
@@ -87,8 +265,8 @@ impl Graph {
     /// - nodes: `id`
     /// - edges: `id`, `src`, `dest`
     ///
-    /// All identity columns must be uniformly `UInt64` or uniformly string.
-    /// Additional columns remain available to traversal DSL expressions.
+    /// Identity columns must be `UInt64` graph-local row IDs.
+    /// Additional columns remain available to kernel access.
     pub fn from_arrow(nodes: RecordBatch, edges: RecordBatch) -> Result<Self, crate::GraphError> {
         Ok(Self {
             repo: Arc::new(
@@ -149,57 +327,52 @@ impl<T> Graph<T> {
         self.repo.edge_count()
     }
 
-    /// Resolves an external graph ID to the dense internal node ID used by
-    /// traversal contexts and reachability indexes.
-    pub fn internal_node_id(&self, id: impl Into<OwnedGraphId>) -> Option<NodeId> {
-        self.repo.internal_node(id.into().as_ref())
-    }
-
-    /// Topology-only breadth-first traversal from an external node ID.
+    /// Topology-only breadth-first traversal from a node ID.
     pub fn bfs(
         &self,
-        start: impl Into<OwnedGraphId>,
+        start: impl Into<NodeId>,
         max_depth: Option<usize>,
-    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
         let start = start.into();
-        let start = self.required_internal_node(start.as_ref())?;
+        let start = self.required_internal_node(start)?;
         Ok(self
-            .walk_breadth_first(start, max_depth)
-            .into_iter()
-            .map(|node| self.external_node(node))
-            .collect())
+            .repo
+            .external_nodes(self.walk_breadth_first(start, max_depth)))
     }
 
     /// Breadth-first traversal, calling `visit` for each newly discovered node.
-    /// The callback receives the edge's external IDs and destination depth.
+    /// The callback receives the edge's graph-local IDs and destination depth.
     /// Nodes are visited once globally; the starting node has no incoming callback.
-    pub(crate) fn bfs_observe<'graph>(
-        &'graph self,
-        start: impl Into<OwnedGraphId>,
+    pub(crate) fn bfs_observe(
+        &self,
+        start: impl Into<NodeId>,
         max_depth: Option<usize>,
-        mut visit: impl FnMut(crate::traversal::Candidate),
-    ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
+        mut visit: impl FnMut(crate::traversal::Candidate) -> bool,
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
         let start = start.into();
-        let start = self.required_internal_node(start.as_ref())?;
+        let start = self.required_internal_node(start)?;
         let mut seen = vec![false; self.node_count()];
         let mut queue = vec![(start, 0usize)];
         let mut index = 0;
-        seen[start as usize] = true;
-        while let Some(&(node, depth)) = queue.get(index) {
+        seen[usize::from(start)] = true;
+        'traversal: while let Some(&(node, depth)) = queue.get(index) {
             index += 1;
             if max_depth.is_some_and(|limit| depth >= limit) {
                 continue;
             }
             for (edge, dest) in self.repo.outgoing(node) {
-                if !seen[dest as usize] {
-                    seen[dest as usize] = true;
-                    visit(crate::traversal::Candidate {
+                if !seen[usize::from(dest)] {
+                    seen[usize::from(dest)] = true;
+                    let stop = visit(crate::traversal::Candidate {
                         src: node,
                         edge,
                         dest,
                         depth: depth + 1,
                     });
                     queue.push((dest, depth + 1));
+                    if stop {
+                        break 'traversal;
+                    }
                 }
             }
         }
@@ -224,55 +397,58 @@ impl<T> Graph<T> {
         self.materialize_nodes_u64(self.walk_breadth_first(start, max_depth))
     }
 
-    /// Topology-only depth-first traversal from an external node ID.
+    /// Topology-only depth-first traversal from a node ID.
     pub fn dfs(
         &self,
-        start: impl Into<OwnedGraphId>,
+        start: impl Into<NodeId>,
         max_depth: Option<usize>,
-    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
         let start = start.into();
-        let start = self.required_internal_node(start.as_ref())?;
+        let start = self.required_internal_node(start)?;
         Ok(self
-            .walk_depth_first(start, max_depth)
-            .into_iter()
-            .map(|node| self.external_node(node))
-            .collect())
+            .repo
+            .external_nodes(self.walk_depth_first(start, max_depth)))
     }
 
     /// Depth-first traversal, calling `visit` for each newly discovered node.
-    /// The callback receives the edge's external IDs and destination depth.
+    /// The callback receives the edge's graph-local IDs and destination depth.
     /// Nodes are visited once globally; the starting node has no incoming callback.
-    pub(crate) fn dfs_observe<'graph>(
-        &'graph self,
-        start: impl Into<OwnedGraphId>,
+    pub(crate) fn dfs_observe(
+        &self,
+        start: impl Into<NodeId>,
         max_depth: Option<usize>,
-        mut visit: impl FnMut(crate::traversal::Candidate),
-    ) -> Result<Vec<GraphId<'graph>>, crate::GraphError> {
+        mut visit: impl FnMut(crate::traversal::Candidate) -> bool,
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
         let start = start.into();
-        let start = self.required_internal_node(start.as_ref())?;
+        let start = self.required_internal_node(start)?;
         let mut seen = vec![false; self.node_count()];
         let mut stack = vec![(start, 0usize, None)];
         let mut order = Vec::new();
         while let Some((node, depth, incoming)) = stack.pop() {
-            if seen[node as usize] {
+            if seen[usize::from(node)] {
                 continue;
             }
-            seen[node as usize] = true;
-            if let Some((src, edge)) = incoming {
+            seen[usize::from(node)] = true;
+            let stop = if let Some((src, edge)) = incoming {
                 visit(crate::traversal::Candidate {
                     src,
                     edge,
                     dest: node,
                     depth,
-                });
-            }
+                })
+            } else {
+                false
+            };
             order.push(self.external_node(node));
+            if stop {
+                break;
+            }
             if max_depth.is_some_and(|limit| depth >= limit) {
                 continue;
             }
             let (edges, dests) = self.repo.outgoing_slice(node);
             for (&edge, &dest) in edges.iter().zip(dests).rev() {
-                if !seen[dest as usize] {
+                if !seen[usize::from(dest)] {
                     stack.push((dest, depth + 1, Some((node, edge))));
                 }
             }
@@ -300,13 +476,13 @@ impl<T> Graph<T> {
     /// Targets are excluded, even when reachable through a cycle. Duplicate
     /// targets are ignored; missing targets return an error. Uses the cached
     /// incoming CSR without constructing a reversed graph.
-    pub fn ancestors_many<'id, I: Copy + Into<GraphId<'id>>>(
+    pub fn ancestors_many<I: Clone + Into<NodeId>>(
         &self,
         targets: &[I],
-    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
         let targets = targets
             .iter()
-            .map(|&target| self.required_internal_node(target.into()))
+            .map(|target| self.required_internal_node(target.clone().into()))
             .collect::<Result<Vec<_>, crate::GraphError>>()?;
         Ok(self
             .walk_many(targets, true)
@@ -340,13 +516,13 @@ impl<T> Graph<T> {
     ///
     /// Sources are excluded, even when reachable through a cycle. Duplicate
     /// sources are ignored; missing sources return an error. Uses outgoing CSR.
-    pub fn descendants_many<'id, I: Copy + Into<GraphId<'id>>>(
+    pub fn descendants_many<I: Clone + Into<NodeId>>(
         &self,
         sources: &[I],
-    ) -> Result<Vec<GraphId<'_>>, crate::GraphError> {
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
         let sources = sources
             .iter()
-            .map(|&source| self.required_internal_node(source.into()))
+            .map(|source| self.required_internal_node(source.clone().into()))
             .collect::<Result<Vec<_>, crate::GraphError>>()?;
         Ok(self
             .walk_many(sources, false)
@@ -376,38 +552,38 @@ impl<T> Graph<T> {
         self.materialize_nodes_u64(self.walk_many(sources, false))
     }
 
-    /// Shortest unweighted directed path between two external node IDs.
+    /// Shortest unweighted directed path between two node IDs.
     pub fn shortest_path(
         &self,
-        source: impl Into<OwnedGraphId>,
-        target: impl Into<OwnedGraphId>,
-    ) -> Result<Option<Vec<GraphId<'_>>>, crate::GraphError> {
+        source: impl Into<NodeId>,
+        target: impl Into<NodeId>,
+    ) -> Result<Option<Vec<NodeId>>, crate::GraphError> {
         let source = source.into();
         let target = target.into();
-        let source = self.required_internal_node(source.as_ref())?;
-        let target = self.required_internal_node(target.as_ref())?;
+        let source = self.required_internal_node(source)?;
+        let target = self.required_internal_node(target)?;
 
         if source == target {
             return Ok(Some(vec![self.external_node(source)]));
         }
 
         let mut visited = vec![0u8; self.node_count()];
-        let mut parent = vec![None; self.node_count()];
+        let mut parent = vec![NodeIndex::MAX; self.node_count()];
         let mut frontier = vec![source];
         let mut head = 0;
-        visited[source as usize] = 1;
+        visited[usize::from(source)] = 1;
 
         while let Some(&node) = frontier.get(head) {
             head += 1;
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
-                let dest_idx = dest as usize;
+                let dest_idx = usize::from(dest);
                 if visited[dest_idx] != 0 {
                     continue;
                 }
 
                 visited[dest_idx] = 1;
-                parent[dest_idx] = Some(node);
+                parent[dest_idx] = node;
                 if dest == target {
                     return Ok(Some(self.materialize_path(source, target, &parent)));
                 }
@@ -442,16 +618,16 @@ impl<T> Graph<T> {
         }
 
         let mut visited = vec![0u8; self.node_count()];
-        let mut parent = vec![NodeId::MAX; self.node_count()];
+        let mut parent = vec![NodeIndex::MAX; self.node_count()];
         let mut frontier = vec![source];
         let mut head = 0;
-        visited[source as usize] = 1;
+        visited[usize::from(source)] = 1;
 
         while let Some(&node) = frontier.get(head) {
             head += 1;
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
-                let dest_idx = dest as usize;
+                let dest_idx = usize::from(dest);
                 if visited[dest_idx] != 0 {
                     continue;
                 }
@@ -468,23 +644,33 @@ impl<T> Graph<T> {
         Ok(Some(None))
     }
 
-    /// Out-degree per internal node row order.
-    pub fn out_degrees(&self) -> Vec<usize> {
-        self.repo.out_degrees()
+    /// Out-degree for each node, paired with its graph ID in node order.
+    pub fn out_degrees(&self) -> impl ExactSizeIterator<Item = (NodeId, usize)> + '_ {
+        self.degrees_with_ids(self.repo.out_degrees())
     }
 
-    /// In-degree per internal node row order.
-    pub fn in_degrees(&self) -> Vec<usize> {
-        self.repo.in_degrees()
+    /// In-degree for each node, paired with its graph ID in node order.
+    pub fn in_degrees(&self) -> impl ExactSizeIterator<Item = (NodeId, usize)> + '_ {
+        self.degrees_with_ids(self.repo.in_degrees())
     }
 
-    /// In-degree plus out-degree per internal node row order.
-    pub fn degrees(&self) -> Vec<usize> {
-        self.repo.degrees()
+    /// In-degree plus out-degree for each node, paired with its graph ID in node order.
+    pub fn degrees(&self) -> impl ExactSizeIterator<Item = (NodeId, usize)> + '_ {
+        self.degrees_with_ids(self.repo.degrees())
     }
 
-    /// Weakly connected components, materialized as external node IDs.
-    pub fn weakly_connected_components(&self) -> Vec<Vec<GraphId<'_>>> {
+    fn degrees_with_ids(
+        &self,
+        degrees: Vec<usize>,
+    ) -> impl ExactSizeIterator<Item = (NodeId, usize)> + '_ {
+        degrees
+            .into_iter()
+            .enumerate()
+            .map(|(index, degree)| (self.external_node(NodeIndex(index as u32)), degree))
+    }
+
+    /// Weakly connected components, materialized as graph-local node IDs.
+    pub fn weakly_connected_components(&self) -> Vec<Vec<NodeId>> {
         let mut visited = vec![0u8; self.node_count()];
         let mut components = Vec::new();
         // Reused across components to reduce allocations.
@@ -497,7 +683,7 @@ impl<T> Graph<T> {
 
             let mut component = Vec::new();
             frontier.clear();
-            frontier.push(start as NodeId);
+            frontier.push(NodeIndex(start as u32));
             let mut head = 0;
             visited[start] = 1;
 
@@ -506,15 +692,15 @@ impl<T> Graph<T> {
                 component.push(self.external_node(node));
 
                 for (_, dest) in self.repo.outgoing(node) {
-                    if visited[dest as usize] == 0 {
-                        visited[dest as usize] = 1;
+                    if visited[usize::from(dest)] == 0 {
+                        visited[usize::from(dest)] = 1;
                         frontier.push(dest);
                     }
                 }
 
                 for src in self.repo.incoming(node) {
-                    if visited[src as usize] == 0 {
-                        visited[src as usize] = 1;
+                    if visited[usize::from(src)] == 0 {
+                        visited[usize::from(src)] = 1;
                         frontier.push(src);
                     }
                 }
@@ -543,29 +729,29 @@ impl<T> Graph<T> {
 
             let mut component = Vec::new();
             frontier.clear();
-            frontier.push(start as NodeId);
+            frontier.push(NodeIndex(start as u32));
             let mut head = 0;
             visited[start] = 1;
 
             while let Some(&node) = frontier.get(head) {
                 head += 1;
                 component.push(if self.repo.is_contiguous_u64() {
-                    node as u64
+                    u64::from(node)
                 } else {
                     self.repo.external_node_u64(node)?
                 });
 
                 let (_, dests) = self.repo.outgoing_slice(node);
                 for &dest in dests {
-                    if visited[dest as usize] == 0 {
-                        visited[dest as usize] = 1;
+                    if visited[usize::from(dest)] == 0 {
+                        visited[usize::from(dest)] = 1;
                         frontier.push(dest);
                     }
                 }
 
                 for src in self.repo.incoming(node) {
-                    if visited[src as usize] == 0 {
-                        visited[src as usize] = 1;
+                    if visited[usize::from(src)] == 0 {
+                        visited[usize::from(src)] = 1;
                         frontier.push(src);
                     }
                 }
@@ -577,28 +763,38 @@ impl<T> Graph<T> {
         Some(components)
     }
 
-    fn required_internal_node(&self, external: GraphId<'_>) -> Result<NodeId, crate::GraphError> {
-        self.repo
-            .internal_node(external)
-            .ok_or_else(|| anyhow!("node id {external} is not present in the graph").into())
+    pub(crate) fn resolve_node(&self, node: NodeId) -> Option<NodeIndex> {
+        self.repo.internal_node(node)
     }
 
-    fn external_node(&self, node: NodeId) -> GraphId<'_> {
+    pub(crate) fn resolve_edge(&self, edge: EdgeId) -> Option<EdgeIndex> {
+        self.repo.internal_edge(edge)
+    }
+
+    fn required_internal_node(&self, node: NodeId) -> Result<NodeIndex, crate::GraphError> {
+        self.resolve_node(node)
+            .ok_or_else(|| anyhow!("node id {node} is not present in the graph").into())
+    }
+
+    fn external_node(&self, node: NodeIndex) -> NodeId {
         self.repo
             .external_node(node)
-            .expect("internal node must map to external id")
+            .expect("node index must be in range")
     }
 
     #[cfg(any(feature = "python", test))]
     fn materialize_nodes_u64(
         &self,
-        nodes: Vec<NodeId>,
+        nodes: Vec<NodeIndex>,
     ) -> Result<Option<Vec<u64>>, crate::GraphError> {
         self.materialize_nodes_u64_slice(&nodes).map(Some)
     }
 
     #[cfg(any(feature = "python", test))]
-    fn materialize_nodes_u64_slice(&self, nodes: &[NodeId]) -> Result<Vec<u64>, crate::GraphError> {
+    fn materialize_nodes_u64_slice(
+        &self,
+        nodes: &[NodeIndex],
+    ) -> Result<Vec<u64>, crate::GraphError> {
         nodes
             .iter()
             .map(|&node| self.node_to_u64(node))
@@ -606,9 +802,9 @@ impl<T> Graph<T> {
     }
 
     #[cfg(any(feature = "python", test))]
-    fn node_to_u64(&self, node: NodeId) -> Result<u64, crate::GraphError> {
+    fn node_to_u64(&self, node: NodeIndex) -> Result<u64, crate::GraphError> {
         if self.repo.is_contiguous_u64() {
-            return Ok(node as u64);
+            return Ok(u64::from(node));
         }
         self.repo
             .external_node_u64(node)
@@ -616,7 +812,7 @@ impl<T> Graph<T> {
             .map_err(Into::into)
     }
 
-    fn walk_breadth_first(&self, start: NodeId, max_depth: Option<usize>) -> Vec<NodeId> {
+    fn walk_breadth_first(&self, start: NodeIndex, max_depth: Option<usize>) -> Vec<NodeIndex> {
         if max_depth.is_none() {
             return self.walk_breadth_first_unbounded(start);
         }
@@ -625,7 +821,7 @@ impl<T> Graph<T> {
         let mut order = Vec::new();
         let mut frontier = vec![(start, 0usize)];
         let mut head = 0;
-        visited[start as usize] = 1;
+        visited[usize::from(start)] = 1;
 
         while let Some(&(node, depth)) = frontier.get(head) {
             head += 1;
@@ -635,8 +831,8 @@ impl<T> Graph<T> {
             }
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
-                if visited[dest as usize] == 0 {
-                    visited[dest as usize] = 1;
+                if visited[usize::from(dest)] == 0 {
+                    visited[usize::from(dest)] = 1;
                     frontier.push((dest, depth + 1));
                 }
             }
@@ -645,19 +841,19 @@ impl<T> Graph<T> {
         order
     }
 
-    fn walk_breadth_first_unbounded(&self, start: NodeId) -> Vec<NodeId> {
+    fn walk_breadth_first_unbounded(&self, start: NodeIndex) -> Vec<NodeIndex> {
         let mut visited = vec![0u8; self.node_count()];
         let mut frontier = Vec::with_capacity(self.node_count().min(1024));
         let mut head = 0;
         frontier.push(start);
-        visited[start as usize] = 1;
+        visited[usize::from(start)] = 1;
 
         while let Some(&node) = frontier.get(head) {
             head += 1;
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
-                if visited[dest as usize] == 0 {
-                    visited[dest as usize] = 1;
+                if visited[usize::from(dest)] == 0 {
+                    visited[usize::from(dest)] = 1;
                     frontier.push(dest);
                 }
             }
@@ -666,15 +862,15 @@ impl<T> Graph<T> {
         frontier
     }
 
-    fn walk_many(&self, seeds: Vec<NodeId>, incoming: bool) -> Vec<NodeId> {
+    fn walk_many(&self, seeds: Vec<NodeIndex>, incoming: bool) -> Vec<NodeIndex> {
         if seeds.is_empty() {
             return Vec::new();
         }
         let mut visited = vec![false; self.node_count()];
         let mut frontier = Vec::new();
         for seed in seeds {
-            if !visited[seed as usize] {
-                visited[seed as usize] = true;
+            if !visited[usize::from(seed)] {
+                visited[usize::from(seed)] = true;
                 frontier.push(seed);
             }
         }
@@ -682,9 +878,9 @@ impl<T> Graph<T> {
         let mut head = 0;
         while let Some(&node) = frontier.get(head) {
             head += 1;
-            let mut visit = |neighbor: NodeId| {
-                if !visited[neighbor as usize] {
-                    visited[neighbor as usize] = true;
+            let mut visit = |neighbor: NodeIndex| {
+                if !visited[usize::from(neighbor)] {
+                    visited[usize::from(neighbor)] = true;
                     frontier.push(neighbor);
                 }
             };
@@ -702,16 +898,34 @@ impl<T> Graph<T> {
         frontier
     }
 
-    fn walk_depth_first(&self, start: NodeId, max_depth: Option<usize>) -> Vec<NodeId> {
+    fn walk_depth_first(&self, start: NodeIndex, max_depth: Option<usize>) -> Vec<NodeIndex> {
+        if max_depth.is_none() {
+            let mut visited = vec![0u8; self.node_count()];
+            let mut order = Vec::new();
+            let mut stack = vec![start];
+            while let Some(node) = stack.pop() {
+                if visited[usize::from(node)] != 0 {
+                    continue;
+                }
+                visited[usize::from(node)] = 1;
+                order.push(node);
+                for &dest in self.repo.outgoing_slice(node).1.iter().rev() {
+                    if visited[usize::from(dest)] == 0 {
+                        stack.push(dest);
+                    }
+                }
+            }
+            return order;
+        }
         let mut visited = vec![0u8; self.node_count()];
         let mut order = Vec::new();
         let mut stack = vec![(start, 0usize)];
 
         while let Some((node, depth)) = stack.pop() {
-            if visited[node as usize] != 0 {
+            if visited[usize::from(node)] != 0 {
                 continue;
             }
-            visited[node as usize] = 1;
+            visited[usize::from(node)] = 1;
             order.push(node);
             if max_depth.is_some_and(|max| depth >= max) {
                 continue;
@@ -719,7 +933,7 @@ impl<T> Graph<T> {
 
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests.iter().rev() {
-                if visited[dest as usize] == 0 {
+                if visited[usize::from(dest)] == 0 {
                     stack.push((dest, depth + 1));
                 }
             }
@@ -730,16 +944,16 @@ impl<T> Graph<T> {
 
     fn materialize_path(
         &self,
-        source: NodeId,
-        target: NodeId,
-        parent: &[Option<NodeId>],
-    ) -> Vec<GraphId<'_>> {
+        source: NodeIndex,
+        target: NodeIndex,
+        parent: &[NodeIndex],
+    ) -> Vec<NodeId> {
         let mut path = Vec::new();
         let mut node = target;
 
         while node != source {
             path.push(self.external_node(node));
-            node = parent[node as usize].expect("target has a parent chain");
+            node = parent[usize::from(node)];
         }
         path.push(self.external_node(source));
         path.reverse();
@@ -749,26 +963,26 @@ impl<T> Graph<T> {
     #[cfg(feature = "python")]
     fn materialize_path_u64(
         &self,
-        source: NodeId,
-        target: NodeId,
-        parent: &[NodeId],
+        source: NodeIndex,
+        target: NodeIndex,
+        parent: &[NodeIndex],
     ) -> Result<Option<Vec<u64>>, crate::GraphError> {
         let mut path = Vec::new();
         let mut node = target;
 
         while node != source {
             path.push(if self.repo.is_contiguous_u64() {
-                node as u64
+                u64::from(node)
             } else {
                 self.repo
                     .external_node_u64(node)
                     .context("internal node must map to u64 id")?
             });
-            node = parent[node as usize];
-            debug_assert_ne!(node, NodeId::MAX);
+            node = parent[usize::from(node)];
+            debug_assert_ne!(node, NodeIndex::MAX);
         }
         path.push(if self.repo.is_contiguous_u64() {
-            source as u64
+            u64::from(source)
         } else {
             self.repo
                 .external_node_u64(source)
@@ -781,38 +995,28 @@ impl<T> Graph<T> {
 
 #[cfg(test)]
 mod tests {
-    use arrow::array::record_batch;
-
     use super::*;
     use crate::graph::repo::{EDGE_DEST_COL, EDGE_SRC_COL, ID_COL};
+    use arrow::array::record_batch;
 
     #[test]
     fn multi_source_reachability_uses_bfs_and_excludes_seeds() {
-        let nodes = record_batch!((ID_COL, UInt64, [10, 20, 30, 40, 50, 60, 70])).unwrap();
+        let nodes = record_batch!((ID_COL, UInt64, [0, 1, 2, 3, 4, 5, 6])).unwrap();
         let edges = record_batch!(
-            (ID_COL, UInt64, [1, 2, 3, 4, 5, 6, 7, 8]),
-            (EDGE_SRC_COL, UInt64, [10, 10, 10, 20, 30, 40, 40, 60]),
-            (EDGE_DEST_COL, UInt64, [20, 20, 30, 40, 40, 20, 40, 70])
+            (ID_COL, UInt64, [0, 1, 2, 3, 4, 5, 6, 7]),
+            (EDGE_SRC_COL, UInt64, [0, 0, 0, 1, 2, 3, 3, 5]),
+            (EDGE_DEST_COL, UInt64, [1, 1, 2, 3, 3, 1, 3, 6])
         )
         .unwrap();
-        let graph = Graph::from_arrow(nodes, edges).unwrap();
-
+        let graph = Graph::<()>::from_arrow(nodes, edges).unwrap();
         for (seeds, ancestors, descendants) in [
-            (vec![40, 70, 40], vec![20, 30, 60, 10], vec![20]),
-            (vec![10, 30, 10], vec![], vec![20, 40]),
-            (vec![20], vec![10, 40, 30], vec![40]),
-            (vec![50], vec![], vec![]),
+            (vec![3, 6, 3], vec![1, 2, 5, 0], vec![1]),
+            (vec![0, 2, 0], vec![], vec![1, 3]),
+            (vec![1], vec![0, 3, 2], vec![3]),
+            (vec![4], vec![], vec![]),
             (vec![], vec![], vec![]),
         ] {
-            let ids: Vec<_> = seeds.iter().copied().map(GraphId::U64).collect();
-            assert_eq!(
-                graph.ancestors_many(&seeds).unwrap(),
-                graph.ancestors_many(&ids).unwrap()
-            );
-            assert_eq!(
-                graph.descendants_many(&seeds).unwrap(),
-                graph.descendants_many(&ids).unwrap()
-            );
+            let ids: Vec<_> = seeds.iter().map(|&id| NodeId(id as usize)).collect();
             assert_eq!(
                 graph.ancestors_many_u64(&seeds).unwrap(),
                 Some(ancestors.clone())
@@ -823,55 +1027,36 @@ mod tests {
             );
             assert_eq!(
                 graph.ancestors_many(&ids).unwrap(),
-                ancestors.into_iter().map(GraphId::U64).collect::<Vec<_>>()
+                ancestors
+                    .into_iter()
+                    .map(|id| NodeId(id as usize))
+                    .collect::<Vec<_>>()
             );
             assert_eq!(
                 graph.descendants_many(&ids).unwrap(),
                 descendants
                     .into_iter()
-                    .map(GraphId::U64)
+                    .map(|id| NodeId(id as usize))
                     .collect::<Vec<_>>()
             );
         }
-        assert_eq!(graph.ancestors_many_u64(&[40, 99]).unwrap(), None);
-        assert_eq!(graph.descendants_many_u64(&[10, 99]).unwrap(), None);
-        assert!(graph.ancestors_many(&[GraphId::U64(99)]).is_err());
-        assert!(graph.descendants_many(&[GraphId::U64(99)]).is_err());
+        assert_eq!(graph.ancestors_many_u64(&[3, 99]).unwrap(), None);
+        assert_eq!(graph.descendants_many_u64(&[0, 99]).unwrap(), None);
+        assert!(graph.ancestors_many(&[NodeId(99)]).is_err());
+        assert!(graph.descendants_many(&[NodeId(99)]).is_err());
     }
 
     #[test]
-    fn multi_source_reachability_supports_string_ids() {
-        let nodes = record_batch!((ID_COL, Utf8, ["a", "b", "c", "d"])).unwrap();
-        let edges = record_batch!(
-            (ID_COL, Utf8, ["ab", "bc", "cd"]),
-            (EDGE_SRC_COL, Utf8, ["a", "b", "c"]),
-            (EDGE_DEST_COL, Utf8, ["b", "c", "d"])
-        )
-        .unwrap();
-        let graph = Graph::from_arrow(nodes, edges).unwrap();
+    fn multi_source_reachability_handles_overlapping_sources() {
+        let graph = Graph::<()>::from_parts([(), (), (), ()], [(0_usize, 1_usize), (1, 2), (2, 3)])
+            .unwrap();
         assert_eq!(
-            graph.ancestors_many(&["c", "d"]).unwrap(),
-            vec![GraphId::Str("b"), GraphId::Str("a")]
+            graph.ancestors_many(&[NodeId(2), NodeId(3)]).unwrap(),
+            vec![NodeId(1), NodeId(0)]
         );
         assert_eq!(
-            graph.descendants_many(&["b", "a"]).unwrap(),
-            vec![GraphId::Str("c"), GraphId::Str("d")]
+            graph.descendants_many(&[NodeId(1), NodeId(0)]).unwrap(),
+            vec![NodeId(2), NodeId(3)]
         );
-        assert_eq!(
-            graph
-                .ancestors_many(&[GraphId::Str("c"), GraphId::Str("d")])
-                .unwrap(),
-            vec![GraphId::Str("b"), GraphId::Str("a")]
-        );
-        assert_eq!(
-            graph
-                .descendants_many(&[GraphId::Str("b"), GraphId::Str("a")])
-                .unwrap(),
-            vec![GraphId::Str("c"), GraphId::Str("d")]
-        );
-        assert_eq!(graph.ancestors_many_u64(&[]).unwrap(), None);
-        assert_eq!(graph.descendants_many_u64(&[]).unwrap(), None);
-        assert!(graph.ancestors_many(&[GraphId::Str("missing")]).is_err());
-        assert!(graph.descendants_many(&[GraphId::Str("missing")]).is_err());
     }
 }

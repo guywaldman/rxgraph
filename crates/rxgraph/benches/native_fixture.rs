@@ -5,6 +5,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use rxgraph::ColumnarGraph;
 use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
 use rxgraph::plugin::{ColumnarKernel as Kernel, EdgeField};
 use rxgraph::{
@@ -30,7 +31,7 @@ pub(crate) struct Budget {
 }
 impl Kernel for Budget {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(self.initial())
     }
     fn transition(
@@ -51,14 +52,14 @@ impl Budget {
             history: if self.large { vec![7; 256] } else { vec![] },
         }
     }
-    fn step(&self, old: &State, cost: u64, dest: Option<GraphId<'_>>) -> Transition<State> {
+    fn step(&self, old: &State, cost: u64, dest: NodeId) -> Transition<State> {
         let spent = old.spent + cost;
         if spent > self.budget {
             return Transition::Reject;
         }
         let mut state = old.clone();
         state.spent = spent;
-        if dest == Some(GraphId::U64(self.target)) {
+        if dest == NodeId(self.target as usize) {
             Transition::Complete(state)
         } else {
             Transition::Continue(state)
@@ -91,7 +92,7 @@ impl native::Kernel for Budget {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), Cost, State>,
     ) -> Result<Transition<State>, Self::Error> {
-        Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_external_id()?))
+        Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_id()))
     }
 }
 fn table(names: &[&str], columns: Vec<Vec<u64>>) -> RecordBatch {
@@ -113,7 +114,7 @@ fn table(names: &[&str], columns: Vec<Vec<u64>>) -> RecordBatch {
 pub(crate) struct Case<'a> {
     pub name: String,
     pub mode: &'a str,
-    pub graph: &'a Arc<Graph>,
+    pub graph: &'a Arc<ColumnarGraph>,
     pub kernel: &'a Budget,
     pub typed: &'a dyn RunTypedKernel,
     pub cache: &'a TypedPayloadCache,
@@ -202,7 +203,7 @@ pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> AnyResult<()>) -> 
                 "typed-lazy",
             ] {
                 let run = SearchOptions {
-                    start_nodes: (0..starts).map(|i| (i * depth).into()).collect(),
+                    start_nodes: (0..starts).map(|i| NodeId((i * depth) as usize)).collect(),
                     max_depth: Some(depth as usize),
                     max_paths: if name == "first" { Some(1) } else { None },
                     strategy,

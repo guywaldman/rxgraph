@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{FirstResult, GraphStore, Kernel, NativeSearchStream, OutgoingEdge, SearchResult};
-use crate::{EdgeId, GraphError, GraphId, NodeId, SearchError, SearchOptions};
+use crate::{EdgeId, EdgeIndex, GraphError, NodeId, NodeIndex, SearchError, SearchOptions};
 
 /// A graph whose outgoing edges are generated as nodes are reached.
 ///
@@ -28,7 +28,7 @@ use crate::{EdgeId, GraphError, GraphId, NodeId, SearchError, SearchOptions};
 pub struct ImplicitGraph<N, E, F> {
     nodes: StableRows<Node<N>>,
     edges: StableRows<E>,
-    ids: RefCell<HashMap<N, NodeId>>,
+    ids: RefCell<HashMap<N, NodeIndex>>,
     neighbors: F,
 }
 
@@ -85,18 +85,21 @@ where
         }
         options.start_nodes = starts
             .into_iter()
-            .map(|node| self.intern(node).map(|id| u64::from(id).into()))
+            .map(|node| self.intern(node).map(Into::into))
             .collect::<Result<_, _>>()?;
         options.parallel = false;
         Ok(options)
     }
 
-    fn intern(&self, payload: N) -> Result<NodeId, GraphError> {
+    fn intern(&self, payload: N) -> Result<NodeIndex, GraphError> {
         let mut ids = self.ids.borrow_mut();
         if let Some(&id) = ids.get(&payload) {
             return Ok(id);
         }
-        let id = NodeId::try_from(ids.len()).map_err(GraphError::new)?;
+        let id = NodeIndex::try_from(ids.len()).map_err(GraphError::new)?;
+        if id == NodeIndex::MAX {
+            return Err(GraphError::message("too many nodes for u32 internal IDs"));
+        }
         self.nodes.push(Node {
             payload: payload.clone(),
             outgoing: OnceCell::new(),
@@ -186,32 +189,29 @@ where
     type Node = N;
     type Edge = E;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> Result<Option<NodeId>, GraphError> {
-        Ok(match external {
-            GraphId::U64(id) => NodeId::try_from(id)
-                .ok()
-                .filter(|&id| self.nodes.get(id).is_some()),
-            _ => None,
-        })
+    fn contains_node(&self, id: NodeId) -> Result<bool, GraphError> {
+        Ok(u32::try_from(id.0)
+            .ok()
+            .is_some_and(|index| self.nodes.get(index).is_some()))
     }
 
     fn node(&self, id: NodeId) -> Result<&N, GraphError> {
         self.nodes
-            .get(id)
+            .get(u32::try_from(id.0).map_err(GraphError::new)?)
             .map(|node| &node.payload)
             .ok_or_else(|| GraphError::message(format!("unknown node {id}")))
     }
 
     fn edge(&self, id: EdgeId) -> Result<&E, GraphError> {
         self.edges
-            .get(id)
+            .get(u32::try_from(id.0).map_err(GraphError::new)?)
             .ok_or_else(|| GraphError::message(format!("unknown edge {id}")))
     }
 
     fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge], GraphError> {
         let node = self
             .nodes
-            .get(src)
+            .get(u32::try_from(src.0).map_err(GraphError::new)?)
             .ok_or_else(|| GraphError::message(format!("unknown node {src}")))?;
         if let Some(edges) = node.outgoing.get() {
             return Ok(edges);
@@ -220,9 +220,12 @@ where
         let mut outgoing = Vec::with_capacity(generated.len());
         for (destination, payload) in generated {
             let dest = self.intern(destination)?;
-            let edge = EdgeId::try_from(self.edges.len()).map_err(GraphError::new)?;
+            let edge = EdgeIndex::try_from(self.edges.len()).map_err(GraphError::new)?;
             self.edges.push(payload);
-            outgoing.push(OutgoingEdge { edge, dest });
+            outgoing.push(OutgoingEdge {
+                edge: edge.into(),
+                dest: dest.into(),
+            });
         }
         Ok(node.outgoing.get_or_init(|| outgoing))
     }

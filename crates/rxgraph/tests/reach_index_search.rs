@@ -1,3 +1,4 @@
+use rxgraph::ColumnarGraph;
 use std::result::Result;
 use std::{
     borrow::Cow,
@@ -12,7 +13,7 @@ use rxgraph::{
     plugin::ColumnarTargetCtx as TargetCtx,
 };
 
-fn graph() -> AnyResult<Graph> {
+fn graph() -> AnyResult<ColumnarGraph> {
     Ok(Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4, 5, 6, 7]))?,
         record_batch!(
@@ -34,7 +35,7 @@ struct KernelForGroup<'a> {
 impl Kernel for KernelForGroup<'_> {
     type State = usize;
 
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<usize, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<usize, rxgraph::GraphError> {
         Ok(0)
     }
 
@@ -43,11 +44,11 @@ impl Kernel for KernelForGroup<'_> {
         cx: &EdgeCtx<'_, usize>,
     ) -> Result<Transition<usize>, rxgraph::GraphError> {
         self.transitions.fetch_add(1, Ordering::Relaxed);
-        if cx.edge() == 2 {
+        if cx.edge_id() == NodeId(2) {
             return Ok(Transition::Reject);
         }
         let state = cx.state() + 1;
-        Ok(if cx.dest() == self.target {
+        Ok(if cx.dest_id() == self.target {
             Transition::Complete(state)
         } else {
             Transition::Continue(state)
@@ -66,7 +67,7 @@ impl Kernel for KernelForGroup<'_> {
                 Ok(Some(Cow::Borrowed(self.index.targets(graph, self.group)?)))
             }
             TargetCtx::Edge { edge, .. } => {
-                if edge.reaches(self.index, self.group, edge.dest())? {
+                if edge.reaches(self.index, self.group, edge.dest_id())? {
                     Ok(None)
                 } else {
                     Ok(Some(Cow::Borrowed(&[])))
@@ -83,9 +84,9 @@ impl Kernel for KernelForGroup<'_> {
 #[test]
 fn filtered_index_reused_across_searches_and_rejects_another_graph() -> AnyResult<()> {
     let graph = graph()?;
-    let skip = |edge| edge == 2;
+    let skip = |edge| edge == NodeId(2);
     let groups = (0..12)
-        .map(|group| (group, vec![if group % 2 == 0 { 4 } else { 7 }]))
+        .map(|group| (group, vec![NodeId(if group % 2 == 0 { 4 } else { 7 })]))
         .collect();
     let index = graph.reach_index(ReachSpec {
         sets: groups,
@@ -99,7 +100,7 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> AnyResul
     ] {
         for (group, target) in [(0, 4), (1, 7), (10, 4), (11, 7)] {
             let run = SearchOptions {
-                start_nodes: vec![0u64.into()],
+                start_nodes: vec![NodeId(0)],
                 strategy,
                 parallel: false,
                 ..Default::default()
@@ -107,7 +108,7 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> AnyResul
             let make_kernel = |prune| KernelForGroup {
                 index: &index,
                 group,
-                target,
+                target: NodeId(target),
                 prune,
                 transitions: &counter,
             };
@@ -133,12 +134,12 @@ fn filtered_index_reused_across_searches_and_rejects_another_graph() -> AnyResul
         KernelForGroup {
             index: &index,
             group: 0,
-            target: 4,
+            target: NodeId(4),
             prune: true,
             transitions: &counter,
         },
         SearchOptions {
-            start_nodes: vec![0u64.into()],
+            start_nodes: vec![NodeId(0)],
             parallel: false,
             ..Default::default()
         }

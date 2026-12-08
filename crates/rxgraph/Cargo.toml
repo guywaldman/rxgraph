@@ -33,7 +33,6 @@ pyo3-arrow = { workspace = true, optional = true }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-smallvec.workspace = true
 
 [features]
 # Exposes the PyO3 binding layer (`register`, the `plugin!` macro, and pyclasses)
@@ -43,6 +42,7 @@ python = ["dep:pyo3", "dep:pyo3-arrow"]
 
 [dev-dependencies]
 criterion.workspace = true
+petgraph = "=0.8.3"
 pretty_assertions.workspace = true
 stats_alloc.workspace = true
 
@@ -72,4 +72,20 @@ harness = false
 
 [[bench]]
 name = "native_allocations"
+harness = false
+
+[[bench]]
+name = "petgraph_comparison"
+harness = false
+
+[[bench]]
+name = "petgraph_memory"
+harness = false
+
+[[bench]]
+name = "batch_mutation"
+harness = false
+
+[[bench]]
+name = "adversarial_build"
 harness = false

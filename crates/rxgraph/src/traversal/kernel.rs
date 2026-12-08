@@ -5,7 +5,7 @@
 //!
 //! The engine ([`Graph::search`](crate::Graph::search)) is generic
 //! over `K: Kernel`, so a kernel's per-edge calls are statically dispatched -
-//! there is no per-edge vtable. The DSL is implemented as just another kernel
+//! there is no per-edge vtable.
 //! (see `impl Kernel for BoundKernel`).
 //!
 //! [`EdgeCtx`] is the per-edge context handed to a kernel. Its typed payload
@@ -24,9 +24,9 @@ use arrow::{
 use std::result::Result;
 
 use crate::{
-    dsl::{Value, arrow_value::ColumnReader},
-    graph::{EdgeId, Graph, GraphId, NodeId},
+    graph::{EdgeId, EdgeIndex, Graph, NodeId, NodeIndex},
     traversal::Transition,
+    value::{Value, arrow_value::ColumnReader},
 };
 
 mod sealed {
@@ -169,6 +169,13 @@ impl PayloadCache {
         Self::value(&self.edge, batch, col, row)
     }
 
+    fn edge_u64(&self, batch: &RecordBatch, col: &str, row: usize) -> AnyResult<Option<u64>> {
+        Self::read(&self.edge, batch, col, |reader| match reader {
+            ColumnReader::U64(array) => Ok((!array.is_null(row)).then(|| array.value(row))),
+            reader => as_u64(reader.value(row)?),
+        })
+    }
+
     /// Read through the cached reader in place so a hit avoids cloning Arrow arrays.
     fn value(
         map: &RefCell<HashMap<String, ColumnReader>>,
@@ -176,11 +183,20 @@ impl PayloadCache {
         col: &str,
         row: usize,
     ) -> AnyResult<Value> {
+        Self::read(map, batch, col, |reader| reader.value(row))
+    }
+
+    fn read<T>(
+        map: &RefCell<HashMap<String, ColumnReader>>,
+        batch: &RecordBatch,
+        col: &str,
+        read: impl FnOnce(&ColumnReader) -> AnyResult<T>,
+    ) -> AnyResult<T> {
         if let Some(reader) = map.borrow().get(col) {
-            return reader.value(row);
+            return read(reader);
         }
         let reader = ColumnReader::bind(batch, col)?;
-        let result = reader.value(row);
+        let result = read(&reader);
         map.borrow_mut().insert(col.to_string(), reader);
         result
     }
@@ -211,8 +227,8 @@ pub trait Kernel {
     /// remain in the bound. Returned bounds are intersected per path. The hook
     /// must be deterministic and must not rely on its call count or side effects.
     /// The engine may skip transitions on ruled-out prefixes, including their errors.
-    /// IDs are internal node IDs for this graph. A borrowed slice can reuse a
-    /// precomputed target set without allocating or resolving external IDs.
+    /// IDs are graph-local node IDs. A borrowed slice can reuse a precomputed
+    /// target set.
     fn possible_targets<'a>(
         &'a self,
         _cx: &super::targets::TargetCtx<'_, Self::State>,
@@ -234,9 +250,9 @@ pub trait Kernel {
 /// id.
 pub struct EdgeCtx<'a, S> {
     graph: &'a Graph,
-    src: NodeId,
-    dest: NodeId,
-    edge: EdgeId,
+    src: NodeIndex,
+    dest: NodeIndex,
+    edge: EdgeIndex,
     depth: usize,
     state: &'a S,
     cache: &'a PayloadCache,
@@ -274,24 +290,28 @@ impl<'a, S> EdgeCtx<'a, S> {
         &self,
         index: &crate::graph::ReachIndex,
         group: u32,
-        node: NodeId,
+        node: impl Into<NodeId>,
     ) -> Result<bool, crate::GraphError> {
         index.reaches(self.graph, group, node)
     }
 
-    /// Internal id of the edge's source node.
-    pub fn src(&self) -> NodeId {
-        self.src
-    }
-
-    /// Internal id of the edge's destination node.
-    pub fn dest(&self) -> NodeId {
-        self.dest
-    }
-
-    /// Internal id of the current edge.
-    pub fn edge(&self) -> EdgeId {
+    pub(crate) fn edge_index(&self) -> EdgeIndex {
         self.edge
+    }
+
+    /// Source node payload.
+    pub fn src(&self) -> Result<super::ArrowRow<'_>, crate::GraphError> {
+        self.graph.node_at(self.src)
+    }
+
+    /// Destination node payload.
+    pub fn dest(&self) -> Result<super::ArrowRow<'_>, crate::GraphError> {
+        self.graph.node_at(self.dest)
+    }
+
+    /// Current edge payload.
+    pub fn edge(&self) -> Result<super::ArrowRow<'_>, crate::GraphError> {
+        self.graph.edge_at(self.edge)
     }
 
     /// Depth of the destination in this candidate path; the start is depth zero.
@@ -309,7 +329,7 @@ impl<'a, S> EdgeCtx<'a, S> {
     pub fn src_field<T: FieldValue>(&self, field: &NodeField<T>) -> Option<T> {
         field
             .0
-            .read(self.graph.repo.node_batch(), self.src as usize)
+            .read(self.graph.repo.node_batch(), usize::from(self.src))
     }
 
     /// Reads a pre-bound field from the destination node.
@@ -317,7 +337,7 @@ impl<'a, S> EdgeCtx<'a, S> {
     pub fn dest_field<T: FieldValue>(&self, field: &NodeField<T>) -> Option<T> {
         field
             .0
-            .read(self.graph.repo.node_batch(), self.dest as usize)
+            .read(self.graph.repo.node_batch(), usize::from(self.dest))
     }
 
     /// Reads a pre-bound field from the current edge.
@@ -325,42 +345,42 @@ impl<'a, S> EdgeCtx<'a, S> {
     pub fn edge_field<T: FieldValue>(&self, field: &EdgeField<T>) -> Option<T> {
         field
             .0
-            .read(self.graph.repo.edge_batch(), self.edge as usize)
+            .read(self.graph.repo.edge_batch(), usize::from(self.edge))
     }
 
-    /// External id of the source node, if present.
-    pub fn src_id(&self) -> Option<GraphId<'a>> {
-        self.graph.repo.external_node(self.src)
+    /// Graph-local source node ID.
+    pub fn src_id(&self) -> NodeId {
+        self.src.into()
     }
 
-    /// External id of the destination node, if present.
-    pub fn dest_id(&self) -> Option<GraphId<'a>> {
-        self.graph.repo.external_node(self.dest)
+    /// Graph-local destination node ID.
+    pub fn dest_id(&self) -> NodeId {
+        self.dest.into()
     }
 
-    /// External id of the current edge, if present.
-    pub fn edge_id(&self) -> Option<GraphId<'a>> {
-        self.graph.repo.external_edge(self.edge)
+    /// Graph-local edge ID.
+    pub fn edge_id(&self) -> EdgeId {
+        self.edge.into()
     }
 
     /// Reads node payload column `col` for the source node.
     pub fn src_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
-            .node_value(self.graph.repo.node_batch(), col, self.src as usize)
+            .node_value(self.graph.repo.node_batch(), col, usize::from(self.src))
             .map_err(Into::into)
     }
 
     /// Reads node payload column `col` for the destination node.
     pub fn dest_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
-            .node_value(self.graph.repo.node_batch(), col, self.dest as usize)
+            .node_value(self.graph.repo.node_batch(), col, usize::from(self.dest))
             .map_err(Into::into)
     }
 
     /// Reads edge payload column `col` for the current edge.
     pub fn edge_value(&self, col: &str) -> Result<Value, crate::GraphError> {
         self.cache
-            .edge_value(self.graph.repo.edge_batch(), col, self.edge as usize)
+            .edge_value(self.graph.repo.edge_batch(), col, usize::from(self.edge))
             .map_err(Into::into)
     }
 
@@ -369,7 +389,9 @@ impl<'a, S> EdgeCtx<'a, S> {
     /// Coerces from integer/float when lossless; `Ok(None)` if null. Errors on
     /// negative or non-integral values.
     pub fn edge_u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
-        as_u64(self.edge_value(col)?).map_err(Into::into)
+        self.cache
+            .edge_u64(self.graph.repo.edge_batch(), col, usize::from(self.edge))
+            .map_err(Into::into)
     }
 }
 
@@ -410,8 +432,8 @@ mod tests {
         datatypes::{DataType, Field, Schema},
     };
 
-    use super::as_u64;
-    use crate::{Graph, dsl::Value};
+    use super::{PayloadCache, as_u64};
+    use crate::{GraphStorage as Graph, value::Value};
 
     fn field_graph() -> Graph {
         let nodes = RecordBatch::try_new(
@@ -440,7 +462,7 @@ mod tests {
             ],
         )
         .unwrap();
-        Graph::from_arrow(nodes, edges).unwrap()
+        Graph::<()>::from_arrow(nodes, edges).unwrap()
     }
 
     #[test]
@@ -453,6 +475,35 @@ mod tests {
         assert!(as_u64(Value::F64(-1.0)).is_err());
         assert_eq!(as_u64(Value::Null).unwrap(), None);
         assert!(as_u64(Value::Bool(true)).is_err());
+    }
+
+    #[test]
+    fn cached_u64_reads_preserve_nulls_coercion_and_errors() {
+        use arrow::array::{Float64Array, Int64Array};
+        let batch = RecordBatch::try_from_iter(vec![
+            (
+                "u",
+                Arc::new(UInt64Array::from(vec![Some(7), None])) as ArrayRef,
+            ),
+            ("i", Arc::new(Int64Array::from(vec![Some(5), Some(-1)]))),
+            (
+                "f",
+                Arc::new(Float64Array::from(vec![Some(3.0), Some(3.5)])),
+            ),
+            ("b", Arc::new(BooleanArray::from(vec![Some(true), None]))),
+        ])
+        .unwrap();
+        let cache = PayloadCache::new();
+        for _ in 0..2 {
+            assert_eq!(cache.edge_u64(&batch, "u", 0).unwrap(), Some(7));
+            assert_eq!(cache.edge_u64(&batch, "u", 1).unwrap(), None);
+            assert_eq!(cache.edge_u64(&batch, "i", 0).unwrap(), Some(5));
+            assert!(cache.edge_u64(&batch, "i", 1).is_err());
+            assert_eq!(cache.edge_u64(&batch, "f", 0).unwrap(), Some(3));
+            assert!(cache.edge_u64(&batch, "f", 1).is_err());
+            assert!(cache.edge_u64(&batch, "b", 0).is_err());
+            assert!(cache.edge_u64(&batch, "missing", 0).is_err());
+        }
     }
 
     #[test]

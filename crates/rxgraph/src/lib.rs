@@ -2,27 +2,46 @@
 //!
 //! Build a typed graph with [`Graph::from_parts`] or
 //! [`Graph::from_parquet_lazy`] and search it with a [`Kernel`].
-//! Columnar graphs built with [`Graph::from_arrow`] or [`Graph::from_parquet`]
-//! support [`DslKernel`] searches.
+//! Columnar graphs support registered and Rust columnar kernels.
 
 mod arrow;
-mod dsl;
 mod error;
 mod examples;
 mod graph;
 #[cfg(feature = "python")]
 mod python;
 mod traversal;
+mod value;
 
-pub use dsl::{DslExpr, DslKernel, StateRow, Value};
 pub use error::{GraphError, GraphErrorKind, SearchError};
-pub use graph::{EdgeId, Graph, GraphId, NodeId, OwnedGraphId, ReachIndex, ReachSpec};
+#[doc(hidden)]
+pub use graph::Graph as GraphStorage;
+pub use graph::{Dot, Edge, EdgeId, GraphRows, Node, NodeId, ReachIndex, ReachSpec};
+/// An owned graph whose `N` and `E` types are node and edge payloads.
+///
+/// ```
+/// use rxgraph::Graph;
+///
+/// struct Network {
+///     graph: Graph<&'static str, u32>,
+/// }
+///
+/// let network = Network {
+///     graph: Graph::from_parts(["Home", "Airport"], [(0_usize, 1_usize, 12_u32)])?,
+/// };
+/// assert_eq!(network.graph.node_count(), 2);
+/// # Ok::<(), rxgraph::GraphError>(())
+/// ```
+pub type Graph<N = (), E = ()> =
+    GraphStorage<native::Native<'static, native::InMemoryPayloads<N, E>>>;
+/// A topology or Arrow-backed graph.
+pub type ColumnarGraph = GraphStorage<()>;
 pub use traversal::native::{EdgeCtx, ImplicitGraph, Kernel, StartCtx, TargetCtx};
 pub use traversal::{
-    ArrowList, ArrowRow, ArrowStruct, Evaluation, FirstResult, GraphPath, SearchKernel,
-    SearchOptions, SearchResult, SearchStats, SearchTimeout, TargetOptions, Transition,
-    TraversalStrategy, native,
+    ArrowList, ArrowRow, ArrowStruct, Evaluation, FirstResult, GraphPath, SearchOptions,
+    SearchResult, SearchStats, SearchTimeout, TargetOptions, Transition, TraversalStrategy, native,
 };
+pub use value::{StateRow, Value};
 
 /// Registration and columnar payload decoding for Rust kernels exposed to Python.
 pub mod plugin {
@@ -38,3 +57,5 @@ pub mod plugin {
         build_typed_kernel, inventory,
     };
 }
+
+pub(crate) use graph::{EdgeIndex, NodeIndex};

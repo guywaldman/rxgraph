@@ -15,7 +15,10 @@ use std::{
 use ahash::RandomState;
 use anyhow::{Result as AnyResult, anyhow};
 
-use crate::{EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchResult, SearchStats};
+use crate::{
+    EdgeIndex, GraphPath, GraphStorage as Graph, NodeId, NodeIndex, SearchOptions, SearchResult,
+    SearchStats,
+};
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
@@ -100,7 +103,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
             return self.kernel.transition(cx);
         }
         let key = MemoKey::new(
-            cx.edge(),
+            cx.edge_index(),
             cx.depth(),
             self.kernel.state_key(cx.state()),
             &self.hash_builder,
@@ -212,13 +215,13 @@ impl Budget {
 #[derive(Clone, Eq, PartialEq)]
 struct MemoKey<K> {
     hash: u64,
-    edge: EdgeId,
+    edge: EdgeIndex,
     depth: usize,
     state: K,
 }
 
 impl<K: Hash> MemoKey<K> {
-    fn new(edge: EdgeId, depth: usize, state: K, hash_builder: &RandomState) -> Self {
+    fn new(edge: EdgeIndex, depth: usize, state: K, hash_builder: &RandomState) -> Self {
         Self {
             hash: hash_builder.hash_one((edge, depth, &state)),
             edge,
@@ -286,13 +289,13 @@ where
     P: Fn(&K::State) -> AnyResult<K::State>,
 {
     type State = Option<K::State>;
-    type Path = GraphPath<'g, K::State>;
+    type Path = GraphPath<K::State>;
     type Cache = MemoCache<PayloadCache, K::Key, K::State>;
 
-    fn resolve_node(&self, external: GraphId<'_>) -> AnyResult<Option<NodeId>> {
-        self.inner.resolve_node(external)
+    fn node_index(&self, external: NodeId) -> AnyResult<Option<NodeIndex>> {
+        self.inner.node_index(external)
     }
-    fn initial_state(&self, node: NodeId) -> AnyResult<Self::State> {
+    fn initial_state(&self, node: NodeIndex) -> AnyResult<Self::State> {
         self.inner.initial_state(node).map(Some)
     }
     fn dense_node_count(&self) -> Option<usize> {
@@ -301,15 +304,21 @@ where
     fn prefetches_outgoing(&self) -> bool {
         self.inner.prefetches_outgoing()
     }
-    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> AnyResult<()> {
+    fn prefetch_outgoing(&self, nodes: &[NodeIndex]) -> AnyResult<()> {
         self.inner.prefetch_outgoing(nodes)
     }
-    fn out_degree(&self, node: NodeId) -> AnyResult<usize> {
+    fn out_degree(&self, node: NodeIndex) -> AnyResult<usize> {
         self.inner.out_degree(node)
     }
-    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, visit: F) -> AnyResult<()>
+    fn for_each_range<F>(
+        &self,
+        node: NodeIndex,
+        start: usize,
+        end: usize,
+        visit: F,
+    ) -> AnyResult<()>
     where
-        F: FnMut(EdgeId, NodeId) -> AnyResult<bool>,
+        F: FnMut(EdgeIndex, NodeIndex) -> AnyResult<bool>,
     {
         self.inner.for_each_range(node, start, end, visit)
     }
@@ -385,7 +394,7 @@ impl Graph {
         kernel: K,
         run: SearchOptions,
         options: impl Into<MemoOptions>,
-    ) -> Result<SearchResult<'_, K::State>, crate::GraphError>
+    ) -> Result<SearchResult<K::State>, crate::GraphError>
     where
         K::State: Send + Sync,
     {
@@ -473,7 +482,7 @@ impl<'g, K: MemoizableKernel + Sync> Iterator for MemoizedGraphSearchStream<'g, 
 where
     K::State: Send + Sync,
 {
-    type Item = Result<Vec<GraphPath<'g, K::State>>, crate::GraphError>;
+    type Item = Result<Vec<GraphPath<K::State>>, crate::GraphError>;
     fn next(&mut self) -> Option<Self::Item> {
         let adapter = MemoAdapter {
             inner: GraphSearchAdapter {

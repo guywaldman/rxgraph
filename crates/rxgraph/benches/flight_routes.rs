@@ -17,11 +17,12 @@ mod flight_routes {
         }
     }
 
-    pub(super) fn graph() -> rxgraph::Graph {
+    pub(super) fn graph() -> rxgraph::ColumnarGraph {
         workload().graph()
     }
 
-    pub(super) fn kernel() -> rxgraph::DslKernel {
+    pub(super) fn kernel() -> impl rxgraph::plugin::ColumnarKernel<State: Send + Sync> + Clone + Sync
+    {
         workload().kernel()
     }
 

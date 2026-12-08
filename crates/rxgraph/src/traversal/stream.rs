@@ -10,7 +10,7 @@ use super::{
     native::{self, NativeSearchAdapter},
     targets::TargetBackend,
 };
-use crate::{Graph, GraphPath, SearchOptions, SearchStats, StateRow};
+use crate::{GraphPath, GraphStorage as Graph, SearchOptions, SearchStats, StateRow};
 use anyhow::{Result as AnyResult, bail};
 use std::result::Result;
 use std::{marker::PhantomData, sync::Arc};
@@ -70,7 +70,7 @@ impl<'g, K: Kernel + Sync> Iterator for GraphSearchStream<'g, K>
 where
     K::State: Send + Sync,
 {
-    type Item = Result<Vec<GraphPath<'g, K::State>>, crate::GraphError>;
+    type Item = Result<Vec<GraphPath<K::State>>, crate::GraphError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let result = self.cursor.next_batch(
@@ -393,13 +393,13 @@ impl<K: native::Kernel, G: native::GraphStore<Node = K::Node, Edge = K::Edge>> D
     }
 }
 
-pub(crate) fn owned_paths(paths: Vec<GraphPath<'_>>, stats: SearchStats) -> OwnedSearchResult {
+pub(crate) fn owned_paths(paths: Vec<GraphPath>, stats: SearchStats) -> OwnedSearchResult {
     OwnedSearchResult {
         paths: paths
             .into_iter()
             .map(|path| OwnedGraphPath {
-                nodes: path.nodes.into_iter().map(|id| id.into_owned()).collect(),
-                edges: path.edges.into_iter().map(|id| id.into_owned()).collect(),
+                nodes: path.nodes,
+                edges: path.edges,
                 state: path.state,
                 intermediate_states: path.intermediate_states,
             })

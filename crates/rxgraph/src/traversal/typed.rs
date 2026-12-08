@@ -34,8 +34,7 @@ use parquet::arrow::arrow_reader::{
 use rayon::prelude::*;
 
 use crate::{
-    dsl::{StateRow, Value, arrow_value},
-    graph::{EdgeId, Graph, NodeId, OwnedGraphId},
+    graph::{EdgeId, Graph, NodeId, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, TargetOptions,
         engine::RunConfig,
@@ -44,6 +43,7 @@ use crate::{
         stream::SearchCursor,
         timeout::Deadline,
     },
+    value::{StateRow, Value, arrow_value},
 };
 
 /// A projected Arrow row handed to `TryFrom<ArrowRow<'_>>`.
@@ -52,7 +52,95 @@ pub struct ArrowRow<'a> {
     row: usize,
 }
 
+impl std::fmt::Debug for ArrowRow<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut map = f.debug_map();
+        for (field, column) in self
+            .batch
+            .schema_ref()
+            .fields()
+            .iter()
+            .zip(self.batch.columns())
+        {
+            let value = arrow::util::display::array_value_to_string(column.as_ref(), self.row)
+                .unwrap_or_else(|error| format!("<error: {error}>"));
+            map.entry(&field.name(), &value);
+        }
+        map.finish()
+    }
+}
+
+// Row and struct views expose the same typed field reads. The lookup remains
+// statically dispatched, and each view retains its own missing-field behavior.
+macro_rules! field_accessors {
+    ($lookup:ident) => {
+        /// Reads `field` as `u64`, accepting lossless integer coercions.
+        pub fn u64(&self, field: &str) -> Result<Option<u64>, crate::GraphError> {
+            read_u64(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as `i64`, accepting lossless integer coercions.
+        pub fn i64(&self, field: &str) -> Result<Option<i64>, crate::GraphError> {
+            read_i64(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as `f64`.
+        pub fn f64(&self, field: &str) -> Result<Option<f64>, crate::GraphError> {
+            read_f64(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as `bool`.
+        pub fn bool(&self, field: &str) -> Result<Option<bool>, crate::GraphError> {
+            read_bool(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as an owned string.
+        pub fn string(&self, field: &str) -> Result<Option<String>, crate::GraphError> {
+            read_string(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as a value, including nested list and struct values.
+        pub fn value(&self, field: &str) -> Result<Value, crate::GraphError> {
+            arrow_value::array_row_to_value(self.$lookup(field)?.as_ref(), self.row)
+                .map_err(Into::into)
+        }
+
+        /// Reads `field` as a list value.
+        pub fn list(&self, field: &str) -> Result<Option<Vec<Value>>, crate::GraphError> {
+            self.value(field)?.into_list()
+        }
+
+        /// Reads `field` as a typed Arrow list view.
+        pub fn list_items(&self, field: &str) -> Result<Option<ArrowList>, crate::GraphError> {
+            read_list(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as a struct value, preserving Arrow field order.
+        pub fn struct_fields(
+            &self,
+            field: &str,
+        ) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
+            self.value(field)?.into_struct()
+        }
+
+        /// Reads `field` as a typed Arrow struct row view.
+        pub fn struct_(&self, field: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
+            read_struct(self.$lookup(field)?.as_ref(), self.row, field).map_err(Into::into)
+        }
+
+        /// Reads `field` as a custom struct decoded from [`ArrowStruct`].
+        pub fn struct_as<T>(&self, field: &str) -> Result<Option<T>, crate::GraphError>
+        where
+            T: for<'row> TryFrom<ArrowStruct<'row>, Error = crate::GraphError>,
+        {
+            self.struct_(field)?.map(T::try_from).transpose()
+        }
+    };
+}
+
 impl<'a> ArrowRow<'a> {
+    field_accessors!(column);
+
     /// Builds a row view over `batch[row]`.
     pub fn new(batch: &'a RecordBatch, row: usize) -> Self {
         Self { batch, row }
@@ -68,32 +156,12 @@ impl<'a> ArrowRow<'a> {
         self.batch.schema_ref()
     }
 
-    /// Reads `col` as `u64`, accepting lossless integer coercions.
-    pub fn u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
-        read_u64(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
     /// Reads `col` as `u64`; absent or null columns return `None`.
     pub fn opt_u64(&self, col: &str) -> Result<Option<u64>, crate::GraphError> {
         match self.optional_column(col) {
             Some(array) => read_u64(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
-    }
-
-    /// Reads `col` as `i64`, accepting lossless integer coercions.
-    pub fn i64(&self, col: &str) -> Result<Option<i64>, crate::GraphError> {
-        read_i64(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
-    /// Reads `col` as `f64`.
-    pub fn f64(&self, col: &str) -> Result<Option<f64>, crate::GraphError> {
-        read_f64(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
-    /// Reads `col` as `bool`.
-    pub fn bool(&self, col: &str) -> Result<Option<bool>, crate::GraphError> {
-        read_bool(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as `bool`; absent or null columns return `None`.
@@ -104,33 +172,12 @@ impl<'a> ArrowRow<'a> {
         }
     }
 
-    /// Reads `col` as an owned string.
-    pub fn string(&self, col: &str) -> Result<Option<String>, crate::GraphError> {
-        read_string(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
     /// Reads `col` as a string; absent or null columns return `None`.
     pub fn opt_string(&self, col: &str) -> Result<Option<String>, crate::GraphError> {
         match self.optional_column(col) {
             Some(array) => read_string(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
-    }
-
-    /// Reads `col` as a DSL value, including nested list and struct values.
-    pub fn value(&self, col: &str) -> Result<Value, crate::GraphError> {
-        let array = self.column(col)?;
-        arrow_value::array_row_to_value(array.as_ref(), self.row).map_err(Into::into)
-    }
-
-    /// Reads `col` as a list value.
-    pub fn list(&self, col: &str) -> Result<Option<Vec<Value>>, crate::GraphError> {
-        self.value(col)?.into_list()
-    }
-
-    /// Reads `col` as a typed Arrow list view.
-    pub fn list_items(&self, col: &str) -> Result<Option<ArrowList>, crate::GraphError> {
-        read_list(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
     }
 
     /// Reads `col` as an Arrow list; absent or null columns return `None`.
@@ -141,33 +188,12 @@ impl<'a> ArrowRow<'a> {
         }
     }
 
-    /// Reads `col` as a struct value, preserving Arrow field order.
-    pub fn struct_fields(
-        &self,
-        col: &str,
-    ) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
-        self.value(col)?.into_struct()
-    }
-
-    /// Reads `col` as a typed Arrow struct row view.
-    pub fn struct_(&self, col: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
-        read_struct(self.column(col)?.as_ref(), self.row, col).map_err(Into::into)
-    }
-
     /// Reads `col` as an Arrow struct; absent or null columns return `None`.
     pub fn opt_struct(&self, col: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
         match self.optional_column(col) {
             Some(array) => read_struct(array.as_ref(), self.row, col).map_err(Into::into),
             None => Ok(None),
         }
-    }
-
-    /// Reads `col` as a custom struct decoded from [`ArrowStruct`].
-    pub fn struct_as<T>(&self, col: &str) -> Result<Option<T>, crate::GraphError>
-    where
-        T: for<'row> TryFrom<ArrowStruct<'row>, Error = crate::GraphError>,
-    {
-        self.struct_(col)?.map(T::try_from).transpose()
     }
 
     fn column(&self, col: &str) -> AnyResult<&ArrayRef> {
@@ -195,70 +221,11 @@ pub struct ArrowStruct<'a> {
 }
 
 impl<'a> ArrowStruct<'a> {
+    field_accessors!(field);
+
     /// Whether this struct has `field`.
     pub fn has(&self, field: &str) -> bool {
         self.array.fields().find(field).is_some()
-    }
-
-    /// Reads `field` as `u64`, accepting lossless integer coercions.
-    pub fn u64(&self, field: &str) -> Result<Option<u64>, crate::GraphError> {
-        read_u64(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as `i64`, accepting lossless integer coercions.
-    pub fn i64(&self, field: &str) -> Result<Option<i64>, crate::GraphError> {
-        read_i64(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as `f64`.
-    pub fn f64(&self, field: &str) -> Result<Option<f64>, crate::GraphError> {
-        read_f64(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as `bool`.
-    pub fn bool(&self, field: &str) -> Result<Option<bool>, crate::GraphError> {
-        read_bool(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as an owned string.
-    pub fn string(&self, field: &str) -> Result<Option<String>, crate::GraphError> {
-        read_string(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as a DSL value, including nested list and struct values.
-    pub fn value(&self, field: &str) -> Result<Value, crate::GraphError> {
-        arrow_value::array_row_to_value(self.field(field)?.as_ref(), self.row).map_err(Into::into)
-    }
-
-    /// Reads `field` as a list value.
-    pub fn list(&self, field: &str) -> Result<Option<Vec<Value>>, crate::GraphError> {
-        self.value(field)?.into_list()
-    }
-
-    /// Reads `field` as a typed Arrow list view.
-    pub fn list_items(&self, field: &str) -> Result<Option<ArrowList>, crate::GraphError> {
-        read_list(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as a struct value, preserving Arrow field order.
-    pub fn struct_fields(
-        &self,
-        field: &str,
-    ) -> Result<Option<Vec<(String, Value)>>, crate::GraphError> {
-        self.value(field)?.into_struct()
-    }
-
-    /// Reads `field` as a typed Arrow struct row view.
-    pub fn struct_(&self, field: &str) -> Result<Option<ArrowStruct<'_>>, crate::GraphError> {
-        read_struct(self.field(field)?.as_ref(), self.row, field).map_err(Into::into)
-    }
-
-    /// Reads `field` as a custom struct decoded from [`ArrowStruct`].
-    pub fn struct_as<T>(&self, field: &str) -> Result<Option<T>, crate::GraphError>
-    where
-        T: for<'row> TryFrom<ArrowStruct<'row>, Error = crate::GraphError>,
-    {
-        self.struct_(field)?.map(T::try_from).transpose()
     }
 
     fn field(&self, name: &str) -> AnyResult<&ArrayRef> {
@@ -318,13 +285,13 @@ impl ArrowList {
         read_string(self.array.as_ref(), index, "list item").map_err(Into::into)
     }
 
-    /// Reads `index` as a DSL value, including nested list and struct values.
+    /// Reads `index` as a value, including nested list and struct values.
     pub fn value(&self, index: usize) -> Result<Value, crate::GraphError> {
         self.check_index(index)?;
         arrow_value::array_row_to_value(self.array.as_ref(), index).map_err(Into::into)
     }
 
-    /// Reads every list item as a DSL value.
+    /// Reads every list item as a value.
     pub fn values(&self) -> Result<Vec<Value>, crate::GraphError> {
         (0..self.len()).map(|index| self.value(index)).collect()
     }
@@ -622,8 +589,8 @@ pub struct OwnedSearchResult {
 
 #[derive(Debug)]
 pub struct OwnedGraphPath {
-    pub nodes: Vec<OwnedGraphId>,
-    pub edges: Vec<OwnedGraphId>,
+    pub nodes: Vec<NodeId>,
+    pub edges: Vec<EdgeId>,
     pub state: StateRow,
     pub intermediate_states: Option<Vec<StateRow>>,
 }
@@ -936,25 +903,19 @@ fn owned_path_ids<G: TypedStore, T>(
     arena: &[super::engine::PathEntry<T>],
     path: usize,
     mut capture: impl FnMut(&super::engine::PathEntry<T>) -> AnyResult<()>,
-) -> AnyResult<(Vec<OwnedGraphId>, Vec<OwnedGraphId>)> {
+) -> AnyResult<(Vec<NodeId>, Vec<EdgeId>)> {
     super::engine::collect_path(arena, path, |entry| {
         if G::LOAD_PATH_PAYLOADS {
-            store.node(entry.node)?;
+            store.node(entry.node.into())?;
         }
-        let node = store
-            .external_node(entry.node)?
-            .context("path references missing node")?
-            .into_owned();
+        let node = NodeId::from(entry.node);
         let edge = entry
             .incoming_edge
-            .map(|edge| -> AnyResult<OwnedGraphId> {
+            .map(|edge| -> AnyResult<EdgeId> {
                 if G::LOAD_PATH_PAYLOADS {
-                    store.edge(edge)?;
+                    store.edge(edge.into())?;
                 }
-                Ok(store
-                    .external_edge(edge)?
-                    .context("path references missing edge")?
-                    .into_owned())
+                Ok(edge.into())
             })
             .transpose()?;
         capture(entry)?;
@@ -1398,27 +1359,18 @@ impl ParquetPayloadFile {
         }
 
         let mut row_groups = Vec::new();
+        let mut relative_rows = Vec::with_capacity(rows.len());
+        let mut selected_rows = 0usize;
+        let mut group_offset = 0usize;
         for &row in rows {
             let group = self.row_group(row);
             if row_groups.last().copied() != Some(group) {
                 row_groups.push(group);
+                group_offset = selected_rows;
+                selected_rows += self.row_group_offsets[group + 1] - self.row_group_offsets[group];
             }
+            relative_rows.push(group_offset + row - self.row_group_offsets[group]);
         }
-
-        let mut selected_offsets = HashMap::with_capacity(row_groups.len());
-        let mut selected_rows = 0usize;
-        for &group in &row_groups {
-            selected_offsets.insert(group, selected_rows);
-            selected_rows += self.row_group_offsets[group + 1] - self.row_group_offsets[group];
-        }
-
-        let relative_rows = rows
-            .iter()
-            .map(|&row| {
-                let group = self.row_group(row);
-                selected_offsets[&group] + row - self.row_group_offsets[group]
-            })
-            .collect();
 
         Ok(RowGroupSelection {
             row_groups,
@@ -1471,7 +1423,7 @@ impl Graph {
     {
         let nodes = ParquetPayloadFile::open(nodes)?;
         let edges = ParquetPayloadFile::open(edges)?;
-        let graph = Graph::from_arrow(
+        let graph = Graph::<()>::from_arrow(
             nodes.read_projected(&[PayloadField::new("id")])?,
             edges.read_projected(&edge_topology_fields(edges.metadata.schema())?)?,
         )?;
@@ -1526,11 +1478,11 @@ where
     type Edge = E;
 
     fn node(&self, id: NodeId) -> Result<&N, crate::GraphError> {
-        self.nodes.get(id as usize).map_err(Into::into)
+        self.nodes.get(id.0).map_err(Into::into)
     }
 
     fn edge(&self, id: EdgeId) -> Result<&E, crate::GraphError> {
-        self.edges.get(id as usize).map_err(Into::into)
+        self.edges.get(id.0).map_err(Into::into)
     }
 
     fn prefetches_outgoing(&self) -> bool {
@@ -1548,18 +1500,25 @@ where
                     .iter()
                     .copied()
                     .flat_map(|src| {
-                        let (_, destinations) = graph.repo.outgoing_slice(src);
-                        std::iter::once(src).chain(destinations.iter().copied())
+                        let (_, destinations) = graph.repo.outgoing_slice(NodeIndex(src.0 as u32));
+                        std::iter::once(NodeIndex(src.0 as u32)).chain(destinations.iter().copied())
                     })
-                    .map(|id| id as usize),
+                    .map(usize::from),
             )?;
         }
         if !self.edges.fields.is_empty() {
             self.edges.fill(
                 sources
                     .iter()
-                    .flat_map(|&src| graph.repo.outgoing_slice(src).0.iter().copied())
-                    .map(|id| id as usize),
+                    .flat_map(|&src| {
+                        graph
+                            .repo
+                            .outgoing_slice(NodeIndex(src.0 as u32))
+                            .0
+                            .iter()
+                            .copied()
+                    })
+                    .map(usize::from),
             )?;
         }
         Ok(())

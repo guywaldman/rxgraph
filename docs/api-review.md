@@ -1,4 +1,11 @@
+> Historical review: the graph-local ID migration supersedes the ID recommendations below.
+
 # Public API review
+
+This review records proposals made before the expression DSL was removed.
+`DslKernel`, `DslExpr`, Python `Kernel`, `col`, `lit`, and inline expression
+search arguments are no longer supported. Python search requires a registered
+native kernel; Rust search accepts native or columnar kernels.
 
 Build topology, attach payloads, and search with a kernel and options. A
 materialized graph can own its payloads or load them through a provider.
@@ -10,10 +17,10 @@ logic.
 
 | Surface | Decision | Direction |
 | --- | --- | --- |
-| `Graph::from_topology`, `from_parts`, `from_arrow`, `from_parquet`, `from_parquet_lazy` | Keep input-specific constructors | All produce the same graph type: topology-only IDs, owned typed payloads, columnar data, or lazily loaded Parquet payloads. |
+| `Graph::from_parts`, `from_arrow`, `from_parquet`, `from_parquet_lazy` | Consolidated | `from_parts` accepts topology-only or typed rows; the storage-specific graph types retain their search interfaces. |
 | `Graph`, `with_store`, `GraphStore` | Keep | One graph exposes topology algorithms across columnar and typed payloads. `GraphStore` supplies typed payloads and optional adjacency for lazy and implicit graphs. |
 | `native::GraphStore`, `OutgoingEdge` | Keep as an extension | Implement adjacency and typed payload access. Start ID resolution and external labels have defaults now. Aim for one adjacency access method that preserves direct CSR reads and lets streams resume partway through a node. Keep prefetch and dense counts optional. |
-| `GraphId`, `OwnedGraphId`, `NodeId`, `EdgeId`, counts and ID translation | Keep | External labels and compact graph-local IDs serve different callers. Use consistent ID names across contexts and results. Keep arbitrary row lookups available for kernels that join payloads. |
+| `GraphId`, `NodeIndex`, `EdgeIndex`, counts and ID translation | Consolidated | One graph ID type supports borrowed and owned strings; graph-local indexes remain available for storage and optimized kernels. Keep arbitrary row lookups available for kernels that join payloads. |
 | `bfs`, `dfs`, `ancestors_many`, `descendants_many`, `shortest_path`, degree queries, components | Keep | Each serves a distinct topology query. `reachable_nodes` was an alias for unrestricted BFS and is gone. |
 | Numeric topology variants | Simplified | Keep the single-query numeric fast paths used by Python. The specialized `bfs_many_u64` and `shortest_paths_u64` APIs and their separate scratch traversal implementations have been retired; repeated individual queries no longer reuse scratch space. |
 | `search`, `search_first`, `search_batches`, `SearchOptions`, `TraversalStrategy` | Keep | Eager results, deterministic first match, and pull-based batches each have distinct semantics. Reuse the options and result contracts across graph sources. Keep the stream's `stats()` and early `close()`. |
@@ -29,9 +36,9 @@ logic.
 
 | Surface | Decision | Direction |
 | --- | --- | --- |
-| `Graph`, `DiGraph`, table construction, `from_edges`, `from_lazy`, `from_parquet`, `add_*` | Keep graph creation | Keep the simple mutable and bulk paths. Consider one direction option in place of the subclass and an explicit table constructor in place of overloaded initialization. Retain Polars projection and Parquet lazy payloads. |
+| `Graph`, `BidirectionalGraph`, table construction, `from_edges`, `from_lazy`, `from_parquet`, `add_*` | Keep graph creation | Keep the simple mutable and bulk paths. Consider one direction option in place of the subclass and an explicit table constructor in place of overloaded initialization. Retain Polars projection and Parquet lazy payloads. |
 | `Kernel`, `Graph.search`, `search_first`, `search_batches` | Keep | `search` and `search_first` accept a reusable DSL `Kernel` or a native name now. Retire the inline DSL keywords after documenting object-based searches. Give native kernels a value that owns their name and parameters before removing those keywords. |
-| Search options | Keep common settings | Keep starts, depth/path/time limits, BFS/DFS, boolean parallelism, revisits, and optional state history. Move `progress` and the optimization map off the common signature. Retire `columns` with legacy named kernels in favor of declared projections. Remove implicit parameter-label translation when kernels can declare which arguments are IDs. |
+| Search options | Keep common settings | Keep starts, depth/path/time limits, BFS/DFS, boolean parallelism, revisits, and optional state history. Move `progress` and the optimization map off the common signature. Retire `columns` with legacy named kernels in favor of declared projections. Named kernel parameters pass through unchanged. |
 | Topology queries, counts, `node_id` | Keep | Retain label-aware results and `node_id` while DSL identity predicates use engine IDs. Use `bfs(start)` for the former `reachable_nodes(start)`. |
 | `SearchPath`, `SearchResult`, `SearchStats`, `SearchStream` | Keep | Preserve stream iteration, context management and explicit cleanup. Keep result conversion and native marshalling private. |
 | `col`, `lit`, `rayon_thread_count`, `plugin.export_api` | Keep | The expression helpers are useful at the top level. Treat worker counts as diagnostics and plugin export as an extension hook. Build the wrapper and plugin against the same binding API. |

@@ -6,7 +6,7 @@ use super::{
     engine::{self, Action, Candidate, PathEntry, RunConfig, SearchAdapter, SearchOutput},
     kernel::{EdgeCtx, Kernel, PayloadCache},
 };
-use crate::{EdgeId, Graph, GraphId, NodeId};
+use crate::{EdgeIndex, GraphStorage as Graph, NodeId, NodeIndex};
 use anyhow::{Context, Result, bail};
 
 /// Context for an optional conservative bound on possible emitted-path nodes.
@@ -61,7 +61,7 @@ pub enum Evaluation {
 }
 
 /// `None` is unknown; `Some` is a sorted set of internal ending nodes.
-pub(crate) type TargetBound = Option<Arc<[NodeId]>>;
+pub(crate) type TargetBound = Option<Arc<[NodeIndex]>>;
 
 fn resolve(graph: &Graph, ids: Option<Cow<'_, [NodeId]>>) -> Result<TargetBound> {
     normalize_target(ids, Some(graph.node_count()))
@@ -76,12 +76,17 @@ pub(crate) fn normalize_target(
             .iter()
             .copied()
             .map(|id| {
-                if count.is_some_and(|count| id as usize >= count) {
+                if count.is_some_and(|count| id.0 >= count) {
                     bail!("unknown target node {id}");
                 }
-                Ok(id)
+                let index = NodeIndex::try_from(id.0)
+                    .map_err(|_| anyhow::anyhow!("unknown target node {id}"))?;
+                if index == NodeIndex::MAX {
+                    bail!("unknown target node {id}");
+                }
+                Ok(index)
             })
-            .collect::<Result<Vec<NodeId>>>()?;
+            .collect::<Result<Vec<NodeIndex>>>()?;
         nodes.sort_unstable();
         nodes.dedup();
         Ok(Arc::from(nodes))
@@ -96,7 +101,11 @@ pub(crate) fn normalize_refinement(
     current: &TargetBound,
 ) -> Result<TargetBound> {
     if let (Some(ids), Some(current)) = (&ids, current)
-        && ids.as_ref() == current.as_ref()
+        && ids.len() == current.len()
+        && ids
+            .iter()
+            .zip(current.iter())
+            .all(|(id, current)| id.0 == usize::from(*current))
     {
         return Ok(None);
     }
@@ -120,14 +129,14 @@ pub(crate) fn intersect(old: &TargetBound, new: TargetBound) -> TargetBound {
 pub(crate) fn initial_bound<K: Kernel>(
     graph: &Graph,
     kernel: &K,
-    start: NodeId,
+    start: NodeIndex,
     state: Option<&K::State>,
 ) -> Result<TargetBound> {
     resolve(
         graph,
         kernel.possible_targets(&TargetCtx::Start {
             graph,
-            start,
+            start: start.into(),
             state,
         })?,
     )
@@ -156,18 +165,21 @@ fn edge_update<K: Kernel>(
 }
 
 pub(crate) enum Reverse {
-    PerTarget { ids: Vec<NodeId>, masks: Vec<u64> },
+    PerTarget {
+        ids: Vec<NodeIndex>,
+        masks: Vec<u64>,
+    },
     Coarse(Vec<bool>),
 }
 
 impl Reverse {
-    pub(crate) fn reachable(&self, node: NodeId, targets: &TargetBound) -> bool {
+    pub(crate) fn reachable(&self, node: NodeIndex, targets: &TargetBound) -> bool {
         match (self, targets) {
             (_, Some(ids)) if ids.is_empty() => false,
-            (Self::Coarse(keep), _) => keep[node as usize],
+            (Self::Coarse(keep), _) => keep[usize::from(node)],
             (Self::PerTarget { ids, masks }, bound) => {
                 let Some(bound) = bound else {
-                    return masks[node as usize] != 0;
+                    return masks[usize::from(node)] != 0;
                 };
                 let mut active = 0u64;
                 for target in bound.iter() {
@@ -175,7 +187,7 @@ impl Reverse {
                         active |= 1 << index;
                     }
                 }
-                masks[node as usize] & active != 0
+                masks[usize::from(node)] & active != 0
             }
         }
     }
@@ -196,7 +208,7 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
     for (index, external) in run.start_nodes.iter().enumerate() {
         deadline.check_every(index)?;
         let start = adapter
-            .resolve_node(external.as_ref())?
+            .resolve_node(*external)?
             .with_context(|| format!("unknown start node {external}"))?;
         let Some(ids) = adapter.possible_start(start, None)? else {
             return Ok(None);
@@ -208,7 +220,7 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
     let count = adapter
         .dense_node_count()
         .context("reverse preprocessing requires a dense, enumerable topology")?;
-    if targets.iter().any(|&node| node as usize >= count) {
+    if targets.iter().any(|&node| usize::from(node) >= count) {
         bail!("target node is out of range");
     }
     if deadline.enabled()
@@ -223,15 +235,15 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
         let mut incoming = vec![Vec::new(); count];
         for src in 0..count {
             deadline.check_every(src)?;
-            let degree = adapter.out_degree(src as NodeId)?;
+            let degree = adapter.out_degree(NodeIndex(src as u32))?;
             let mut visited = 0;
-            adapter.for_each_range(src as NodeId, 0, degree, |_, dest| {
+            adapter.for_each_range(NodeIndex(src as u32), 0, degree, |_, dest| {
                 visited += 1;
                 deadline.check_every(visited)?;
                 let sources = incoming
-                    .get_mut(dest as usize)
+                    .get_mut(usize::from(dest))
                     .context("edge destination outside dense topology")?;
-                sources.push(src as NodeId);
+                sources.push(NodeIndex(src as u32));
                 Ok(true)
             })?;
         }
@@ -244,7 +256,7 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
         for (index, &target) in targets.iter().enumerate() {
             let bit = 1u64 << index;
             let mut queue = vec![target];
-            masks[target as usize] |= bit;
+            masks[usize::from(target)] |= bit;
             let mut head = 0;
             while let Some(&node) = queue.get(head) {
                 deadline.check_every(head)?;
@@ -257,13 +269,13 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
                         incoming
                             .as_ref()
                             .into_iter()
-                            .flat_map(|v| v[node as usize].iter().copied()),
+                            .flat_map(|v| v[usize::from(node)].iter().copied()),
                     )
                     .enumerate()
                 {
                     deadline.check_every(index + 1)?;
-                    if masks[source as usize] & bit == 0 {
-                        masks[source as usize] |= bit;
+                    if masks[usize::from(source)] & bit == 0 {
+                        masks[usize::from(source)] |= bit;
                         queue.push(source);
                     }
                 }
@@ -278,8 +290,8 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
         let mut queue = Vec::new();
         for (index, target) in targets.into_iter().enumerate() {
             deadline.check_every(index)?;
-            if !keep[target as usize] {
-                keep[target as usize] = true;
+            if !keep[usize::from(target)] {
+                keep[usize::from(target)] = true;
                 queue.push(target);
             }
         }
@@ -295,13 +307,13 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
                     incoming
                         .as_ref()
                         .into_iter()
-                        .flat_map(|v| v[node as usize].iter().copied()),
+                        .flat_map(|v| v[usize::from(node)].iter().copied()),
                 )
                 .enumerate()
             {
                 deadline.check_every(index + 1)?;
-                if !keep[source as usize] {
-                    keep[source as usize] = true;
+                if !keep[usize::from(source)] {
+                    keep[usize::from(source)] = true;
                     queue.push(source);
                 }
             }
@@ -318,7 +330,7 @@ pub(crate) struct TargetState<S> {
 
 /// Operations required to apply target refinement to an arbitrary search backend.
 pub(crate) trait TargetBackend: SearchAdapter {
-    fn possible_start(&self, node: NodeId, state: Option<&Self::State>) -> Result<TargetBound>;
+    fn possible_start(&self, node: NodeIndex, state: Option<&Self::State>) -> Result<TargetBound>;
     fn possible_edge(
         &self,
         edge: Candidate,
@@ -345,7 +357,7 @@ pub(crate) trait TargetBackend: SearchAdapter {
 impl<K: Kernel, P: Fn(&K::State) -> Result<O>, O> TargetBackend
     for GraphSearchAdapter<'_, '_, K, P, O>
 {
-    fn possible_start(&self, node: NodeId, state: Option<&Self::State>) -> Result<TargetBound> {
+    fn possible_start(&self, node: NodeIndex, state: Option<&Self::State>) -> Result<TargetBound> {
         initial_bound(self.graph, self.kernel, node, state)
     }
     fn possible_edge(
@@ -393,10 +405,10 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
     type State = TargetState<A::State>;
     type Path = A::Path;
     type Cache = A::Cache;
-    fn resolve_node(&self, id: GraphId<'_>) -> Result<Option<NodeId>> {
-        self.inner.resolve_node(id)
+    fn node_index(&self, id: NodeId) -> Result<Option<NodeIndex>> {
+        self.inner.node_index(id)
     }
-    fn initial_state(&self, node: NodeId) -> Result<Self::State> {
+    fn initial_state(&self, node: NodeIndex) -> Result<Self::State> {
         let initial = self.inner.possible_start(node, None)?;
         if initial.as_ref().is_some_and(|nodes| nodes.is_empty()) {
             return Ok(TargetState {
@@ -417,15 +429,15 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
     fn prefetches_outgoing(&self) -> bool {
         self.inner.prefetches_outgoing()
     }
-    fn prefetch_outgoing(&self, nodes: &[NodeId]) -> Result<()> {
+    fn prefetch_outgoing(&self, nodes: &[NodeIndex]) -> Result<()> {
         self.inner.prefetch_outgoing(nodes)
     }
-    fn out_degree(&self, node: NodeId) -> Result<usize> {
+    fn out_degree(&self, node: NodeIndex) -> Result<usize> {
         self.inner.out_degree(node)
     }
-    fn for_each_range<F>(&self, node: NodeId, start: usize, end: usize, visit: F) -> Result<()>
+    fn for_each_range<F>(&self, node: NodeIndex, start: usize, end: usize, visit: F) -> Result<()>
     where
-        F: FnMut(EdgeId, NodeId) -> Result<bool>,
+        F: FnMut(EdgeIndex, NodeIndex) -> Result<bool>,
     {
         self.inner.for_each_range(node, start, end, visit)
     }

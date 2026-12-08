@@ -9,7 +9,7 @@ use anyhow::{Result as AnyResult, anyhow};
 use std::result::Result;
 
 use crate::{
-    graph::{Graph, NodeId, OwnedGraphId},
+    graph::{Graph, NodeId},
     traversal::{ArrowRow, EdgeCtx, Kernel, PayloadField, Transition, TypedKernel, native},
 };
 
@@ -35,7 +35,7 @@ struct WeightedBudget {
     /// Maximum total weight a returned path may spend.
     pub budget: u64,
     /// Destination node that ends a path.
-    pub target: OwnedGraphId,
+    pub target: NodeId,
 }
 
 impl Kernel for WeightedBudget {
@@ -62,7 +62,7 @@ impl Kernel for WeightedBudget {
         };
         Ok(if state.spent > self.budget {
             Transition::Reject
-        } else if cx.dest_id() == Some(self.target.as_ref()) {
+        } else if cx.dest_id() == self.target {
             Transition::Complete(state)
         } else {
             Transition::Continue(state)
@@ -92,12 +92,11 @@ impl WeightedBudget {
         let target = match params.get("target") {
             Some(serde_json::Value::Number(n)) => n
                 .as_u64()
-                .map(OwnedGraphId::U64)
-                .ok_or_else(|| anyhow!("weighted_budget: 'target' number must be a u64"))?,
-            Some(serde_json::Value::String(s)) => OwnedGraphId::Str(s.clone()),
+                .and_then(|value| usize::try_from(value).ok().map(NodeId))
+                .ok_or_else(|| anyhow!("weighted_budget: 'target' number must fit usize"))?,
             _ => {
                 return Err(anyhow!(
-                    "weighted_budget: 'target' must be a u64 or string node id"
+                    "weighted_budget: 'target' must be a graph-local node id"
                 ));
             }
         };
@@ -122,7 +121,7 @@ crate::plugin::inventory::submit! {
 struct WeightedBudgetTyped {
     pub weight_col: String,
     pub budget: u64,
-    pub target: OwnedGraphId,
+    pub target: NodeId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,7 +166,7 @@ impl native::Kernel for WeightedBudgetTyped {
         };
         Ok(if state.spent > self.budget {
             Transition::Reject
-        } else if cx.dest_external_id()? == Some(self.target.as_ref()) {
+        } else if cx.dest_id() == self.target {
             Transition::Complete(state)
         } else {
             Transition::Continue(state)

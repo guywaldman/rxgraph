@@ -243,15 +243,15 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::{
-        array::{Array, ArrayRef, BooleanArray, ListArray, RecordBatch, StringArray, StructArray},
+        array::{Array, ArrayRef, BooleanArray, ListArray, RecordBatch, UInt64Array, StructArray},
         datatypes::{DataType, Field, Int64Type, Schema},
     };
-    use rxgraph::{Graph, SearchOptions};
+    use rxgraph::{ColumnarGraph, Graph, NodeId, SearchOptions};
 
     // Required graph identity columns: nodes need `id`; edges need `id`, `src`,
     // `dest`. (These names are part of the public data model.)
     /// a -> b -> c -> d, with `profile.target` true only at node `c`.
-    fn line_graph() -> Graph {
+    fn line_graph() -> ColumnarGraph {
         let profile = StructArray::from(vec![(
             Arc::new(Field::new("target", DataType::Boolean, true)),
             Arc::new(BooleanArray::from(vec![
@@ -263,11 +263,11 @@ mod tests {
         )]);
         let nodes = RecordBatch::try_new(
             Arc::new(Schema::new(vec![
-                Field::new("id", DataType::Utf8, false),
+                Field::new("id", DataType::UInt64, false),
                 Field::new("profile", profile.data_type().clone(), true),
             ])),
             vec![
-                Arc::new(StringArray::from(vec!["a", "b", "c", "d"])),
+                Arc::new(UInt64Array::from(vec![0, 1, 2, 3])),
                 Arc::new(profile),
             ],
         )
@@ -290,15 +290,15 @@ mod tests {
         ]);
         let edges = RecordBatch::try_new(
             Arc::new(Schema::new(vec![
-                Field::new("id", DataType::Utf8, false),
-                Field::new("src", DataType::Utf8, false),
-                Field::new("dest", DataType::Utf8, false),
+                Field::new("id", DataType::UInt64, false),
+                Field::new("src", DataType::UInt64, false),
+                Field::new("dest", DataType::UInt64, false),
                 Field::new("policy", policy.data_type().clone(), true),
             ])),
             vec![
-                Arc::new(StringArray::from(vec!["ab", "bc", "cd"])),
-                Arc::new(StringArray::from(vec!["a", "b", "c"])),
-                Arc::new(StringArray::from(vec!["b", "c", "d"])),
+                Arc::new(UInt64Array::from(vec![0, 1, 2])),
+                Arc::new(UInt64Array::from(vec![0, 1, 2])),
+                Arc::new(UInt64Array::from(vec![1, 2, 3])),
                 Arc::new(policy),
             ],
         )
@@ -307,7 +307,7 @@ mod tests {
         Graph::from_arrow(nodes, edges).unwrap()
     }
 
-    fn run(graph: &Graph, params: serde_json::Value) -> rxgraph::plugin::OwnedSearchResult {
+    fn run(graph: &ColumnarGraph, params: serde_json::Value) -> rxgraph::plugin::OwnedSearchResult {
         // Resolve the kernel by name exactly like the Python selector does.
         let kernel = rxgraph::plugin::build_typed_kernel("hop_budget", &params).unwrap();
         kernel
@@ -315,7 +315,7 @@ mod tests {
                 graph,
                 TypedSource::Arrow,
                 SearchOptions {
-                    start_nodes: vec!["a".into()],
+                    start_nodes: vec![NodeId(0)],
                     parallel: false,
                     ..SearchOptions::default()
                 },
@@ -355,8 +355,8 @@ mod tests {
         // First emitted path ends at target node `c` after weighted hop cost 3.
         assert_eq!(result.paths.len(), 1);
         let path = &result.paths[0];
-        assert_eq!(path.nodes, vec!["a".into(), "b".into(), "c".into()]);
-        assert_eq!(path.edges, vec!["ab".into(), "bc".into()]);
+        assert_eq!(path.nodes, vec![NodeId(0), NodeId(1), NodeId(2)]);
+        assert_eq!(path.edges, vec![NodeId(0), NodeId(1)]);
         assert_eq!(
             path.state,
             vec![("hops".to_string(), rxgraph::Value::U64(3))]
@@ -378,8 +378,8 @@ mod tests {
 
         assert_eq!(result.paths.len(), 1);
         let path = &result.paths[0];
-        assert_eq!(path.nodes, vec!["a".into(), "b".into()]);
-        assert_eq!(path.edges, vec!["ab".into()]);
+        assert_eq!(path.nodes, vec![NodeId(0), NodeId(1)]);
+        assert_eq!(path.edges, vec![NodeId(0)]);
         assert_eq!(
             path.state,
             vec![("hops".to_string(), rxgraph::Value::U64(1))]

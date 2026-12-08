@@ -1,4 +1,5 @@
 //! Benchmark-only kernels: compare Arrow access, typed access and compound state.
+use rxgraph::ColumnarGraph;
 use anyhow::{Context, Result as AnyResult};
 use pyo3::prelude::*;
 use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
@@ -36,14 +37,14 @@ struct State {
 #[derive(Clone)]
 struct Budget {
     budget: u64,
-    target: u64,
+    target: NodeId,
     large: bool,
 }
 impl Budget {
     fn from_params(p: &serde_json::Value) -> AnyResult<Self> {
         Ok(Self {
             budget: p["budget"].as_u64().context("budget")?,
-            target: p["target"].as_u64().context("target")?,
+            target: usize::try_from(p["target"].as_u64().context("target")?)?.into(),
             large: p["large"].as_bool().unwrap_or(false),
         })
     }
@@ -56,14 +57,14 @@ impl Budget {
             },
         }
     }
-    fn step(&self, old: &State, cost: u64, target: Option<GraphId<'_>>) -> Transition<State> {
+    fn step(&self, old: &State, cost: u64, target: NodeId) -> Transition<State> {
         let spent = old.spent + cost;
         if spent > self.budget {
             return Transition::Reject;
         }
         let mut state = old.clone();
         state.spent = spent;
-        if target == Some(GraphId::U64(self.target)) {
+        if target == self.target {
             Transition::Complete(state)
         } else {
             Transition::Continue(state)
@@ -72,7 +73,7 @@ impl Budget {
 }
 impl Kernel for Budget {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(self.initial())
     }
     fn transition(
@@ -86,11 +87,8 @@ impl Kernel for Budget {
         &'a self,
         cx: &TargetCtx<'_, State>,
     ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
-        let graph = match cx {
-            TargetCtx::Start { graph, .. } => graph,
-            TargetCtx::Edge { edge, .. } => edge.graph(),
-        };
-        let target = graph.internal_node_id(self.target).context("target node")?;
+        let _ = cx;
+        let target = self.target;
         Ok(Some(Cow::Owned(vec![target])))
     }
 }
@@ -126,22 +124,39 @@ impl native::Kernel for Budget {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), Cost, State>,
     ) -> Result<Transition<State>, Self::Error> {
-        Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_external_id()?))
+        Ok(self.step(cx.state(), cx.edge()?.0, cx.dest_id()))
     }
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), Cost, State>,
     ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
-        let target = match cx {
-            native::TargetCtx::Start { start, .. } => {
-                start.resolve_node(GraphId::U64(self.target))?
-            }
-            native::TargetCtx::Edge { edge, .. } => edge.resolve_node(GraphId::U64(self.target))?,
-        }
-        .context("target node")?;
+        let _ = cx;
+        let target = self.target;
         Ok(Some(Cow::Owned(vec![target])))
     }
 }
+// Exercise yielding and completed paths through the Python plugin boundary.
+#[derive(Clone)]
+struct Yielding(Budget);
+impl Kernel for Yielding {
+    type State = State;
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<State, rxgraph::GraphError> {
+        Ok(self.0.initial())
+    }
+    fn transition(
+        &self,
+        cx: &EdgeCtx<'_, State>,
+    ) -> Result<Transition<State>, rxgraph::GraphError> {
+        let mut state = cx.state().clone();
+        state.spent += 1;
+        Ok(if cx.dest_id() == self.0.target {
+            Transition::Complete(state)
+        } else {
+            Transition::Yield(state)
+        })
+    }
+}
+rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_yield",make:|p|Ok(rxgraph::plugin::boxed_run(Yielding(Budget::from_params(p)?)))}}
 rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_arrow",make:|p|Ok(rxgraph::plugin::boxed_run(Budget::from_params(p)?))}}
 rxgraph::plugin::inventory::submit! {rxgraph::plugin::KernelEntry {name:"bench_memo",make:|p|Ok(rxgraph::plugin::boxed_memoizable_run(Budget::from_params(p)?))}}
 rxgraph::plugin::inventory::submit! {rxgraph::plugin::TypedKernelEntry {name:"bench_typed",make:|p|Ok(rxgraph::plugin::boxed_typed_run(Budget::from_params(p)?))}}
@@ -157,9 +172,9 @@ struct LegacyRunner(BoxedRun);
 impl RunKernel for LegacyRunner {
     fn run<'g>(
         &self,
-        graph: &'g Graph,
+        graph: &'g ColumnarGraph,
         run: SearchOptions,
-    ) -> Result<SearchResult<'g>, rxgraph::GraphError> {
+    ) -> Result<SearchResult, rxgraph::GraphError> {
         self.0.run(graph, run)
     }
 }

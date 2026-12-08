@@ -5,6 +5,7 @@
 //! RX_RECONV_SCALE=1 selects the million-path suite (7 samples, >=2s per window).
 //! Each timed search starts with an empty cache and materializes/drops all paths.
 
+use rxgraph::ColumnarGraph;
 use std::result::Result;
 #[path = "reconvergence_bench/scale.rs"]
 pub(crate) mod scale;
@@ -25,9 +26,8 @@ use std::{
 use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, BooleanArray, RecordBatch, UInt64Array};
 use rxgraph::{
-    EdgeId, Graph, GraphId, GraphPath, NodeId, SearchOptions, SearchStats, Transition,
-    TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
-    plugin::EdgeField,
+    Graph, GraphPath, NodeId, SearchOptions, SearchStats, Transition, TraversalStrategy,
+    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::EdgeField,
 };
 use serde_json::{Value as Json, json};
 
@@ -39,7 +39,7 @@ pub(crate) struct State<const WORDS: usize> {
     pub(crate) carried: [u64; WORDS],
 }
 
-type Map<const W: usize> = HashMap<(EdgeId, State<W>), Transition<State<W>>>;
+type Map<const W: usize> = HashMap<(NodeId, State<W>), Transition<State<W>>>;
 type Cache<const W: usize> = Mutex<Map<W>>;
 type Row<const W: usize> = (Vec<u64>, Vec<u64>, State<W>, Option<Vec<State<W>>>);
 
@@ -60,7 +60,7 @@ thread_local! {
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct Case {
-    pub(crate) graph: Graph,
+    pub(crate) graph: ColumnarGraph,
     pub(crate) step: EdgeField<u64>,
     pub(crate) choice: EdgeField<u64>,
     pub(crate) terminal: EdgeField<bool>,
@@ -168,7 +168,11 @@ pub(crate) struct WorkKernel<'a, const W: usize, const COUNT: bool> {
 
 impl<const W: usize, const COUNT: bool> Kernel for WorkKernel<'_, W, COUNT> {
     type State = State<W>;
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<Self::State, rxgraph::GraphError> {
+    fn initial_state(
+        &self,
+        _: &ColumnarGraph,
+        _: NodeId,
+    ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(State {
             depth: 0,
             route: 0,
@@ -214,7 +218,7 @@ impl<const W: usize, const COUNT: bool> Kernel for Memo<'_, W, COUNT> {
     type State = State<W>;
     fn initial_state(
         &self,
-        graph: &Graph,
+        graph: &ColumnarGraph,
         start: NodeId,
     ) -> Result<Self::State, rxgraph::GraphError> {
         self.inner.initial_state(graph, start)
@@ -223,8 +227,8 @@ impl<const W: usize, const COUNT: bool> Kernel for Memo<'_, W, COUNT> {
         &self,
         cx: &EdgeCtx<'_, Self::State>,
     ) -> Result<Transition<Self::State>, rxgraph::GraphError> {
-        let key = (cx.edge(), *cx.state());
-        let mut cache = self.shards[cx.edge() as usize % self.shards.len()]
+        let key = (cx.edge_id(), *cx.state());
+        let mut cache = self.shards[usize::from(cx.edge_id()) % self.shards.len()]
             .lock()
             .unwrap();
         if let Some(transition) = cache.get(&key) {
@@ -246,7 +250,7 @@ impl<const W: usize, const COUNT: bool> Kernel for WorkerMemo<'_, W, COUNT> {
     type State = State<W>;
     fn initial_state(
         &self,
-        graph: &Graph,
+        graph: &ColumnarGraph,
         start: NodeId,
     ) -> Result<Self::State, rxgraph::GraphError> {
         self.inner.initial_state(graph, start)
@@ -267,7 +271,7 @@ impl<const W: usize, const COUNT: bool> Kernel for WorkerMemo<'_, W, COUNT> {
                 });
             }
             let cache = slot.as_mut().unwrap().map.downcast_mut::<Map<W>>().unwrap();
-            let key = (cx.edge(), *cx.state());
+            let key = (cx.edge_id(), *cx.state());
             if let Some(transition) = cache.get(&key) {
                 return Ok(transition.clone());
             }
@@ -306,11 +310,8 @@ struct Audit<const W: usize> {
     capacity: usize,
 }
 
-fn normalize<const W: usize>(paths: Vec<GraphPath<'_, State<W>>>) -> Vec<Row<W>> {
-    let id = |v| match v {
-        GraphId::U64(n) => n,
-        GraphId::Str(_) => unreachable!(),
-    };
+fn normalize<const W: usize>(paths: Vec<GraphPath<State<W>>>) -> Vec<Row<W>> {
+    let id = |v: NodeId| v.0 as u64;
     let mut rows = paths
         .into_iter()
         .map(|p| {
@@ -405,7 +406,7 @@ fn execute<const W: usize, const COUNT: bool>(
 
 fn options(strategy: TraversalStrategy, parallel: bool, limit: Option<usize>) -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![0_u64.into()],
+        start_nodes: vec![NodeId(0)],
         strategy,
         parallel,
         max_paths: limit,
@@ -564,7 +565,7 @@ fn bench<const W: usize>(
         "paths": baseline.rows.len(), "evaluated_edges": baseline.calls,
         "computed_transitions_cached": cached.calls, "cache_hits": baseline.calls - cached.calls,
         "hit_rate": hit_rate, "cache_entries": cached.entries, "cache_capacity_entries": cached.capacity,
-        "live_entry_payload_bytes": cached.entries * size_of::<((EdgeId, State<W>), Transition<State<W>>)>(),
+        "live_entry_payload_bytes": cached.entries * size_of::<((NodeId, State<W>), Transition<State<W>>)>(),
         "parallel_edges": baseline.stats.parallel_edges,
         "cache_mode": if mode == CacheMode::Worker {"worker-local"} else {"shared"},
         "cache_shards": if mode == CacheMode::Worker {0} else if run.parallel {64} else {1},

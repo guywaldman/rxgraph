@@ -1,4 +1,5 @@
 //! Checks that expanded BFS prefixes share target bounds.
+use rxgraph::ColumnarGraph;
 use std::borrow::Cow;
 use std::result::Result;
 use std::{alloc::System, sync::Arc};
@@ -21,11 +22,11 @@ const TARGETS: u64 = 16;
 struct ManyTargets;
 impl Kernel for ManyTargets {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: NodeId) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), rxgraph::GraphError> {
         Ok(())
     }
     fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
-        Ok(if u64::from(cx.dest()) > CHAIN {
+        Ok(if cx.dest_id().0 as u64 > CHAIN {
             Transition::Complete(())
         } else {
             Transition::Continue(())
@@ -36,14 +37,18 @@ impl Kernel for ManyTargets {
         cx: &TargetCtx<'_, ()>,
     ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok((match cx {
-            TargetCtx::Start { .. } => Some((1..=TARGETS).map(|n| (CHAIN + n) as NodeId).collect()),
+            TargetCtx::Start { .. } => Some(
+                (1..=TARGETS)
+                    .map(|n| NodeId((CHAIN + n) as usize))
+                    .collect(),
+            ),
             TargetCtx::Edge { .. } => None,
         })
         .map(Cow::Owned))
     }
 }
 
-fn graph() -> AnyResult<Graph> {
+fn graph() -> AnyResult<ColumnarGraph> {
     let mut src = Vec::new();
     let mut dest = Vec::new();
     for node in 0..CHAIN {
@@ -65,10 +70,10 @@ fn graph() -> AnyResult<Graph> {
     Ok(Graph::from_arrow(nodes, edges)?)
 }
 
-fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> AnyResult<i64> {
+fn retained_search_bytes(graph: &ColumnarGraph, release_expanded: bool) -> AnyResult<i64> {
     let region = Region::new(GLOBAL);
     let run = SearchOptions {
-        start_nodes: vec![0u64.into()],
+        start_nodes: vec![NodeId(0)],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
         ..Default::default()

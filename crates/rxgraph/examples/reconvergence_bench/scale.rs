@@ -1,7 +1,7 @@
 //! Larger graphs and search spaces, with bounded result retention.
 use super::*;
 use anyhow::Result;
-use rxgraph::OwnedGraphId;
+use rxgraph::NodeId;
 
 const BATCH_SIZE: usize = 4096;
 
@@ -24,7 +24,7 @@ pub(crate) enum Shape {
 
 pub(crate) struct Dataset {
     pub(crate) case: Case,
-    pub(crate) starts: Vec<OwnedGraphId>,
+    pub(crate) starts: Vec<NodeId>,
     pub(crate) shape: Shape,
 }
 
@@ -62,7 +62,9 @@ impl Shape {
                         bits,
                         (components << depth) as usize,
                     )?,
-                    (0..components).map(|c| (c * 3 * depth).into()).collect(),
+                    (0..components)
+                        .map(|c| NodeId((c * 3 * depth) as usize))
+                        .collect(),
                 )
             }
             Self::Funnel {
@@ -96,10 +98,12 @@ impl Shape {
                         0,
                         (components * branches) as usize,
                     )?,
-                    (0..components).map(|c| (c * width).into()).collect(),
+                    (0..components)
+                        .map(|c| NodeId((c * width) as usize))
+                        .collect(),
                 )
             }
-            Self::Tree { depth } => (tree(depth)?, vec![0_u64.into()]),
+            Self::Tree { depth } => (tree(depth)?, vec![NodeId(0)]),
         };
         Ok(Dataset {
             case,
@@ -117,11 +121,8 @@ impl Shape {
     }
 }
 
-fn id(value: GraphId<'_>) -> u64 {
-    match value {
-        GraphId::U64(n) => n,
-        GraphId::Str(_) => unreachable!(),
-    }
+fn id(value: NodeId) -> u64 {
+    value.0 as u64
 }
 
 // Exhaustive, exact validation without retaining millions of output paths.
@@ -147,7 +148,7 @@ impl Validator {
         }
     }
 
-    pub(crate) fn check(&mut self, path: &GraphPath<'_, State<0>>) {
+    pub(crate) fn check(&mut self, path: &GraphPath<State<0>>) {
         assert_eq!(path.edges.len(), self.shape.depth() as usize);
         assert_eq!(path.nodes.len(), path.edges.len() + 1);
         assert!(path.intermediate_states.is_none());
@@ -264,14 +265,14 @@ fn execute_large<const COUNT: bool>(
         reject_depth: None,
     };
     let run = SearchOptions {
-        start_nodes: data.starts.clone(),
+        start_nodes: data.starts.to_vec(),
         strategy: TraversalStrategy::DepthFirst,
         parallel,
         ..Default::default()
     };
     let mut validator = COUNT.then(|| Validator::new(data, payload));
     let mut paths = 0;
-    let mut consume = |batch: &[GraphPath<'_, State<0>>]| {
+    let mut consume = |batch: &[GraphPath<State<0>>]| {
         paths += batch.len();
         black_box(batch);
         if let Some(validator) = &mut validator {
@@ -463,7 +464,7 @@ fn benchmark(job: &Job, samples: usize, minimum: f64) -> Result<Json> {
         "computed_transitions_cached": b.calls, "cache_hits": a.calls - b.calls,
         "hit_rate": 1.0 - b.calls as f64 / a.calls as f64,
         "cache_entries": b.entries, "cache_capacity_entries": b.capacity,
-        "live_entry_payload_bytes": b.entries * size_of::<((EdgeId, State<0>), Transition<State<0>>)>(),
+        "live_entry_payload_bytes": b.entries * size_of::<((NodeId, State<0>), Transition<State<0>>)>(),
         "work_units": job.work, "state_bytes": size_of::<State<0>>(), "parallel": job.parallel,
         "parallel_edges": a.stats.parallel_edges, "output": if job.eager {"eager"} else {"streaming"},
         "batch_size": if job.eager {0} else {BATCH_SIZE}, "cache_mode": "worker-local",
