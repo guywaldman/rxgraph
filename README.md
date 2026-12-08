@@ -48,14 +48,14 @@ See the [Rust guide](crates/rxgraph/README.md) for more examples.
 
 Median of three interleaved, single-threaded release runs on an Apple M3 Max and Rust 1.100.
 
-![rxgraph and Petgraph benchmark comparison](benches/topology-benchmark.svg)
+![rxgraph and petgraph benchmark comparison](benches/topology-benchmark.svg)
 
-Ratios are Petgraph divided by rxgraph; values above 1× favor rxgraph.
+Ratios are petgraph divided by rxgraph; values above 1× favor rxgraph.
 
 Each operation runs in a fresh process. Input uses `u32` endpoint pairs;
 generation is excluded from latency; peak RSS includes input and graph
-construction. Petgraph preallocates capacity; its shortest path uses BFS over
-Petgraph's neighbors. Traversal order can differ; shortest-path lengths are
+construction. petgraph preallocates capacity; its shortest path uses BFS over
+petgraph's neighbors. Traversal order can differ; shortest-path lengths are
 checked for agreement.
 
 Reproduce yourself:

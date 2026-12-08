@@ -118,6 +118,16 @@ def format_mb(value: float, *, grouped: bool = False) -> str:
     return format(value, f",.{precision}f" if grouped else f".{precision}f")
 
 
+def format_latency(value: float) -> str:
+    if value >= 1_000:
+        return f"{value / 1_000:.1f}s"
+    if value >= 100:
+        return f"{value:.0f}ms"
+    if value >= 1:
+        return f"{value:.1f}ms"
+    return f"{format_ms(value)}ms"
+
+
 def render_svg(rows: list[dict]) -> str:
     """Render the comparison without optional plotting dependencies."""
     widths = (178, 122, 122, 112, 122, 122, 134)
@@ -130,9 +140,9 @@ def render_svg(rows: list[dict]) -> str:
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="title description">',
-        '<title id="title">rxgraph and Petgraph topology benchmarks</title>',
+        '<title id="title">rxgraph and petgraph topology benchmarks</title>',
         '<desc id="description">Lower latency and peak memory cells are highlighted. '
-        "Ratios are Petgraph divided by rxgraph; values above one favor rxgraph.</desc>",
+        "Ratios are petgraph divided by rxgraph; values above one favor rxgraph.</desc>",
         "<style>text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;"
         "font-size:13px;fill:#222;font-variant-numeric:tabular-nums}</style>",
         f'<rect width="{width}" height="{height}" fill="white"/>',
@@ -140,11 +150,11 @@ def render_svg(rows: list[dict]) -> str:
     ]
     headers = (
         "Case",
-        "rxgraph ms",
-        "Petgraph ms",
+        "rxgraph",
+        "petgraph",
         "Speedup",
         "rxgraph MB",
-        "Petgraph MB",
+        "petgraph MB",
         "Memory ratio",
     )
     for i, title in enumerate(headers):
@@ -171,13 +181,13 @@ def render_svg(rows: list[dict]) -> str:
         scale = (
             f"{n // 1_000_000}M" if n >= 1_000_000 and n % 1_000_000 == 0 else f"{n:,}"
         )
-        case = f"{scale} · {labels[row['operation']]}"
+        case = f"{scale} {labels[row['operation']]}"
         parts.append(f'<text x="10" y="{y + 23}">{escape(case)}</text>')
         speed = ratio(row["petgraph_ms"], row["rxgraph_ms"])
         memory = ratio(row["petgraph_mb"], row["rxgraph_mb"])
         values = (
-            format_ms(row["rxgraph_ms"], grouped=True),
-            format_ms(row["petgraph_ms"], grouped=True),
+            format_latency(row["rxgraph_ms"]),
+            format_latency(row["petgraph_ms"]),
             f"{speed:.2f}×" if speed is not None else "—",
             format_mb(row["rxgraph_mb"], grouped=True),
             format_mb(row["petgraph_mb"], grouped=True),
