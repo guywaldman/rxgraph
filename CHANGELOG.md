@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0](https://github.com/guywaldman/rxgraph/compare/v0.19.0...v0.20.0) (2026-12-08)
+
+
+### Features
+
+* dramatically simplify graph APIs and benchmark against Petgraph ([#56](https://github.com/guywaldman/rxgraph/issues/56)) ([9c3fa5a](https://github.com/guywaldman/rxgraph/commit/9c3fa5ac1e92afcf4159ec54097ec476a4f76adf))
+
 ## [0.19.0](https://github.com/guywaldman/rxgraph/compare/v0.18.1...v0.19.0) (2026-12-06)
 
 
