@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{FirstResult, GraphStore, Kernel, NativeSearchStream, OutgoingEdge, SearchResult};
-use crate::{EdgeIndex, GraphError, GraphId, NodeIndex, SearchError, SearchOptions};
+use crate::{EdgeId, EdgeIndex, GraphError, NodeId, NodeIndex, SearchError, SearchOptions};
 
 /// A graph whose outgoing edges are generated as nodes are reached.
 ///
@@ -189,26 +189,26 @@ where
     type Node = N;
     type Edge = E;
 
-    fn contains_node(&self, id: GraphId) -> Result<bool, GraphError> {
+    fn contains_node(&self, id: NodeId) -> Result<bool, GraphError> {
         Ok(u32::try_from(id.0)
             .ok()
             .is_some_and(|index| self.nodes.get(index).is_some()))
     }
 
-    fn node(&self, id: GraphId) -> Result<&N, GraphError> {
+    fn node(&self, id: NodeId) -> Result<&N, GraphError> {
         self.nodes
             .get(u32::try_from(id.0).map_err(GraphError::new)?)
             .map(|node| &node.payload)
             .ok_or_else(|| GraphError::message(format!("unknown node {id}")))
     }
 
-    fn edge(&self, id: GraphId) -> Result<&E, GraphError> {
+    fn edge(&self, id: EdgeId) -> Result<&E, GraphError> {
         self.edges
             .get(u32::try_from(id.0).map_err(GraphError::new)?)
             .ok_or_else(|| GraphError::message(format!("unknown edge {id}")))
     }
 
-    fn outgoing(&self, src: GraphId) -> Result<&[OutgoingEdge], GraphError> {
+    fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge], GraphError> {
         let node = self
             .nodes
             .get(u32::try_from(src.0).map_err(GraphError::new)?)

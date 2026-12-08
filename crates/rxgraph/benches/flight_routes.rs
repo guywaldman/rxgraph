@@ -17,7 +17,7 @@ mod flight_routes {
         }
     }
 
-    pub(super) fn graph() -> rxgraph::Graph {
+    pub(super) fn graph() -> rxgraph::ColumnarGraph {
         workload().graph()
     }
 

@@ -1,10 +1,14 @@
 # rxgraph
 
-Graph algorithms and stateful path search for Rust and Python.
+rxgraph is a vision for what a hyper-performant graph library could be.<br>
+It addresees a gap in leading graph libraries: the ability to search a graph with **arbitrary state, constraints and complex state transitions** during traversal.
+
+rxgraph is a Rust crate ([crates.io/crates/rxgraph](https://crates.io/crates/rxgraph)) with a Python wrapper ([PyPI](https://pypi.org/project/rxgraph/)).
+While supporting small scales, it is primarily designed for in-memory processing of **large graphs** (hundreds of millions of nodes) and **arbitrarily complex search problems**.
 
 ## Python
 
-Install with `pip install rxgraph` (Python 3.11+).
+Install with `uv add rxgraph` or `pip install rxgraph` (Python 3.11+).
 
 ```python
 import rxgraph as rxg
@@ -25,33 +29,39 @@ print(result.paths[0].state)  # {'spent': 5}
 Add rxgraph with `cargo add rxgraph`.
 
 ```rust
-use rxgraph::{Graph, GraphId};
+use rxgraph::{Graph, NodeId};
 
 fn main() -> Result<(), rxgraph::GraphError> {
     let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 2)])?;
-    let path = graph.shortest_path(GraphId(0), GraphId(2))?;
+    let path = graph.shortest_path(NodeId(0), NodeId(2))?;
 
-    assert_eq!(path, Some(vec![GraphId(0), GraphId(1), GraphId(2)]));
+    assert_eq!(path, Some(vec![NodeId(0), NodeId(1), NodeId(2)]));
     Ok(())
 }
 ```
 
-Node and edge IDs are graph-local positions; removing an item shifts later IDs.
+Store a typed graph as `Graph<Node, Edge>`. Node and edge IDs are graph-local
+positions; removing an item shifts later IDs.
 See the [Rust guide](crates/rxgraph/README.md) for more examples.
 
-## Topology benchmarks
+## Benchmarks
 
-Median of three runs on an Apple M3 Max. Directed graphs have up to four edges
-per node; memory is peak process RSS in MB.
+Median of three interleaved, single-threaded release runs on an Apple M3 Max and Rust 1.100.
 
-| Case | rxgraph ms | Petgraph ms | igraph ms | rxgraph MB | Petgraph MB | igraph MB |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20M nodes, build | 258.33 | 166.96 | 1,102.94 | 2,648 | 3,368 | 6,882 |
-| 20M nodes, BFS | 155.20 | 442.21 | 511.06 | 2,909 | 3,533 | 7,047 |
-| 40M nodes, build | 507.64 | 341.67 | 2,348.96 | 5,288 | 6,728 | 13,762 |
-| 40M nodes, BFS | 312.41 | 887.63 | 1,006.04 | 5,809 | 7,054 | 14,090 |
+![rxgraph and Petgraph benchmark comparison](benches/topology-benchmark.svg)
 
-Petgraph 0.8.3 preallocates capacity; igraph 0.10.17 builds incoming and
-outgoing indexes and converts the edge input during build. RSS includes input
-and, for search, construction.
-[Benchmark runner](benches/compare_topology.py).
+Ratios are Petgraph divided by rxgraph; values above 1× favor rxgraph.
+
+Each operation runs in a fresh process. Input uses `u32` endpoint pairs;
+generation is excluded from latency; peak RSS includes input and graph
+construction. Petgraph preallocates capacity; its shortest path uses BFS over
+Petgraph's neighbors. Traversal order can differ; shortest-path lengths are
+checked for agreement.
+
+Reproduce yourself:
+
+```sh
+uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 --runs 3 --svg benches/topology-benchmark.svg
+```
+
+Use `--nodes` for smaller graphs and `--shape chain` for a chain.

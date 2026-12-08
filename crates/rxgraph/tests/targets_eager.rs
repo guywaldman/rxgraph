@@ -1,7 +1,8 @@
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
+use rxgraph::ColumnarGraph;
 use rxgraph::{
-    Graph, GraphId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    Graph, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx, plugin::MemoizableKernel,
 };
@@ -19,7 +20,7 @@ fn optimized(run: SearchOptions, options: TargetOptions) -> SearchOptions {
 struct HookSpy(Arc<AtomicUsize>);
 impl Kernel for HookSpy {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), rxgraph::GraphError> {
         Ok(())
     }
     fn transition(&self, _: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
@@ -28,13 +29,13 @@ impl Kernel for HookSpy {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok((match cx {
             TargetCtx::Start { .. } => Some(vec![
-                rxgraph::GraphId(1),
-                rxgraph::GraphId(2),
-                rxgraph::GraphId(4),
+                rxgraph::NodeId(1),
+                rxgraph::NodeId(2),
+                rxgraph::NodeId(4),
             ]),
             TargetCtx::Edge { .. } => None,
         })
@@ -47,7 +48,7 @@ fn native_search_uses_target_hooks_only_when_options_are_requested() -> AnyResul
     let graph = graph()?;
     let hooks = Arc::new(AtomicUsize::new(0));
     let run = SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         parallel: false,
         ..Default::default()
     };
@@ -75,7 +76,7 @@ fn first_search_honors_optimization_options_and_keeps_canonical_result() -> AnyR
     let graph = graph()?;
     let hooks = Arc::new(AtomicUsize::new(0));
     let run = SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         parallel: true,
         ..Default::default()
     };
@@ -96,15 +97,15 @@ fn first_search_honors_optimization_options_and_keeps_canonical_result() -> AnyR
 struct K;
 impl Kernel for K {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         let n = cx.state() + (cx.edge_id().0 as u64) + 1;
-        Ok(if cx.dest_id() == rxgraph::GraphId(4) {
+        Ok(if cx.dest_id() == rxgraph::NodeId(4) {
             Transition::Reject
-        } else if cx.dest_id() == rxgraph::GraphId(3)
-            || (cx.src_id() == rxgraph::GraphId(2) && cx.dest_id() == rxgraph::GraphId(1))
+        } else if cx.dest_id() == rxgraph::NodeId(3)
+            || (cx.src_id() == rxgraph::NodeId(2) && cx.dest_id() == rxgraph::NodeId(1))
         {
             Transition::Complete(n)
         } else {
@@ -114,26 +115,26 @@ impl Kernel for K {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok((match cx {
-            TargetCtx::Start { .. } => Some(vec![rxgraph::GraphId(1), rxgraph::GraphId(3)]),
+            TargetCtx::Start { .. } => Some(vec![rxgraph::NodeId(1), rxgraph::NodeId(3)]),
             TargetCtx::Edge {
                 edge, child: None, ..
-            } if edge.dest_id() == rxgraph::GraphId(4) => Some(vec![]),
+            } if edge.dest_id() == rxgraph::NodeId(4) => Some(vec![]),
             TargetCtx::Edge {
                 edge, child: None, ..
-            } if edge.dest_id() == rxgraph::GraphId(3) => Some(vec![rxgraph::GraphId(3)]),
+            } if edge.dest_id() == rxgraph::NodeId(3) => Some(vec![rxgraph::NodeId(3)]),
             TargetCtx::Edge {
                 edge, child: None, ..
-            } if edge.src_id() == rxgraph::GraphId(2) && edge.dest_id() == rxgraph::GraphId(1) => {
-                Some(vec![rxgraph::GraphId(1)])
+            } if edge.src_id() == rxgraph::NodeId(2) && edge.dest_id() == rxgraph::NodeId(1) => {
+                Some(vec![rxgraph::NodeId(1)])
             }
             _ => None,
         })
         .map(Cow::Owned))
     }
 }
-fn graph() -> AnyResult<Graph> {
+fn graph() -> AnyResult<ColumnarGraph> {
     Ok(Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3, 4]))?,
         record_batch!(
@@ -154,7 +155,7 @@ fn targeted_eager_matches_ordinary_search_with_cycles_and_intermediate_targets()
             for history in [false, true] {
                 for limit in [None, Some(0), Some(1), Some(2), Some(20)] {
                     let run = SearchOptions {
-                        start_nodes: vec![GraphId(0)],
+                        start_nodes: vec![NodeId(0)],
                         strategy,
                         parallel: false,
                         max_depth: Some(6),
@@ -195,7 +196,7 @@ fn targeted_eager_matches_ordinary_search_with_cycles_and_intermediate_targets()
 struct Count(Arc<AtomicUsize>);
 impl Kernel for Count {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), rxgraph::GraphError> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -206,9 +207,9 @@ impl Kernel for Count {
     fn possible_targets<'a>(
         &'a self,
         _: &TargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(Some(Cow::Owned(vec![rxgraph::GraphId(3)])))
+        Ok(Some(Cow::Owned(vec![rxgraph::NodeId(3)])))
     }
 }
 #[test]
@@ -216,7 +217,7 @@ fn reverse_stream_is_lazy_and_zero_limit_does_no_kernel_work() -> AnyResult<()> 
     let graph = graph()?;
     let calls = Arc::new(AtomicUsize::new(0));
     let run = SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         max_paths: Some(0),
         ..Default::default()
     };
@@ -246,18 +247,18 @@ fn reverse_stream_is_lazy_and_zero_limit_does_no_kernel_work() -> AnyResult<()> 
 struct Reconverging(Arc<AtomicUsize>);
 impl Kernel for Reconverging {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.0.fetch_add(1, Ordering::Relaxed);
-        let state = if cx.src_id() == rxgraph::GraphId(0) {
+        let state = if cx.src_id() == rxgraph::NodeId(0) {
             cx.dest_id().0 as u64
         } else {
             *cx.state()
         };
         Ok(
-            if cx.dest_id() == rxgraph::GraphId(3) || cx.dest_id() == rxgraph::GraphId(4) {
+            if cx.dest_id() == rxgraph::NodeId(3) || cx.dest_id() == rxgraph::NodeId(4) {
                 if (cx.dest_id().0 as u64) == state + 2 {
                     Transition::Complete(state)
                 } else {
@@ -271,13 +272,13 @@ impl Kernel for Reconverging {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok((match cx {
-            TargetCtx::Start { .. } => Some(vec![rxgraph::GraphId(3), rxgraph::GraphId(4)]),
+            TargetCtx::Start { .. } => Some(vec![rxgraph::NodeId(3), rxgraph::NodeId(4)]),
             TargetCtx::Edge {
                 edge, child: None, ..
-            } if edge.src_id() == rxgraph::GraphId(0) => {
-                Some(vec![rxgraph::GraphId(edge.dest_id().0 + 2)])
+            } if edge.src_id() == rxgraph::NodeId(0) => {
+                Some(vec![rxgraph::NodeId(edge.dest_id().0 + 2)])
             }
             _ => None,
         })
@@ -305,7 +306,7 @@ fn reverse_intersects_each_reconverging_paths_own_target_bound() -> AnyResult<()
         TraversalStrategy::BreadthFirst,
     ] {
         let run = SearchOptions {
-            start_nodes: vec![GraphId(0)],
+            start_nodes: vec![NodeId(0)],
             strategy,
             parallel: false,
             ..Default::default()
@@ -355,7 +356,7 @@ fn target_refinement_composes_with_memoization() -> AnyResult<()> {
         TraversalStrategy::BreadthFirst,
     ] {
         let run = SearchOptions {
-            start_nodes: vec![GraphId(0); 8],
+            start_nodes: vec![NodeId(0); 8],
             strategy,
             parallel: false,
             ..Default::default()
@@ -384,7 +385,7 @@ fn target_refinement_composes_with_memoization() -> AnyResult<()> {
 struct ManyTargets;
 impl Kernel for ManyTargets {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), rxgraph::GraphError> {
         Ok(())
     }
     fn transition(&self, _: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
@@ -393,9 +394,9 @@ impl Kernel for ManyTargets {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok((if matches!(cx, TargetCtx::Start { .. }) {
-            Some((1..=10).map(rxgraph::GraphId).collect())
+            Some((1..=10).map(rxgraph::NodeId).collect())
         } else {
             None
         })
@@ -413,7 +414,7 @@ fn many_targets_use_conservative_reverse_fallback() -> AnyResult<()> {
         )?,
     )?;
     let run = SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         parallel: false,
         ..Default::default()
     };
@@ -438,7 +439,7 @@ fn many_targets_use_conservative_reverse_fallback() -> AnyResult<()> {
 struct EmptyTargets(Arc<AtomicUsize>);
 impl Kernel for EmptyTargets {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), rxgraph::GraphError> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -449,7 +450,7 @@ impl Kernel for EmptyTargets {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok((if matches!(cx, TargetCtx::Start { .. }) {
             Some(vec![])
         } else {
@@ -469,7 +470,7 @@ fn empty_initial_targets_skip_exact_kernel_work() -> AnyResult<()> {
             for reverse in [false, true] {
                 let calls = Arc::new(AtomicUsize::new(0));
                 let run = SearchOptions {
-                    start_nodes: vec![GraphId(0)],
+                    start_nodes: vec![NodeId(0)],
                     strategy,
                     parallel: false,
                     ..Default::default()
@@ -495,7 +496,11 @@ fn empty_initial_targets_skip_exact_kernel_work() -> AnyResult<()> {
 struct PreOnly;
 impl Kernel for PreOnly {
     type State = u64;
-    fn initial_state(&self, graph: &Graph, start: GraphId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(
+        &self,
+        graph: &ColumnarGraph,
+        start: NodeId,
+    ) -> Result<u64, rxgraph::GraphError> {
         K.initial_state(graph, start)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
@@ -504,11 +509,11 @@ impl Kernel for PreOnly {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         match cx {
             TargetCtx::Start { .. } => Ok(Some(Cow::Borrowed(&[
-                rxgraph::GraphId(1),
-                rxgraph::GraphId(3),
+                rxgraph::NodeId(1),
+                rxgraph::NodeId(3),
             ]))),
             TargetCtx::Edge { child, .. } => {
                 assert!(child.is_none(), "post-transition hook must be skipped");
@@ -525,7 +530,7 @@ impl Kernel for PreOnly {
 fn child_independent_bounds_skip_post_transition_hooks() -> AnyResult<()> {
     let graph = graph()?;
     let run = SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         parallel: false,
         ..Default::default()
     };

@@ -1,4 +1,5 @@
 //! Compare public, serial topology APIs on identical directed graphs.
+use rxgraph::ColumnarGraph;
 use std::{env, hint::black_box, time::Instant};
 
 use anyhow::{Context, Result};
@@ -8,7 +9,7 @@ use petgraph::{
     graph::{DiGraph, NodeIndex as PetNode},
     visit::{Bfs, Dfs},
 };
-use rxgraph::{Graph, GraphId};
+use rxgraph::{Graph, NodeId};
 use serde_json::{Value, json};
 
 type Edges = Vec<(u64, u64, u64)>;
@@ -26,7 +27,7 @@ fn input(n: usize, branching: bool) -> Edges {
     edges
 }
 
-fn rxgraph(n: usize, edges: &Edges) -> Result<Graph> {
+fn rxgraph(n: usize, edges: &Edges) -> Result<ColumnarGraph> {
     Ok(Graph::from_parts(
         std::iter::repeat_n((), n),
         edges
@@ -50,7 +51,7 @@ fn petgraph(n: usize, edges: &Edges) -> DiGraph<u64, u64> {
     graph
 }
 
-fn ids(nodes: Vec<GraphId>) -> Vec<u64> {
+fn ids(nodes: Vec<NodeId>) -> Vec<u64> {
     nodes.into_iter().map(|node| node.0 as u64).collect()
 }
 
@@ -190,7 +191,7 @@ fn main() -> Result<()> {
         let edges = input(n, branching);
         let rx = rxgraph(n, &edges)?;
         let pet = petgraph(n, &edges);
-        let same_set = |a: &Vec<GraphId>, b: &Vec<u64>| {
+        let same_set = |a: &Vec<NodeId>, b: &Vec<u64>| {
             let mut a = ids(a.clone());
             let mut b = b.to_vec();
             a.sort_unstable();

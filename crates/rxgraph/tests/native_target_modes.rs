@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::Result as AnyResult;
 use rxgraph::{
-    Evaluation, GraphId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    Evaluation, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
     native::{self, GraphStore, OutgoingEdge},
 };
 
@@ -24,21 +24,21 @@ impl Store {
             edges: vec![
                 vec![
                     OutgoingEdge {
-                        edge: GraphId(0),
-                        dest: GraphId(1),
+                        edge: NodeId(0),
+                        dest: NodeId(1),
                     },
                     OutgoingEdge {
-                        edge: GraphId(1),
-                        dest: GraphId(2),
+                        edge: NodeId(1),
+                        dest: NodeId(2),
                     },
                 ],
                 vec![OutgoingEdge {
-                    edge: GraphId(2),
-                    dest: GraphId(3),
+                    edge: NodeId(2),
+                    dest: NodeId(3),
                 }],
                 vec![OutgoingEdge {
-                    edge: GraphId(3),
-                    dest: GraphId(4),
+                    edge: NodeId(3),
+                    dest: NodeId(4),
                 }],
                 vec![],
                 vec![],
@@ -49,26 +49,26 @@ impl Store {
 impl GraphStore for Store {
     type Node = ();
     type Edge = ();
-    fn contains_node(&self, id: GraphId) -> Result<bool, rxgraph::GraphError> {
+    fn contains_node(&self, id: NodeId) -> Result<bool, rxgraph::GraphError> {
         Ok(id.0 < self.edges.len())
     }
     fn dense_node_count(&self) -> Option<usize> {
         self.dense.then_some(self.edges.len())
     }
-    fn outgoing(&self, id: GraphId) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
+    fn outgoing(&self, id: NodeId) -> Result<&[OutgoingEdge], rxgraph::GraphError> {
         Ok(&self.edges[id.0])
     }
-    fn node(&self, _: GraphId) -> Result<&(), rxgraph::GraphError> {
+    fn node(&self, _: NodeId) -> Result<&(), rxgraph::GraphError> {
         Ok(&())
     }
-    fn edge(&self, _: GraphId) -> Result<&(), rxgraph::GraphError> {
+    fn edge(&self, _: NodeId) -> Result<&(), rxgraph::GraphError> {
         Ok(&())
     }
 }
 
 #[derive(Clone)]
 struct Machine {
-    targets: Vec<GraphId>,
+    targets: Vec<NodeId>,
     stateful: bool,
     post: Arc<AtomicUsize>,
 }
@@ -84,7 +84,7 @@ impl native::Kernel for Machine {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), (), u32>,
     ) -> Result<Transition<u32>, Self::Error> {
-        Ok(if cx.dest_id() == GraphId(3) {
+        Ok(if cx.dest_id() == NodeId(3) {
             Transition::Complete(cx.state() + 1)
         } else {
             Transition::Continue(cx.state() + 1)
@@ -93,7 +93,7 @@ impl native::Kernel for Machine {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), (), u32>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
         if let native::TargetCtx::Edge { child: Some(_), .. } = cx {
             self.post.fetch_add(1, Ordering::Relaxed);
         }
@@ -134,7 +134,7 @@ impl native::Kernel for StateRefines {
         &self,
         cx: &native::EdgeCtx<'_, '_, (), (), u32>,
     ) -> Result<Transition<u32>, Self::Error> {
-        Ok(if cx.dest_id() == GraphId(3) {
+        Ok(if cx.dest_id() == NodeId(3) {
             Transition::Complete(cx.state() + 1)
         } else {
             Transition::Continue(cx.state() + 1)
@@ -143,21 +143,21 @@ impl native::Kernel for StateRefines {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), (), u32>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
         match cx {
             native::TargetCtx::Edge {
                 edge,
                 child: Some(1),
                 ..
-            } if edge.dest_id() == GraphId(2) => Ok(Some(Cow::Borrowed(&[]))),
-            _ => Ok(Some(Cow::Borrowed(&[GraphId(3)]))),
+            } if edge.dest_id() == NodeId(2) => Ok(Some(Cow::Borrowed(&[]))),
+            _ => Ok(Some(Cow::Borrowed(&[NodeId(3)]))),
         }
     }
 }
 
 fn run() -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
         intermediate_states: true,
@@ -179,7 +179,7 @@ fn native_target_modes_match_search_and_stream() -> AnyResult<()> {
     for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
         for reverse in [false, true] {
             let kernel = Machine {
-                targets: vec![GraphId(3)],
+                targets: vec![NodeId(3)],
                 stateful: true,
                 post: post.clone(),
             };
@@ -236,7 +236,7 @@ fn native_post_transition_hook_is_optional() -> AnyResult<()> {
     for stateful in [false, true] {
         let post = Arc::new(AtomicUsize::new(0));
         let kernel = Machine {
-            targets: vec![GraphId(3)],
+            targets: vec![NodeId(3)],
             stateful,
             post: post.clone(),
         };
@@ -255,7 +255,7 @@ fn native_post_transition_hook_is_optional() -> AnyResult<()> {
 fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()> {
     let post = Arc::new(AtomicUsize::new(0));
     let unknown = Machine {
-        targets: vec![GraphId(99)],
+        targets: vec![NodeId(99)],
         stateful: false,
         post: post.clone(),
     };
@@ -267,7 +267,7 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()>
     .unwrap_err();
     assert!(err.to_string().contains("unknown target node"));
     let kernel = Machine {
-        targets: vec![GraphId(3)],
+        targets: vec![NodeId(3)],
         stateful: false,
         post,
     };
@@ -293,7 +293,7 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()>
 fn native_unknown_bounds_preserve_paths() -> AnyResult<()> {
     let store = Store::new(true);
     let kernel = Machine {
-        targets: vec![GraphId(3)],
+        targets: vec![NodeId(3)],
         stateful: false,
         post: Arc::new(AtomicUsize::new(0)),
     };

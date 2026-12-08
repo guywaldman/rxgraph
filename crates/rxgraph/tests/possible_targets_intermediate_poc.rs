@@ -2,8 +2,9 @@
 //! benchmark's terminal-only lazy implementation or a production traversal.
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
+use rxgraph::ColumnarGraph;
 use rxgraph::{
-    Graph, GraphId, SearchOptions, Transition, TraversalStrategy,
+    Graph, NodeId, SearchOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
 };
 use std::collections::VecDeque;
@@ -41,7 +42,7 @@ fn apply(edge: usize, state: u64) -> Transition<u64> {
 struct Exact;
 impl Kernel for Exact {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
@@ -56,7 +57,7 @@ struct Path {
     targets: u8,
 }
 fn convert(paths: Vec<rxgraph::GraphPath<u64>>) -> Vec<Path> {
-    fn ids(v: Vec<GraphId>) -> Vec<u64> {
+    fn ids(v: Vec<NodeId>) -> Vec<u64> {
         v.into_iter().map(|i| i.0 as u64).collect()
     }
     paths
@@ -187,7 +188,7 @@ fn candidate_target_can_continue_and_cycles_preserve_order_and_limits() -> AnyRe
         for visits in [1, 2] {
             for limit in [None, Some(0), Some(1), Some(2), Some(20)] {
                 let cfg = SearchOptions {
-                    start_nodes: vec![GraphId(0)],
+                    start_nodes: vec![NodeId(0)],
                     strategy,
                     parallel: false,
                     max_depth: Some(6),

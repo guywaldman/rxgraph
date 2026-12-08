@@ -391,29 +391,26 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             return f"{type(self).__name__}(nodes={self.node_count}, edges={self.edge_count})"
 
         def to_dot(self) -> str:
-            """Return Graphviz DOT with node labels and edge IDs as labels."""
+            """Return Graphviz DOT with IDs and payloads, loading lazy rows as needed."""
 
-            def quote(value: Any) -> str:
+            def label(identifier: int, payload: dict[str, Any]) -> str:
+                value = f"{identifier}: {payload}" if payload else str(identifier)
                 return (
-                    str(value)
-                    .replace("\\", "\\\\")
+                    value.replace("\\", "\\\\")
                     .replace('"', '\\"')
                     .replace("\n", "\\n")
                     .replace("\r", "\\r")
                 )
 
-            inner = self._inner
-            node_indices = {}
             lines = ["digraph {"]
-            for index, node in inner._nodes():
-                node_indices[node] = index
-                label = node
-                lines.append(f'    n{index} [label="{quote(label)}"];')
-            for _, edge, src, dest in inner._edges():
-                label = edge
+            for node in self.nodes():
                 lines.append(
-                    f"    n{node_indices[src]} -> n{node_indices[dest]} "
-                    f'[label="{quote(label)}"];'
+                    f'    n{node.id} [label="{label(node.id, node.payload)}"];'
+                )
+            for edge in self.edges():
+                lines.append(
+                    f"    n{edge.source} -> n{edge.destination} "
+                    f'[label="{label(edge.id, edge.payload)}"];'
                 )
             return "\n".join([*lines, "}", ""])
 

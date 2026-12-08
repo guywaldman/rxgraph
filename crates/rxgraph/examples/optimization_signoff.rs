@@ -1,8 +1,9 @@
 //! End-to-end measurements through native traversal APIs.
 use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
+use rxgraph::ColumnarGraph;
 use rxgraph::{
-    Evaluation, Graph, GraphId, GraphPath, SearchOptions, SearchStats, TargetOptions, Transition,
+    Evaluation, Graph, GraphPath, NodeId, SearchOptions, SearchStats, TargetOptions, Transition,
     TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx, plugin::MemoizableKernel,
 };
@@ -30,7 +31,7 @@ struct State {
     depth: u8,
 }
 struct Fixture {
-    graph: Graph,
+    graph: ColumnarGraph,
     target_base: u64,
     gate: bool,
     unknown: bool,
@@ -65,10 +66,10 @@ impl Fixture {
             unknown,
         })
     }
-    fn targets(&self, mask: u8) -> Vec<GraphId> {
+    fn targets(&self, mask: u8) -> Vec<NodeId> {
         (0..8)
             .filter(|i| mask & (1 << i) != 0)
-            .map(|i| GraphId((self.target_base + i) as usize))
+            .map(|i| NodeId((self.target_base + i) as usize))
             .collect()
     }
 }
@@ -90,7 +91,7 @@ fn node_depth(mut n: u64) -> u8 {
     }
     depth
 }
-fn possible(f: &Fixture, depth: u8, dest: GraphId) -> Option<u8> {
+fn possible(f: &Fixture, depth: u8, dest: NodeId) -> Option<u8> {
     if f.gate {
         return None;
     }
@@ -127,7 +128,7 @@ struct WorkKernel<'a, const COUNT: bool> {
 }
 impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(State {
             score: 7,
             mask: ALL,
@@ -167,7 +168,7 @@ impl<const COUNT: bool> Kernel for WorkKernel<'_, COUNT> {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         if self.data.unknown {
             return Ok(None);
         }
@@ -189,7 +190,7 @@ impl<const COUNT: bool> MemoizableKernel for WorkKernel<'_, COUNT> {
     }
 }
 type Row = (Vec<u64>, Vec<u64>, State);
-fn ids(v: Vec<GraphId>) -> Vec<u64> {
+fn ids(v: Vec<NodeId>) -> Vec<u64> {
     v.into_iter().map(|id| id.0 as u64).collect()
 }
 fn row(p: GraphPath<State>) -> Row {
@@ -206,7 +207,7 @@ fn run<const COUNT: bool>(
     arm: usize,
 ) -> AnyResult<Outcome> {
     let run = SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         strategy,
         parallel: false,
         ..Default::default()
@@ -274,7 +275,7 @@ fn main() -> AnyResult<()> {
         let cold = Instant::now();
         let _ = f.graph.ancestors_many(
             &(f.target_base..f.target_base + 8)
-                .map(|id| GraphId(id as usize))
+                .map(|id| NodeId(id as usize))
                 .collect::<Vec<_>>(),
         )?;
         let cold = cold.elapsed().as_secs_f64();
@@ -297,7 +298,7 @@ fn main() -> AnyResult<()> {
             black_box(
                 f.graph.ancestors_many(
                     &(f.target_base..f.target_base + 8)
-                        .map(|id| GraphId(id as usize))
+                        .map(|id| NodeId(id as usize))
                         .collect::<Vec<_>>(),
                 )?,
             );

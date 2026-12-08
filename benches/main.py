@@ -290,95 +290,44 @@ def search_stats(result: rxg.SearchResult) -> tuple[int, int]:
 
 
 def run_topology(data: PreparedData, profile: Profile) -> dict[str, Any]:
-    import igraph
-    import networkx as nx
-
     nodes, edges, read_seconds = read_tables(data)
-    pairs = list(zip(edges["src"].to_list(), edges["dest"].to_list(), strict=True))
     node_count = nodes.height
 
     def build_rx() -> rxg.Graph:
         return rxg.Graph(nodes, edges)
 
-    def build_igraph() -> igraph.Graph:
-        return igraph.Graph(n=node_count, edges=pairs, directed=True)
-
-    def build_networkx() -> nx.DiGraph:
-        graph = nx.DiGraph()
-        graph.add_nodes_from(range(node_count))
-        graph.add_edges_from(pairs)
-        return graph
-
-    builders = {
-        "rxgraph-arrow-u64": build_rx,
-        "igraph": build_igraph,
-        "networkx": build_networkx,
-    }
-    build_samples = {
-        name: measure_one(build, warmups=profile.warmups, runs=profile.runs)
-        for name, build in builders.items()
-    }
-    graphs = {name: build() for name, build in builders.items()}
+    samples = measure_one(build_rx, warmups=profile.warmups, runs=profile.runs)
+    graph = build_rx()
     target = node_count - 1
     operations = {
-        "bfs": {
-            "rxgraph-arrow-u64": lambda: graphs["rxgraph-arrow-u64"].bfs(0),
-            "igraph": lambda: graphs["igraph"].bfs(0, mode="OUT")[0],
-            "networkx": lambda: list(nx.bfs_tree(graphs["networkx"], 0)),
-        },
-        "shortest_path": {
-            "rxgraph-arrow-u64": lambda: graphs["rxgraph-arrow-u64"].shortest_path(
-                0, target
-            ),
-            "igraph": lambda: graphs["igraph"].get_shortest_paths(
-                0, to=target, mode="OUT"
-            )[0],
-            "networkx": lambda: nx.shortest_path(graphs["networkx"], 0, target),
-        },
-        "degrees": {
-            "rxgraph-arrow-u64": lambda: graphs["rxgraph-arrow-u64"].degrees(),
-            "igraph": lambda: graphs["igraph"].degree(mode="ALL"),
-            "networkx": lambda: [
-                graphs["networkx"].degree(node) for node in range(node_count)
-            ],
-        },
-        "weak_components": {
-            "rxgraph-arrow-u64": lambda: graphs[
-                "rxgraph-arrow-u64"
-            ].weakly_connected_components(),
-            "igraph": lambda: graphs["igraph"].connected_components(mode="weak"),
-            "networkx": lambda: list(
-                nx.weakly_connected_components(graphs["networkx"])
-            ),
-        },
-    }
-    normalizers = {
-        "bfs": lambda result: tuple(sorted(result)),
-        "shortest_path": lambda result: (len(result), result[0], result[-1]),
-        "degrees": lambda result: tuple(result.values() if isinstance(result, dict) else result),
-        "weak_components": lambda result: tuple(
-            sorted(tuple(sorted(group)) for group in result)
+        "bfs": (lambda: graph.bfs(0), lambda result: tuple(sorted(result))),
+        "shortest_path": (
+            lambda: graph.shortest_path(0, target),
+            lambda result: (len(result), result[0], result[-1]),
+        ),
+        "degrees": (lambda: graph.degrees(), lambda result: tuple(result.values())),
+        "weak_components": (
+            lambda: graph.weakly_connected_components(),
+            lambda result: tuple(sorted(tuple(sorted(group)) for group in result)),
         ),
     }
     measured = {}
-    for operation, runners in operations.items():
-        cases = [
-            TimedCase(name, run, normalizers[operation])
-            for name, run in runners.items()
-        ]
-        values = measure_cases(cases, warmups=profile.warmups, runs=profile.runs)
-        baseline = values[0].median_seconds
-        measured[operation] = [as_json(value, baseline) for value in values]
+    for operation, (run, normalize) in operations.items():
+        values = measure_cases(
+            [TimedCase("rxgraph-arrow-u64", run, normalize)],
+            warmups=profile.warmups,
+            runs=profile.runs,
+        )
+        measured[operation] = [as_json(values[0], values[0].median_seconds)]
     return {
         "setup": setup_report(data, read_seconds, 0.0),
-        "graph": {"nodes": node_count, "edges": len(pairs)},
+        "graph": {"nodes": node_count, "edges": edges.height},
         "build": {
-            name: {
+            "rxgraph-arrow-u64": {
                 "samples_seconds": samples,
                 "median_seconds": statistics.median(samples),
                 "p90_seconds": percentile90(samples),
             }
-            for name, samples in build_samples.items()
         },
         "operations": measured,
     }

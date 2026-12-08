@@ -1,8 +1,8 @@
 use std::{borrow::Cow, error::Error, fmt, result::Result};
 
 use rxgraph::{
-    EdgeCtx, Graph, GraphId, Kernel, SearchError, SearchOptions, StartCtx, TargetCtx,
-    TargetOptions, Transition, native,
+    EdgeCtx, Graph, Kernel, NodeId, SearchError, SearchOptions, StartCtx, TargetCtx, TargetOptions,
+    Transition, native,
 };
 
 #[derive(Debug, PartialEq)]
@@ -43,7 +43,7 @@ impl Kernel for FailingKernel {
     fn possible_targets<'a>(
         &'a self,
         _: &TargetCtx<'a, (), (), ()>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, Failure> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, Failure> {
         if self.0 == Failure::Targets {
             Err(Failure::Targets)
         } else {
@@ -59,7 +59,7 @@ fn typed_kernel_errors_survive_eager_parallel_and_streaming_searches() -> Result
     for parallel in [false, true] {
         let options = SearchOptions {
             parallel,
-            ..SearchOptions::new([GraphId(0)])
+            ..SearchOptions::new([NodeId(0)])
         };
         assert!(matches!(
             graph.search(FailingKernel(Failure::Start), options.clone()),
@@ -80,11 +80,11 @@ fn typed_kernel_errors_survive_eager_parallel_and_streaming_searches() -> Result
         native::search(
             &graph,
             FailingKernel(Failure::Edge),
-            SearchOptions::new([GraphId(0)])
+            SearchOptions::new([NodeId(0)])
         ),
         Err(SearchError::Kernel(Failure::Edge))
     ));
-    let options = SearchOptions::new([GraphId(0)]).with_optimizations(TargetOptions::default());
+    let options = SearchOptions::new([NodeId(0)]).with_optimizations(TargetOptions::default());
     assert!(matches!(
         graph.search(FailingKernel(Failure::Targets), options.clone()),
         Err(SearchError::Kernel(Failure::Targets))
@@ -101,10 +101,10 @@ fn typed_kernel_errors_survive_eager_parallel_and_streaming_searches() -> Result
 fn graph_errors_preserve_source_and_do_not_become_kernel_errors() {
     let err = rxgraph::GraphError::new(std::io::Error::other("store failed"));
     assert!(err.downcast_ref::<std::io::Error>().is_some());
-    let graph = Graph::new::<(), ()>().unwrap();
+    let graph = Graph::<(), ()>::new().unwrap();
     let result = graph.search(
         FailingKernel(Failure::Edge),
-        SearchOptions::new([GraphId(99)]),
+        SearchOptions::new([NodeId(99)]),
     );
     assert!(matches!(result, Err(SearchError::Graph(_))));
     let err = Graph::from_parts([()], [(0_usize, 1_usize)]).err().unwrap();

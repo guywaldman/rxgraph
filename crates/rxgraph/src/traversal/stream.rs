@@ -10,7 +10,7 @@ use super::{
     native::{self, NativeSearchAdapter},
     targets::TargetBackend,
 };
-use crate::{Graph, GraphPath, SearchOptions, SearchStats, StateRow};
+use crate::{GraphPath, GraphStorage as Graph, SearchOptions, SearchStats, StateRow};
 use anyhow::{Result as AnyResult, bail};
 use std::result::Result;
 use std::{marker::PhantomData, sync::Arc};

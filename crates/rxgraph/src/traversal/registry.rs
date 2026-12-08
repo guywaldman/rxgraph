@@ -10,7 +10,7 @@ use anyhow::Result as AnyResult;
 use serde::Serialize;
 
 use crate::{
-    Graph, StateRow,
+    GraphStorage as Graph, StateRow,
     traversal::{
         Kernel, SearchOptions, SearchResult, TargetOptions,
         typed::{self, OwnedSearchResult, ParquetPaths, TypedKernel, TypedPayloadCache},

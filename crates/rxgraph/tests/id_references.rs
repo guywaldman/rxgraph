@@ -1,5 +1,5 @@
 use arrow::array::record_batch;
-use rxgraph::{Graph, GraphId, ReachSpec, SearchOptions, Transition};
+use rxgraph::{Graph, NodeId, ReachSpec, SearchOptions, Transition};
 
 #[test]
 fn ids_identify_rows_across_graph_operations() -> Result<(), rxgraph::GraphError> {
@@ -17,30 +17,27 @@ fn ids_identify_rows_across_graph_operations() -> Result<(), rxgraph::GraphError
     .unwrap();
     let graph = Graph::from_arrow(nodes, edges)?;
     assert_eq!(
-        graph.bfs(GraphId(0), None)?,
-        [GraphId(0), GraphId(1), GraphId(2)]
+        graph.bfs(NodeId(0), None)?,
+        [NodeId(0), NodeId(1), NodeId(2)]
     );
     assert_eq!(
-        graph.dfs(GraphId(0), None)?,
-        [GraphId(0), GraphId(1), GraphId(2)]
+        graph.dfs(NodeId(0), None)?,
+        [NodeId(0), NodeId(1), NodeId(2)]
     );
     assert_eq!(
-        graph.shortest_path(GraphId(0), GraphId(2))?,
-        Some(vec![GraphId(0), GraphId(1), GraphId(2)])
+        graph.shortest_path(NodeId(0), NodeId(2))?,
+        Some(vec![NodeId(0), NodeId(1), NodeId(2)])
     );
+    assert_eq!(graph.ancestors_many(&[NodeId(2)])?, [NodeId(1), NodeId(0)]);
     assert_eq!(
-        graph.ancestors_many(&[GraphId(2)])?,
-        [GraphId(1), GraphId(0)]
+        graph.descendants_many(&[NodeId(0)])?,
+        [NodeId(1), NodeId(2)]
     );
-    assert_eq!(
-        graph.descendants_many(&[GraphId(0)])?,
-        [GraphId(1), GraphId(2)]
-    );
-    assert_eq!(graph.node_at(GraphId(0))?.u64("value")?, Some(100));
-    assert_eq!(graph.node_at(GraphId(1))?.u64("value")?, Some(200));
-    assert_eq!(graph.edge_at(GraphId(1))?.u64("weight")?, Some(9));
-    assert!(graph.node_at(GraphId(3)).is_err());
-    assert!(graph.edge_at(GraphId(2)).is_err());
+    assert_eq!(graph.node_at(NodeId(0))?.u64("value")?, Some(100));
+    assert_eq!(graph.node_at(NodeId(1))?.u64("value")?, Some(200));
+    assert_eq!(graph.edge_at(NodeId(1))?.u64("weight")?, Some(9));
+    assert!(graph.node_at(NodeId(3)).is_err());
+    assert!(graph.edge_at(NodeId(2)).is_err());
     let result = graph.search_with(
         (),
         |cx| {
@@ -49,19 +46,19 @@ fn ids_identify_rows_across_graph_operations() -> Result<(), rxgraph::GraphError
             assert_eq!(cx.edge()?.u64("weight")?, Some(7));
             assert_eq!(
                 (cx.src_id(), cx.dest_id(), cx.edge_id()),
-                (GraphId(0), GraphId(1), GraphId(0))
+                (NodeId(0), NodeId(1), NodeId(0))
             );
             Ok(Transition::Complete(()))
         },
-        SearchOptions::new([GraphId(0)]),
+        SearchOptions::new([NodeId(0)]),
     )?;
-    assert_eq!(result.paths[0].nodes, [GraphId(0), GraphId(1)]);
+    assert_eq!(result.paths[0].nodes, [NodeId(0), NodeId(1)]);
     let index = graph.reach_index(ReachSpec {
-        sets: vec![(1, vec![GraphId(1), GraphId(2)])],
+        sets: vec![(1, vec![NodeId(1), NodeId(2)])],
         ..Default::default()
     })?;
-    assert!(index.reaches(&graph, 1, GraphId(0))?);
-    assert!(index.reaches(&graph, 1, GraphId(99)).is_err());
+    assert!(index.reaches(&graph, 1, NodeId(0))?);
+    assert!(index.reaches(&graph, 1, NodeId(99)).is_err());
     Ok(())
 }
 
@@ -76,8 +73,8 @@ fn edge_ids_resolve_to_payload_rows() -> Result<(), rxgraph::GraphError> {
     )
     .unwrap();
     let graph = Graph::from_arrow(nodes, edges)?;
-    assert_eq!(graph.edge_at(GraphId(0))?.u64("cost")?, Some(5));
-    assert!(graph.edge_at(GraphId(1)).is_err());
+    assert_eq!(graph.edge_at(NodeId(0))?.u64("cost")?, Some(5));
+    assert!(graph.edge_at(NodeId(1)).is_err());
     Ok(())
 }
 
@@ -125,7 +122,7 @@ fn csr_fallback_preserves_edge_ids_and_order() -> Result<(), rxgraph::GraphError
                 .enumerate()
                 .filter(move |(_, edge)| edge.0 == source)
         })
-        .map(|(id, &(src, dest))| (GraphId(id), GraphId(src), GraphId(dest)))
+        .map(|(id, &(src, dest))| (NodeId(id), NodeId(src), NodeId(dest)))
         .collect();
     assert_eq!(actual, expected);
     Ok(())

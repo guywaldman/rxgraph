@@ -34,7 +34,7 @@ use parquet::arrow::arrow_reader::{
 use rayon::prelude::*;
 
 use crate::{
-    graph::{Graph, GraphId, NodeIndex},
+    graph::{EdgeId, Graph, NodeId, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, TargetOptions,
         engine::RunConfig,
@@ -571,7 +571,7 @@ impl<K: TypedKernel> native::Kernel for KernelAdapter<K> {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, Self::Node, Self::Edge, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [GraphId]>>, Self::Error> {
+    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>, Self::Error> {
         self.0.possible_targets(cx)
     }
 
@@ -589,8 +589,8 @@ pub struct OwnedSearchResult {
 
 #[derive(Debug)]
 pub struct OwnedGraphPath {
-    pub nodes: Vec<GraphId>,
-    pub edges: Vec<GraphId>,
+    pub nodes: Vec<NodeId>,
+    pub edges: Vec<EdgeId>,
     pub state: StateRow,
     pub intermediate_states: Option<Vec<StateRow>>,
 }
@@ -903,15 +903,15 @@ fn owned_path_ids<G: TypedStore, T>(
     arena: &[super::engine::PathEntry<T>],
     path: usize,
     mut capture: impl FnMut(&super::engine::PathEntry<T>) -> AnyResult<()>,
-) -> AnyResult<(Vec<GraphId>, Vec<GraphId>)> {
+) -> AnyResult<(Vec<NodeId>, Vec<EdgeId>)> {
     super::engine::collect_path(arena, path, |entry| {
         if G::LOAD_PATH_PAYLOADS {
             store.node(entry.node.into())?;
         }
-        let node = GraphId::from(entry.node);
+        let node = NodeId::from(entry.node);
         let edge = entry
             .incoming_edge
-            .map(|edge| -> AnyResult<GraphId> {
+            .map(|edge| -> AnyResult<EdgeId> {
                 if G::LOAD_PATH_PAYLOADS {
                     store.edge(edge.into())?;
                 }
@@ -1423,7 +1423,7 @@ impl Graph {
     {
         let nodes = ParquetPayloadFile::open(nodes)?;
         let edges = ParquetPayloadFile::open(edges)?;
-        let graph = Graph::from_arrow(
+        let graph = Graph::<()>::from_arrow(
             nodes.read_projected(&[PayloadField::new("id")])?,
             edges.read_projected(&edge_topology_fields(edges.metadata.schema())?)?,
         )?;
@@ -1477,11 +1477,11 @@ where
     type Node = N;
     type Edge = E;
 
-    fn node(&self, id: GraphId) -> Result<&N, crate::GraphError> {
+    fn node(&self, id: NodeId) -> Result<&N, crate::GraphError> {
         self.nodes.get(id.0).map_err(Into::into)
     }
 
-    fn edge(&self, id: GraphId) -> Result<&E, crate::GraphError> {
+    fn edge(&self, id: EdgeId) -> Result<&E, crate::GraphError> {
         self.edges.get(id.0).map_err(Into::into)
     }
 
@@ -1492,7 +1492,7 @@ where
     fn prefetch_payloads(
         &self,
         graph: &Graph,
-        sources: &[GraphId],
+        sources: &[NodeId],
     ) -> Result<(), crate::GraphError> {
         if !self.nodes.fields.is_empty() {
             self.nodes.fill(

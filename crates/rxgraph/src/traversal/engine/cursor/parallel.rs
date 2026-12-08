@@ -450,7 +450,7 @@ mod tests {
         type Path = Vec<(NodeIndex, usize)>;
         type Cache = ();
 
-        fn node_index(&self, _: GraphId) -> Result<Option<NodeIndex>> {
+        fn node_index(&self, _: NodeId) -> Result<Option<NodeIndex>> {
             Ok(Some(crate::NodeIndex(0)))
         }
         fn initial_state(&self, _: NodeIndex) -> Result<usize> {
@@ -531,7 +531,7 @@ mod tests {
         pool.install(|| {
             for parallel in [false, true] {
                 let run = SearchOptions {
-                    start_nodes: vec![GraphId(0)],
+                    start_nodes: vec![NodeId(0)],
                     strategy: TraversalStrategy::BreadthFirst,
                     parallel,
                     intermediate_states: true,
@@ -569,7 +569,7 @@ mod tests {
     #[test]
     fn dfs_tracks_repeated_nodes_across_the_scan_threshold() -> Result<()> {
         let run = SearchOptions {
-            start_nodes: vec![GraphId(0)],
+            start_nodes: vec![NodeId(0)],
             max_visits_per_node: 2,
             strategy: TraversalStrategy::DepthFirst,
             parallel: false,
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn first_bfs_path_does_not_evaluate_a_full_parallel_batch() -> Result<()> {
         let run = SearchOptions {
-            start_nodes: vec![GraphId(0); MIN_PAR_FRONTIER],
+            start_nodes: vec![NodeId(0); MIN_PAR_FRONTIER],
             max_paths: Some(1),
             strategy: TraversalStrategy::BreadthFirst,
             parallel: true,
@@ -630,7 +630,7 @@ mod tests {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
         pool.install(|| {
             let run = SearchOptions {
-                start_nodes: vec![GraphId(0); 3],
+                start_nodes: vec![NodeId(0); 3],
                 strategy: TraversalStrategy::DepthFirst,
                 parallel: true,
                 intermediate_states: true,

@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, result::Result, sync::Arc};
 
-use super::{Graph, GraphId};
+use super::{EdgeId, Graph, NodeId};
 
 /// Groups of possible ending nodes and an optional topology-only edge filter.
 ///
@@ -12,8 +12,8 @@ use super::{Graph, GraphId};
 /// consults the index. Targets are reachable from themselves by a zero-edge path.
 #[derive(Default)]
 pub struct ReachSpec<'a> {
-    pub sets: Vec<(u32, Vec<GraphId>)>,
-    pub skip_edge: Option<&'a (dyn Fn(GraphId) -> bool + Sync)>,
+    pub sets: Vec<(u32, Vec<NodeId>)>,
+    pub skip_edge: Option<&'a (dyn Fn(EdgeId) -> bool + Sync)>,
 }
 
 enum ReachStorage {
@@ -35,7 +35,7 @@ enum ReachStorage {
 /// sparse membership, after an expected O(1) group lookup.
 pub struct ReachIndex {
     identity: Arc<()>,
-    targets: Vec<(u32, Vec<GraphId>)>,
+    targets: Vec<(u32, Vec<NodeId>)>,
     positions: HashMap<u32, usize>,
     storage: ReachStorage,
 }
@@ -72,7 +72,7 @@ impl<T> Graph<T> {
 
         let skipped = spec.skip_edge.map(|skip| {
             (0..self.edge_count())
-                .map(|edge| skip(GraphId(edge)))
+                .map(|edge| skip(EdgeId(edge)))
                 .collect::<Vec<_>>()
         });
         let mut visited = vec![0_usize; self.node_count()];
@@ -137,7 +137,7 @@ impl<T> Graph<T> {
             identity: Arc::clone(&self.repo.topology_identity),
             targets: sets
                 .into_iter()
-                .map(|(group, ids)| (group, ids.into_iter().map(GraphId::from).collect()))
+                .map(|(group, ids)| (group, ids.into_iter().map(NodeId::from).collect()))
                 .collect(),
             positions,
             storage,
@@ -148,11 +148,7 @@ impl<T> Graph<T> {
 impl ReachIndex {
     /// Returns the distinct, sorted internal targets in a named group.
     /// Errors if the index belongs to another graph or the group is unknown.
-    pub fn targets<T>(
-        &self,
-        graph: &Graph<T>,
-        group: u32,
-    ) -> Result<&[GraphId], crate::GraphError> {
+    pub fn targets<T>(&self, graph: &Graph<T>, group: u32) -> Result<&[NodeId], crate::GraphError> {
         self.validate_graph(graph)?;
         let position = self
             .positions
@@ -167,7 +163,7 @@ impl ReachIndex {
         &self,
         graph: &Graph<T>,
         group: u32,
-        node: impl Into<GraphId>,
+        node: impl Into<NodeId>,
     ) -> Result<bool, crate::GraphError> {
         self.validate_graph(graph)?;
         let node = node.into();
@@ -237,7 +233,7 @@ mod tests {
             ],
         )
         .unwrap();
-        Graph::from_arrow(nodes, edges).unwrap()
+        Graph::<()>::from_arrow(nodes, edges).unwrap()
     }
 
     #[test]
@@ -246,29 +242,29 @@ mod tests {
         let index = graph
             .reach_index(ReachSpec {
                 sets: vec![
-                    (42, vec![GraphId(4), GraphId(4)]),
-                    (9, vec![GraphId(2)]),
+                    (42, vec![NodeId(4), NodeId(4)]),
+                    (9, vec![NodeId(2)]),
                     (0, vec![]),
                 ],
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(index.targets(&graph, 42).unwrap(), [GraphId(4)].as_slice());
+        assert_eq!(index.targets(&graph, 42).unwrap(), [NodeId(4)].as_slice());
         assert!(index.targets(&graph, 8).is_err());
         assert!(index.targets(&self::graph(), 42).is_err());
-        assert!(index.reaches(&graph, 9, GraphId(0)).unwrap());
-        assert!(index.reaches(&graph, 9, GraphId(2)).unwrap());
-        assert!(!index.reaches(&graph, 9, GraphId(3)).unwrap());
-        assert!(index.reaches(&graph, 42, GraphId(0)).unwrap());
-        assert!(!index.reaches(&graph, 42, GraphId(5)).unwrap());
-        assert!(!index.reaches(&graph, 0, GraphId(0)).unwrap());
-        assert!(index.reaches(&graph, 8, GraphId(0)).is_err());
-        assert!(index.reaches(&graph, 9, GraphId(6)).is_err());
-        assert!(index.reaches(&self::graph(), 9, GraphId(0)).is_err());
+        assert!(index.reaches(&graph, 9, NodeId(0)).unwrap());
+        assert!(index.reaches(&graph, 9, NodeId(2)).unwrap());
+        assert!(!index.reaches(&graph, 9, NodeId(3)).unwrap());
+        assert!(index.reaches(&graph, 42, NodeId(0)).unwrap());
+        assert!(!index.reaches(&graph, 42, NodeId(5)).unwrap());
+        assert!(!index.reaches(&graph, 0, NodeId(0)).unwrap());
+        assert!(index.reaches(&graph, 8, NodeId(0)).is_err());
+        assert!(index.reaches(&graph, 9, NodeId(6)).is_err());
+        assert!(index.reaches(&self::graph(), 9, NodeId(0)).is_err());
         assert!(
             graph
                 .reach_index(ReachSpec {
-                    sets: vec![(1, vec![GraphId(6)])],
+                    sets: vec![(1, vec![NodeId(6)])],
                     ..Default::default()
                 })
                 .is_err()
@@ -276,7 +272,7 @@ mod tests {
         assert!(
             graph
                 .reach_index(ReachSpec {
-                    sets: vec![(1, vec![GraphId(1)]), (1, vec![GraphId(2)])],
+                    sets: vec![(1, vec![NodeId(1)]), (1, vec![NodeId(2)])],
                     ..Default::default()
                 })
                 .is_err()
@@ -289,18 +285,18 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let skip = |edge| {
             calls.fetch_add(1, Ordering::Relaxed);
-            edge == GraphId(2)
+            edge == NodeId(2)
         };
         let index = graph
             .reach_index(ReachSpec {
-                sets: vec![(0, vec![GraphId(4)]), (1, vec![GraphId(2)])],
+                sets: vec![(0, vec![NodeId(4)]), (1, vec![NodeId(2)])],
                 skip_edge: Some(&skip),
             })
             .unwrap();
         assert_eq!(calls.load(Ordering::Relaxed), graph.edge_count());
-        assert!(!index.reaches(&graph, 0, GraphId(0)).unwrap());
-        assert!(index.reaches(&graph, 0, GraphId(4)).unwrap());
-        assert!(index.reaches(&graph, 1, GraphId(0)).unwrap());
+        assert!(!index.reaches(&graph, 0, NodeId(0)).unwrap());
+        assert!(index.reaches(&graph, 0, NodeId(4)).unwrap());
+        assert!(index.reaches(&graph, 1, NodeId(0)).unwrap());
     }
 
     #[test]
@@ -308,7 +304,7 @@ mod tests {
         let graph = graph();
         let sets = (0..80)
             .rev()
-            .map(|id| (id * 17, vec![GraphId(if id % 2 == 0 { 4 } else { 2 })]))
+            .map(|id| (id * 17, vec![NodeId(if id % 2 == 0 { 4 } else { 2 })]))
             .collect();
         let index = graph
             .reach_index(ReachSpec {
@@ -319,11 +315,11 @@ mod tests {
         assert!(matches!(index.storage, ReachStorage::Sparse { .. }));
         for id in 0..80 {
             assert_eq!(
-                index.reaches(&graph, id * 17, GraphId(3)).unwrap(),
+                index.reaches(&graph, id * 17, NodeId(3)).unwrap(),
                 id % 2 == 0
             );
-            assert!(index.reaches(&graph, id * 17, GraphId(2)).unwrap());
-            assert!(!index.reaches(&graph, id * 17, GraphId(5)).unwrap());
+            assert!(index.reaches(&graph, id * 17, NodeId(2)).unwrap());
+            assert!(!index.reaches(&graph, id * 17, NodeId(5)).unwrap());
         }
     }
 }

@@ -14,7 +14,28 @@ mod traversal;
 mod value;
 
 pub use error::{GraphError, GraphErrorKind, SearchError};
-pub use graph::{Dot, Edge, Graph, GraphId, GraphRows, Node, ReachIndex, ReachSpec};
+#[doc(hidden)]
+pub use graph::Graph as GraphStorage;
+pub use graph::{Dot, Edge, EdgeId, GraphRows, Node, NodeId, ReachIndex, ReachSpec};
+/// An owned graph whose `N` and `E` types are node and edge payloads.
+///
+/// ```
+/// use rxgraph::Graph;
+///
+/// struct Network {
+///     graph: Graph<&'static str, u32>,
+/// }
+///
+/// let network = Network {
+///     graph: Graph::from_parts(["Home", "Airport"], [(0_usize, 1_usize, 12_u32)])?,
+/// };
+/// assert_eq!(network.graph.node_count(), 2);
+/// # Ok::<(), rxgraph::GraphError>(())
+/// ```
+pub type Graph<N = (), E = ()> =
+    GraphStorage<native::Native<'static, native::InMemoryPayloads<N, E>>>;
+/// A topology or Arrow-backed graph.
+pub type ColumnarGraph = GraphStorage<()>;
 pub use traversal::native::{EdgeCtx, ImplicitGraph, Kernel, StartCtx, TargetCtx};
 pub use traversal::{
     ArrowList, ArrowRow, ArrowStruct, Evaluation, FirstResult, GraphPath, SearchOptions,

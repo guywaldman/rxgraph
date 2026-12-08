@@ -18,7 +18,10 @@ mod targets;
 mod timeout;
 mod typed;
 
-use crate::{graph::GraphId, value::StateRow};
+use crate::{
+    graph::{EdgeId, NodeId},
+    value::StateRow,
+};
 
 pub use config::{SearchOptions, TraversalStrategy};
 pub(crate) use engine::Candidate;
@@ -47,9 +50,9 @@ pub(crate) use typed::{read_parquet_tables, read_parquet_topology};
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphPath<S = StateRow> {
     /// Node IDs in path order, including the start and final node.
-    pub nodes: Vec<GraphId>,
+    pub nodes: Vec<NodeId>,
     /// Edge IDs in path order.
-    pub edges: Vec<GraphId>,
+    pub edges: Vec<EdgeId>,
     /// Final named state after the last accepted edge.
     ///
     /// For a zero-edge path this is the kernel's initial state.

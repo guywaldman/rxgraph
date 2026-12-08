@@ -1,16 +1,17 @@
 use anyhow::Result as AnyResult;
-use rxgraph::{Graph, GraphId, SearchOptions, Transition, native};
+use rxgraph::ColumnarGraph;
+use rxgraph::{Graph, NodeId, SearchOptions, Transition, native};
 use std::result::Result;
 
 #[test]
 fn build_and_search_without_arrow() -> AnyResult<()> {
     let graph = Graph::from_parts([(), (), ()], [(2_usize, 1_usize), (2, 1)])?;
     assert_eq!((graph.node_count(), graph.edge_count()), (3, 2));
-    assert_eq!(graph.bfs(GraphId(0), None)?, [GraphId(0)]);
+    assert_eq!(graph.bfs(NodeId(0), None)?, [NodeId(0)]);
     let result = graph.search_with(
         (),
         |cx| {
-            Ok(if cx.dest_id() == GraphId(1) {
+            Ok(if cx.dest_id() == NodeId(1) {
                 Transition::Complete(())
             } else {
                 Transition::Continue(())
@@ -18,11 +19,11 @@ fn build_and_search_without_arrow() -> AnyResult<()> {
         },
         SearchOptions {
             parallel: false,
-            ..SearchOptions::new([GraphId(2)])
+            ..SearchOptions::new([NodeId(2)])
         },
     )?;
-    assert_eq!(result.paths[0].edges, [GraphId(0)]);
-    assert_eq!(result.paths[1].edges, [GraphId(1)]);
+    assert_eq!(result.paths[0].edges, [NodeId(0)]);
+    assert_eq!(result.paths[1].edges, [NodeId(1)]);
     Ok(())
 }
 
@@ -67,7 +68,7 @@ fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> AnyResult<()> {
             .is_err()
     );
     let view = graph.with_store((&[(), (), ()][..], &weights[..]))?;
-    let options = SearchOptions::new([GraphId(0)]);
+    let options = SearchOptions::new([NodeId(0)]);
     let result = view.search(Cost, options.clone())?;
     let first = view.search_first(Cost, options.clone())?.path.unwrap();
     let streamed = {
@@ -77,7 +78,7 @@ fn borrowed_payloads_are_row_aligned_and_outlive_the_stream() -> AnyResult<()> {
 
     for path in [&result.paths[0], &first, &streamed] {
         assert_eq!(path.state, 9);
-        assert_eq!(path.edges[0].id, GraphId(1));
+        assert_eq!(path.edges[0].id, NodeId(1));
         assert!(std::ptr::eq(path.edges[0].payload, &weights[1]));
     }
     Ok(())
@@ -98,11 +99,11 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> AnyResult<()> {
         type Node = ();
         type Edge = Weight;
 
-        fn node(&self, _: GraphId) -> Result<&(), rxgraph::GraphError> {
+        fn node(&self, _: NodeId) -> Result<&(), rxgraph::GraphError> {
             Ok(&())
         }
 
-        fn edge(&self, _: GraphId) -> Result<&Weight, rxgraph::GraphError> {
+        fn edge(&self, _: NodeId) -> Result<&Weight, rxgraph::GraphError> {
             Ok(&self.weight)
         }
 
@@ -112,8 +113,8 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> AnyResult<()> {
 
         fn prefetch_payloads(
             &self,
-            _: &Graph,
-            sources: &[GraphId],
+            _: &ColumnarGraph,
+            sources: &[NodeId],
         ) -> Result<(), rxgraph::GraphError> {
             self.prefetches.fetch_add(sources.len(), Ordering::Relaxed);
             Ok(())
@@ -126,7 +127,7 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> AnyResult<()> {
         weight: Weight(12),
         prefetches: Arc::clone(&prefetches),
     })?;
-    let result = graph.search(Cost, SearchOptions::new([GraphId(0)]))?;
+    let result = graph.search(Cost, SearchOptions::new([NodeId(0)]))?;
     assert_eq!(result.paths[0].state, 12);
     assert!(prefetches.load(Ordering::Relaxed) > 0);
     Ok(())
@@ -135,12 +136,12 @@ fn custom_graph_store_can_supply_and_prefetch_payloads() -> AnyResult<()> {
 #[test]
 fn row_graph_assigns_ids_and_payloads_in_input_order() -> AnyResult<()> {
     let graph = Graph::from_parts([(), ()], [(1_usize, 0_usize, Weight(9))])?;
-    let result = graph.search(Cost, SearchOptions::new([GraphId(1)]))?;
-    assert_eq!(graph.bfs(GraphId(1), None)?, [GraphId(1), GraphId(0)]);
+    let result = graph.search(Cost, SearchOptions::new([NodeId(1)]))?;
+    assert_eq!(graph.bfs(NodeId(1), None)?, [NodeId(1), NodeId(0)]);
     let path = &result.paths[0];
     assert_eq!(path.state, 9);
-    assert_eq!(path.nodes[1].id, GraphId(0));
-    assert_eq!(path.edges[0].id, GraphId(0));
+    assert_eq!(path.nodes[1].id, NodeId(0));
+    assert_eq!(path.edges[0].id, NodeId(0));
     assert_eq!(path.edges[0].payload.0, 9);
     Ok(())
 }
@@ -152,15 +153,15 @@ fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> AnyResult<()> {
         [(1_usize, 2_usize, Weight(5)), (0, 1, Weight(9))],
     )?;
     let added = graph.add_node(());
-    graph.add_edge(GraphId(1), added, Weight(12))?;
-    assert_eq!(graph.remove_edge(GraphId(0))?.unwrap().0, 5);
+    graph.add_edge(NodeId(1), added, Weight(12))?;
+    assert_eq!(graph.remove_edge(NodeId(0))?.unwrap().0, 5);
     assert_eq!(
-        graph.search(Cost, SearchOptions::new([GraphId(1)]))?.paths[0].state,
+        graph.search(Cost, SearchOptions::new([NodeId(1)]))?.paths[0].state,
         12
     );
-    graph.remove_node(GraphId(0))?;
+    graph.remove_node(NodeId(0))?;
     assert_eq!(
-        graph.search(Cost, SearchOptions::new([GraphId(0)]))?.paths[0].state,
+        graph.search(Cost, SearchOptions::new([NodeId(0)]))?.paths[0].state,
         12
     );
     assert_eq!(graph.edge_count(), 1);
@@ -169,7 +170,7 @@ fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> AnyResult<()> {
 
 #[test]
 fn typed_graphs_use_local_ids_and_invalidate_reach_indexes() -> AnyResult<()> {
-    let mut graph = Graph::new::<(), Weight>()?;
+    let mut graph = Graph::<(), Weight>::new()?;
     let start = graph.add_node(());
     let end = graph.add_node(());
     graph.add_edge(start, end, Weight(7))?;
@@ -229,7 +230,7 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
 
     let eager = Graph::from_parts([(), (), ()], [(1_usize, 0_usize, Weight(9))])?;
     let lazy = Graph::from_parquet_lazy::<(), Weight>(&nodes_path, &edges_path)?;
-    let options = SearchOptions::new([GraphId(1)]);
+    let options = SearchOptions::new([NodeId(1)]);
     let eager_result = eager.search(Cost, options.clone())?;
     let mut stream = lazy.search_batches(Cost, options.clone(), 4)?;
     assert_eq!(stream.stats().lazy_payload_read_calls, 0);
@@ -243,7 +244,7 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
     let lazy_first = lazy.search_first(Cost, options)?.path.unwrap();
     for path in [&eager_result.paths[0], &lazy_paths[0], &lazy_first] {
         assert_eq!(path.state, 9);
-        assert_eq!(path.edges[0].id, GraphId(0));
+        assert_eq!(path.edges[0].id, NodeId(0));
         assert_eq!(path.edges[0].payload.0, 9);
     }
     let shared = Graph::from_parquet_lazy::<(), Weight>(&nodes_path, &edges_path)?;
@@ -253,7 +254,7 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
             .map(|_| {
                 scope.spawn(|| -> AnyResult<()> {
                     barrier.wait();
-                    let result = shared.search(Cost, SearchOptions::new([GraphId(1)]))?;
+                    let result = shared.search(Cost, SearchOptions::new([NodeId(1)]))?;
                     assert_eq!(result.paths[0].state, 9);
                     Ok(())
                 })
@@ -266,7 +267,7 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
     })?;
     assert_eq!(
         shared
-            .search(Cost, SearchOptions::new([GraphId(1)]))?
+            .search(Cost, SearchOptions::new([NodeId(1)]))?
             .stats
             .lazy_payload_read_calls,
         1
@@ -283,12 +284,13 @@ fn one_kernel_searches_eager_and_lazy_payloads() -> AnyResult<()> {
 fn typed_context_uses_graph_local_ids() -> AnyResult<()> {
     let graph = Graph::from_parts([(), ()], [(0_usize, 1_usize, ())])?;
     let mut seen = false;
-    graph.bfs_with(GraphId(0), None, |cx| {
+    graph.bfs_with(NodeId(0), None, |cx| {
         assert_eq!(
             (cx.src_id(), cx.dest_id(), cx.edge_id()),
-            (GraphId(0), GraphId(1), GraphId(0))
+            (NodeId(0), NodeId(1), NodeId(0))
         );
         seen = true;
+        false
     })?;
     assert!(seen);
     Ok(())

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 
 use crate::{
-    graph::{EdgeIndex, GraphId, NodeIndex},
+    graph::{EdgeIndex, NodeId, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, config::TraversalStrategy, progress::Progress,
         timeout::Deadline,
@@ -28,8 +28,8 @@ pub(crate) trait SearchAdapter {
     type Path;
     type Cache;
 
-    fn node_index(&self, external: GraphId) -> Result<Option<NodeIndex>>;
-    fn resolve_node(&self, node: crate::GraphId) -> Result<Option<NodeIndex>> {
+    fn node_index(&self, external: NodeId) -> Result<Option<NodeIndex>>;
+    fn resolve_node(&self, node: crate::NodeId) -> Result<Option<NodeIndex>> {
         self.node_index(node)
     }
     fn initial_state(&self, node: NodeIndex) -> Result<Self::State>;
@@ -130,7 +130,7 @@ fn visit_hashes(node: NodeIndex) -> [usize; 2] {
 
 #[derive(Debug, Clone)]
 pub(crate) struct RunConfig {
-    pub(super) start_nodes: Vec<crate::GraphId>,
+    pub(super) start_nodes: Vec<crate::NodeId>,
     max_depth: usize,
     pub(super) max_paths: Option<usize>,
     pub(super) deadline: Deadline,

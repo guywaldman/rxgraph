@@ -1,7 +1,7 @@
 //! Opt-in search that evaluates the exact kernel when a possible ending is reached.
 use std::sync::Arc;
 
-use crate::{EdgeIndex, Graph, GraphId, GraphPath, NodeIndex};
+use crate::{EdgeIndex, GraphPath, GraphStorage as Graph, NodeId, NodeIndex};
 use anyhow::{Result, bail};
 
 use super::{
@@ -53,7 +53,7 @@ impl<A: TargetBackend> SearchAdapter for LazyAdapter<'_, A> {
     type Path = A::Path;
     type Cache = A::Cache;
 
-    fn node_index(&self, external: GraphId) -> Result<Option<NodeIndex>> {
+    fn node_index(&self, external: NodeId) -> Result<Option<NodeIndex>> {
         self.inner.node_index(external)
     }
     fn initial_state(&self, start: NodeIndex) -> Result<Self::State> {

@@ -9,7 +9,7 @@ use anyhow::{Result as AnyResult, anyhow};
 use std::result::Result;
 
 use crate::{
-    graph::{Graph, GraphId},
+    graph::{Graph, NodeId},
     traversal::{ArrowRow, EdgeCtx, Kernel, PayloadField, Transition, TypedKernel, native},
 };
 
@@ -35,7 +35,7 @@ struct WeightedBudget {
     /// Maximum total weight a returned path may spend.
     pub budget: u64,
     /// Destination node that ends a path.
-    pub target: GraphId,
+    pub target: NodeId,
 }
 
 impl Kernel for WeightedBudget {
@@ -44,7 +44,7 @@ impl Kernel for WeightedBudget {
     fn initial_state(
         &self,
         _graph: &Graph,
-        _start: GraphId,
+        _start: NodeId,
     ) -> Result<Self::State, crate::GraphError> {
         Ok(BudgetState { spent: 0 })
     }
@@ -92,7 +92,7 @@ impl WeightedBudget {
         let target = match params.get("target") {
             Some(serde_json::Value::Number(n)) => n
                 .as_u64()
-                .and_then(|value| GraphId::try_from(value).ok())
+                .and_then(|value| usize::try_from(value).ok().map(NodeId))
                 .ok_or_else(|| anyhow!("weighted_budget: 'target' number must fit usize"))?,
             _ => {
                 return Err(anyhow!(
@@ -121,7 +121,7 @@ crate::plugin::inventory::submit! {
 struct WeightedBudgetTyped {
     pub weight_col: String,
     pub budget: u64,
-    pub target: GraphId,
+    pub target: NodeId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

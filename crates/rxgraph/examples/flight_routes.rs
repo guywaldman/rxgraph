@@ -1,3 +1,4 @@
+use rxgraph::ColumnarGraph;
 use std::{env, sync::Arc, time::Instant};
 
 use anyhow::{Result, bail};
@@ -7,7 +8,7 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use rxgraph::plugin::{ColumnarEdgeCtx, ColumnarKernel};
-use rxgraph::{Graph, GraphError, GraphId, SearchOptions, Transition, TraversalStrategy, Value};
+use rxgraph::{Graph, GraphError, NodeId, SearchOptions, Transition, TraversalStrategy, Value};
 
 #[derive(Clone)]
 struct FlightState {
@@ -26,7 +27,11 @@ struct FlightKernel {
 
 impl ColumnarKernel for FlightKernel {
     type State = FlightState;
-    fn initial_state(&self, _: &Graph, _: GraphId) -> std::result::Result<FlightState, GraphError> {
+    fn initial_state(
+        &self,
+        _: &ColumnarGraph,
+        _: NodeId,
+    ) -> std::result::Result<FlightState, GraphError> {
         Ok(FlightState {
             spent: 0,
             hops: 0,
@@ -86,7 +91,7 @@ impl ColumnarKernel for FlightKernel {
             risk: state.risk + risk,
             detours: state.detours + cx.edge_u64("detour_cost")?.unwrap_or(0),
         };
-        Ok(if cx.dest_id() == GraphId(self.target as usize) {
+        Ok(if cx.dest_id() == NodeId(self.target as usize) {
             Transition::Complete(next)
         } else {
             Transition::Continue(next)
@@ -181,7 +186,7 @@ struct Workload {
 }
 
 impl Workload {
-    fn graph(self) -> Graph {
+    fn graph(self) -> ColumnarGraph {
         Graph::from_arrow(self.airports_table(), self.flights_table()).unwrap()
     }
 
@@ -191,7 +196,7 @@ impl Workload {
             max_paths: Some(self.max_paths),
             strategy,
             parallel,
-            ..SearchOptions::new([GraphId(0)])
+            ..SearchOptions::new([NodeId(0)])
         }
     }
 
@@ -392,7 +397,7 @@ fn batch(fields: Vec<Field>, columns: Vec<ArrayRef>) -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
 }
 
-fn summarize_nodes(nodes: &[GraphId]) -> String {
+fn summarize_nodes(nodes: &[NodeId]) -> String {
     let ids = nodes.iter().map(ToString::to_string).collect::<Vec<_>>();
     if ids.len() <= 10 {
         return format!("[{}]", ids.join(", "));

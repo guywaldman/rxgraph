@@ -1,19 +1,20 @@
+use rxgraph::ColumnarGraph;
 use std::{collections::HashSet, result::Result};
 
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphError, GraphId, ImplicitGraph, Kernel, SearchOptions,
-    StartCtx, TargetOptions, Transition, TraversalStrategy,
+    EdgeCtx, Evaluation, Graph, GraphError, ImplicitGraph, Kernel, NodeId, SearchOptions, StartCtx,
+    TargetOptions, Transition, TraversalStrategy,
     plugin::{ColumnarEdgeCtx, ColumnarKernel, MemoizableKernel},
 };
 
 struct ColumnarGoal;
 impl ColumnarKernel for ColumnarGoal {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), GraphError> {
         Ok(())
     }
     fn transition(&self, cx: &ColumnarEdgeCtx<'_, ()>) -> Result<Transition<()>, GraphError> {
-        Ok(if cx.dest_id() == GraphId(2) {
+        Ok(if cx.dest_id() == NodeId(2) {
             Transition::Complete(())
         } else {
             Transition::Continue(())
@@ -56,7 +57,7 @@ fn options(limit: Option<usize>, strategy: TraversalStrategy, parallel: bool) ->
     }
 }
 
-fn graph() -> Graph {
+fn graph() -> ColumnarGraph {
     Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 0), (0, 2)]).unwrap()
 }
 
@@ -98,8 +99,8 @@ fn rotations_count_as_one_cycle_without_counting_overlapping_laps()
     assert_eq!(
         paths,
         HashSet::from([
-            vec![GraphId(0), GraphId(1), GraphId(2)],
-            vec![GraphId(0), GraphId(1), GraphId(0), GraphId(1), GraphId(2)],
+            vec![NodeId(0), NodeId(1), NodeId(2)],
+            vec![NodeId(0), NodeId(1), NodeId(0), NodeId(1), NodeId(2)],
         ])
     );
     Ok(())
@@ -129,7 +130,7 @@ fn cycles_using_parallel_edges_have_independent_limits() -> Result<(), Box<dyn s
     let edge_ids = |ids: &[u64]| {
         ids.iter()
             .copied()
-            .map(|id| GraphId(id as usize))
+            .map(|id| NodeId(id as usize))
             .collect::<Vec<_>>()
     };
     assert!(edges.contains(&edge_ids(&[0, 2, 1, 2, 3])));

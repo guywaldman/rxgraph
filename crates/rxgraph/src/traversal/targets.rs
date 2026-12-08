@@ -6,7 +6,7 @@ use super::{
     engine::{self, Action, Candidate, PathEntry, RunConfig, SearchAdapter, SearchOutput},
     kernel::{EdgeCtx, Kernel, PayloadCache},
 };
-use crate::{EdgeIndex, Graph, GraphId, NodeIndex};
+use crate::{EdgeIndex, GraphStorage as Graph, NodeId, NodeIndex};
 use anyhow::{Context, Result, bail};
 
 /// Context for an optional conservative bound on possible emitted-path nodes.
@@ -20,7 +20,7 @@ pub enum TargetCtx<'a, S> {
         /// Graph used for this search.
         graph: &'a Graph,
         /// Internal starting node ID.
-        start: GraphId,
+        start: NodeId,
         /// Initial state, if it has been computed.
         state: Option<&'a S>,
     },
@@ -63,12 +63,12 @@ pub enum Evaluation {
 /// `None` is unknown; `Some` is a sorted set of internal ending nodes.
 pub(crate) type TargetBound = Option<Arc<[NodeIndex]>>;
 
-fn resolve(graph: &Graph, ids: Option<Cow<'_, [GraphId]>>) -> Result<TargetBound> {
+fn resolve(graph: &Graph, ids: Option<Cow<'_, [NodeId]>>) -> Result<TargetBound> {
     normalize_target(ids, Some(graph.node_count()))
 }
 
 pub(crate) fn normalize_target(
-    ids: Option<Cow<'_, [GraphId]>>,
+    ids: Option<Cow<'_, [NodeId]>>,
     count: Option<usize>,
 ) -> Result<TargetBound> {
     ids.map(|ids| {
@@ -96,7 +96,7 @@ pub(crate) fn normalize_target(
 
 /// No additional restriction when a borrowed set equals the current bound.
 pub(crate) fn normalize_refinement(
-    ids: Option<Cow<'_, [GraphId]>>,
+    ids: Option<Cow<'_, [NodeId]>>,
     count: Option<usize>,
     current: &TargetBound,
 ) -> Result<TargetBound> {
@@ -405,7 +405,7 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
     type State = TargetState<A::State>;
     type Path = A::Path;
     type Cache = A::Cache;
-    fn node_index(&self, id: GraphId) -> Result<Option<NodeIndex>> {
+    fn node_index(&self, id: NodeId) -> Result<Option<NodeIndex>> {
         self.inner.node_index(id)
     }
     fn initial_state(&self, node: NodeIndex) -> Result<Self::State> {

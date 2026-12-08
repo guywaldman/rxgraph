@@ -1,5 +1,6 @@
 use anyhow::Result as AnyResult;
 use arrow::array::record_batch;
+use rxgraph::ColumnarGraph;
 use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
 use rxgraph::plugin::ColumnarKernel as Kernel;
 use rxgraph::plugin::TypedSource;
@@ -20,12 +21,12 @@ struct Count {
 }
 impl Kernel for Count {
     type State = u64;
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        if self.fail && cx.dest_id() == GraphId(2) {
+        if self.fail && cx.dest_id() == NodeId(2) {
             return Err(rxgraph::GraphError::message(
                 "intentional transition failure",
             ));
@@ -33,7 +34,7 @@ impl Kernel for Count {
         Ok(Transition::Complete(cx.state() + 1))
     }
 }
-fn graph() -> Graph {
+fn graph() -> ColumnarGraph {
     Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2, 3])).unwrap(),
         record_batch!(
@@ -47,7 +48,7 @@ fn graph() -> Graph {
 }
 fn run(strategy: TraversalStrategy, parallel: bool) -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         strategy,
         parallel,
         ..Default::default()
@@ -71,7 +72,7 @@ fn pulls_are_lazy_and_returned_paths_survive_close() -> AnyResult<()> {
     stream.close();
     assert!(stream.next().is_none());
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert_eq!(first[0].nodes, vec![GraphId(0), GraphId(1)]);
+    assert_eq!(first[0].nodes, vec![NodeId(0), NodeId(1)]);
     assert_eq!(stream.stats().stopped_paths, 1);
     Ok(())
 }
@@ -143,7 +144,7 @@ fn parallel_workers_obey_one_global_limit() -> AnyResult<()> {
             TraversalStrategy::BreadthFirst,
         ] {
             let mut run = run(strategy, true);
-            run.start_nodes = vec![GraphId(0); 1024];
+            run.start_nodes = vec![NodeId(0); 1024];
             run.max_paths = Some(73);
             let mut stream = graph.search_batches(
                 Count {
@@ -173,7 +174,7 @@ fn deadline_interrupts_active_serial_and_parallel_searches() -> AnyResult<()> {
     struct SlowFirstEdge<'a>(&'a AtomicUsize);
     impl Kernel for SlowFirstEdge<'_> {
         type State = ();
-        fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), rxgraph::GraphError> {
+        fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), rxgraph::GraphError> {
             Ok(())
         }
         fn transition(&self, _: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
@@ -194,7 +195,7 @@ fn deadline_interrupts_active_serial_and_parallel_searches() -> AnyResult<()> {
             for parallel in [false, true] {
                 let calls = AtomicUsize::new(0);
                 let run = SearchOptions {
-                    start_nodes: vec![GraphId(0); 8192],
+                    start_nodes: vec![NodeId(0); 8192],
                     timeout: Some(Duration::from_millis(20)),
                     ..run(strategy, parallel)
                 };
@@ -210,7 +211,11 @@ fn deadline_interrupts_active_serial_and_parallel_searches() -> AnyResult<()> {
 fn custom_eager_only_runner_rejects_streaming() -> AnyResult<()> {
     struct Eager;
     impl RunKernel for Eager {
-        fn run(&self, _: &Graph, _: SearchOptions) -> Result<SearchResult, rxgraph::GraphError> {
+        fn run(
+            &self,
+            _: &ColumnarGraph,
+            _: SearchOptions,
+        ) -> Result<SearchResult, rxgraph::GraphError> {
             Ok(SearchResult {
                 paths: vec![],
                 stats: Default::default(),
@@ -254,7 +259,7 @@ fn native_store_cursor_retains_borrowed_payloads() -> AnyResult<()> {
     assert_eq!(stream.next().unwrap()?.len(), 1);
     assert!(stream.next().is_none());
     drop(stream);
-    assert_eq!(first[0].nodes[1].id, GraphId(1));
+    assert_eq!(first[0].nodes[1].id, NodeId(1));
     Ok(())
 }
 

@@ -24,7 +24,7 @@ use arrow::{
 use std::result::Result;
 
 use crate::{
-    graph::{EdgeIndex, Graph, GraphId, NodeIndex},
+    graph::{EdgeId, EdgeIndex, Graph, NodeId, NodeIndex},
     traversal::Transition,
     value::{Value, arrow_value::ColumnReader},
 };
@@ -212,11 +212,8 @@ pub trait Kernel {
     type State: Clone;
 
     /// Initial state for a path that begins at `start`.
-    fn initial_state(
-        &self,
-        graph: &Graph,
-        start: GraphId,
-    ) -> Result<Self::State, crate::GraphError>;
+    fn initial_state(&self, graph: &Graph, start: NodeId)
+    -> Result<Self::State, crate::GraphError>;
 
     /// Evaluates edge acceptance, child state, and completion in one call.
     fn transition(
@@ -235,7 +232,7 @@ pub trait Kernel {
     fn possible_targets<'a>(
         &'a self,
         _cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, crate::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, crate::GraphError> {
         Ok(None)
     }
 
@@ -293,7 +290,7 @@ impl<'a, S> EdgeCtx<'a, S> {
         &self,
         index: &crate::graph::ReachIndex,
         group: u32,
-        node: impl Into<GraphId>,
+        node: impl Into<NodeId>,
     ) -> Result<bool, crate::GraphError> {
         index.reaches(self.graph, group, node)
     }
@@ -352,17 +349,17 @@ impl<'a, S> EdgeCtx<'a, S> {
     }
 
     /// Graph-local source node ID.
-    pub fn src_id(&self) -> GraphId {
+    pub fn src_id(&self) -> NodeId {
         self.src.into()
     }
 
     /// Graph-local destination node ID.
-    pub fn dest_id(&self) -> GraphId {
+    pub fn dest_id(&self) -> NodeId {
         self.dest.into()
     }
 
     /// Graph-local edge ID.
-    pub fn edge_id(&self) -> GraphId {
+    pub fn edge_id(&self) -> EdgeId {
         self.edge.into()
     }
 
@@ -436,7 +433,7 @@ mod tests {
     };
 
     use super::{PayloadCache, as_u64};
-    use crate::{Graph, value::Value};
+    use crate::{GraphStorage as Graph, value::Value};
 
     fn field_graph() -> Graph {
         let nodes = RecordBatch::try_new(
@@ -465,7 +462,7 @@ mod tests {
             ],
         )
         .unwrap();
-        Graph::from_arrow(nodes, edges).unwrap()
+        Graph::<()>::from_arrow(nodes, edges).unwrap()
     }
 
     #[test]

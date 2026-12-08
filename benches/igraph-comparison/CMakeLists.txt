@@ -1,5 +1,0 @@
-cmake_minimum_required(VERSION 3.18)
-project(igraph_bench C CXX)
-find_package(igraph CONFIG REQUIRED)
-add_executable(igraph_comparison main.c)
-target_link_libraries(igraph_comparison PRIVATE igraph::igraph)

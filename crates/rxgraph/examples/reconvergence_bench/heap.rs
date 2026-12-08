@@ -1,4 +1,5 @@
 //! Shared state/kernel fixtures for the memory and latency experiments.
+use rxgraph::ColumnarGraph;
 use std::result::Result;
 use std::{
     hash::Hash,
@@ -8,8 +9,7 @@ use std::{
 
 use crate::fixture::{State, WorkKernel};
 use rxgraph::{
-    Graph, GraphId, Transition, plugin::ColumnarEdgeCtx as EdgeCtx,
-    plugin::ColumnarKernel as Kernel,
+    NodeId, Transition, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
 };
 
 pub(crate) trait Buffer: Clone + Eq + Hash + Send + Sync + 'static {
@@ -48,8 +48,8 @@ impl<B: Buffer, const COUNT: bool> Kernel for HeapKernel<'_, B, COUNT> {
     type State = HeapState<B>;
     fn initial_state(
         &self,
-        graph: &Graph,
-        start: GraphId,
+        graph: &ColumnarGraph,
+        start: NodeId,
     ) -> Result<Self::State, rxgraph::GraphError> {
         let meta = self.inner.initial_state(graph, start)?;
         let mut values = (0..self.words).map(|i| i as u64 + 19).collect::<Vec<_>>();

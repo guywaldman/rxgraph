@@ -1,4 +1,5 @@
 //! A registered typed kernel prepares graph-wide data once and reuses it.
+use rxgraph::ColumnarGraph;
 use std::result::Result;
 use std::{
     borrow::Cow,
@@ -16,7 +17,7 @@ use arrow::array::{RecordBatch, record_batch};
 use parquet::arrow::ArrowWriter;
 use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    ArrowRow, Evaluation, Graph, GraphId, ReachIndex, ReachSpec, SearchOptions, SearchStats,
+    ArrowRow, Evaluation, Graph, NodeId, ReachIndex, ReachSpec, SearchOptions, SearchStats,
     TargetOptions, Transition, TraversalStrategy, native,
     plugin::{
         NativeBatchStream, OwnedGraphPath, ParquetPaths, PayloadField, TypedKernel,
@@ -103,13 +104,13 @@ impl native::Kernel for Kernel {
             }
             let mut targets = Vec::new();
             for index in 0..graph.node_count() {
-                let node = GraphId(index);
+                let node = NodeId(index);
                 if cx.node_at(node)?.target {
                     targets.push(node);
                 }
             }
             // A non-current edge can be read while preparing graph-wide data.
-            assert!(cx.edge_at(GraphId(4))?.cost == 5, "unexpected edge payload");
+            assert!(cx.edge_at(NodeId(4))?.cost == 5, "unexpected edge payload");
             Ok(Prepared {
                 index: graph.reach_index(ReachSpec {
                     sets: vec![(7, targets.into_iter().collect())],
@@ -126,8 +127,8 @@ impl native::Kernel for Kernel {
         cx: &native::EdgeCtx<'_, '_, Node, Edge, State>,
     ) -> Result<Transition<State>, Self::Error> {
         assert!(cx.graph().is_some());
-        assert!(!cx.node_at(GraphId(5))?.target);
-        assert!(cx.edge_at(GraphId(4))?.cost == 5);
+        assert!(!cx.node_at(NodeId(5))?.target);
+        assert!(cx.edge_at(NodeId(4))?.cost == 5);
         if self.prune
             && !cx.reaches(
                 &self.prepared.get().context("kernel not prepared")?.index,
@@ -150,19 +151,19 @@ impl native::Kernel for Kernel {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, Node, Edge, State>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
         match cx {
             native::TargetCtx::Start { start, .. } => {
                 TARGET_START_HOOKS.fetch_add(1, Ordering::Relaxed);
                 assert!(start.graph().is_some());
-                assert!(!start.node_at(GraphId(5))?.target);
-                assert!(start.edge_at(GraphId(4))?.cost == 5);
+                assert!(!start.node_at(NodeId(5))?.target);
+                assert!(start.edge_at(NodeId(4))?.cost == 5);
             }
             native::TargetCtx::Edge { edge, .. } => {
                 TARGET_EDGE_HOOKS.fetch_add(1, Ordering::Relaxed);
                 assert!(edge.graph().is_some());
-                assert!(!edge.node_at(GraphId(5))?.target);
-                assert!(edge.edge_at(GraphId(4))?.cost == 5);
+                assert!(!edge.node_at(NodeId(5))?.target);
+                assert!(edge.edge_at(NodeId(4))?.cost == 5);
             }
         }
         Ok(None)
@@ -193,14 +194,14 @@ fn batches() -> AnyResult<(RecordBatch, RecordBatch)> {
 
 fn run() -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
         ..Default::default()
     }
 }
 
-fn snapshot(paths: &[OwnedGraphPath]) -> Vec<(Vec<GraphId>, Vec<GraphId>, String)> {
+fn snapshot(paths: &[OwnedGraphPath]) -> Vec<(Vec<NodeId>, Vec<NodeId>, String)> {
     paths
         .iter()
         .map(|p| (p.nodes.clone(), p.edges.clone(), format!("{:?}", p.state)))
@@ -219,7 +220,7 @@ fn collect_stream(
     Ok((paths, stats))
 }
 
-fn check_graph(graph: Arc<Graph>, parquet: Option<ParquetPaths>) -> AnyResult<()> {
+fn check_graph(graph: Arc<ColumnarGraph>, parquet: Option<ParquetPaths>) -> AnyResult<()> {
     let cache = TypedPayloadCache::default();
     let make = |prune| {
         build_typed_kernel(
@@ -246,9 +247,9 @@ fn check_graph(graph: Arc<Graph>, parquet: Option<ParquetPaths>) -> AnyResult<()
     assert_eq!(baseline.paths.len(), 1);
     assert_eq!(
         baseline.paths[0].nodes,
-        vec![GraphId(0), GraphId(1), GraphId(3)]
+        vec![NodeId(0), NodeId(1), NodeId(3)]
     );
-    assert_eq!(baseline.paths[0].edges, vec![GraphId(0), GraphId(1)]);
+    assert_eq!(baseline.paths[0].edges, vec![NodeId(0), NodeId(1)]);
     let pruned = direct(true, None)?;
     assert_eq!(snapshot(&baseline.paths), snapshot(&pruned.paths));
     assert!(pruned.stats.evaluated_edges < baseline.stats.evaluated_edges);
@@ -284,7 +285,7 @@ fn check_graph(graph: Arc<Graph>, parquet: Option<ParquetPaths>) -> AnyResult<()
     Ok(())
 }
 
-fn check_parallel_searches(graph: Arc<Graph>) -> AnyResult<()> {
+fn check_parallel_searches(graph: Arc<ColumnarGraph>) -> AnyResult<()> {
     const THREADS: usize = 8;
     let barrier = Arc::new(Barrier::new(THREADS));
     let before_builds = BUILDS.load(Ordering::SeqCst);
@@ -322,13 +323,13 @@ fn check_parallel_searches(graph: Arc<Graph>) -> AnyResult<()> {
     Ok(())
 }
 
-fn check_eager_parallel_traversal(graph: Arc<Graph>) -> AnyResult<()> {
+fn check_eager_parallel_traversal(graph: Arc<ColumnarGraph>) -> AnyResult<()> {
     let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
     pool.install(|| {
         let kernel = boxed_typed_run(Kernel::new(true));
         let cache = TypedPayloadCache::default();
         let serial = SearchOptions {
-            start_nodes: vec![GraphId(0); 1024],
+            start_nodes: vec![NodeId(0); 1024],
             intermediate_states: true,
             ..run()
         };

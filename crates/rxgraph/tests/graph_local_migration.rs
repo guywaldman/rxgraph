@@ -1,21 +1,21 @@
 use arrow::array::record_batch;
-use rxgraph::{Graph, GraphId};
+use rxgraph::{Graph, NodeId};
 
 #[test]
 fn topology_ids_are_rows_and_validate_endpoints() -> Result<(), rxgraph::GraphError> {
     let graph = Graph::from_parts(
         [(), (), (), ()],
         [
-            (GraphId(2), GraphId(3)),
-            (GraphId(0), GraphId(1)),
-            (GraphId(0), GraphId(1)),
-            (GraphId(1), GraphId(1)),
+            (NodeId(2), NodeId(3)),
+            (NodeId(0), NodeId(1)),
+            (NodeId(0), NodeId(1)),
+            (NodeId(1), NodeId(1)),
         ],
     )?;
-    assert_eq!(graph.bfs(GraphId(0), None)?, [GraphId(0), GraphId(1)]);
+    assert_eq!(graph.bfs(NodeId(0), None)?, [NodeId(0), NodeId(1)]);
     assert_eq!(
-        graph.shortest_path(GraphId(2), GraphId(3))?,
-        Some(vec![GraphId(2), GraphId(3)])
+        graph.shortest_path(NodeId(2), NodeId(3))?,
+        Some(vec![NodeId(2), NodeId(3)])
     );
     let edges = graph.edges().collect::<Result<Vec<_>, _>>()?;
     assert_eq!(
@@ -24,14 +24,14 @@ fn topology_ids_are_rows_and_validate_endpoints() -> Result<(), rxgraph::GraphEr
             .map(|e| (e.id, e.source, e.destination))
             .collect::<Vec<_>>(),
         [
-            (GraphId(1), GraphId(0), GraphId(1)),
-            (GraphId(2), GraphId(0), GraphId(1)),
-            (GraphId(3), GraphId(1), GraphId(1)),
-            (GraphId(0), GraphId(2), GraphId(3))
+            (NodeId(1), NodeId(0), NodeId(1)),
+            (NodeId(2), NodeId(0), NodeId(1)),
+            (NodeId(3), NodeId(1), NodeId(1)),
+            (NodeId(0), NodeId(2), NodeId(3))
         ]
     );
-    assert!(Graph::from_parts([()], [(GraphId(0), GraphId(1))]).is_err());
-    assert!(graph.bfs(GraphId(usize::MAX), None).is_err());
+    assert!(Graph::from_parts([()], [(NodeId(0), NodeId(1))]).is_err());
+    assert!(graph.bfs(NodeId(usize::MAX), None).is_err());
     Ok(())
 }
 
@@ -40,39 +40,39 @@ fn mutation_reindexes_and_invalid_extend_is_atomic() -> Result<(), rxgraph::Grap
     let mut graph = Graph::from_parts(
         ["a", "b", "c"],
         [
-            (GraphId(0), GraphId(1), 10),
-            (GraphId(1), GraphId(2), 20),
-            (GraphId(0), GraphId(2), 30),
+            (NodeId(0), NodeId(1), 10),
+            (NodeId(1), NodeId(2), 20),
+            (NodeId(0), NodeId(2), 30),
         ],
     )?;
-    assert!(graph.extend(["d"], [(GraphId(3), GraphId(7), 40)]).is_err());
+    assert!(graph.extend(["d"], [(NodeId(3), NodeId(7), 40)]).is_err());
     assert_eq!((graph.node_count(), graph.edge_count()), (3, 3));
-    assert_eq!(graph.remove_node(GraphId(1))?, Some("b"));
+    assert_eq!(graph.remove_node(NodeId(1))?, Some("b"));
     assert_eq!((graph.node_count(), graph.edge_count()), (2, 1));
-    assert_eq!(graph.node_at(GraphId(1))?, &"c");
-    assert_eq!(graph.edge_at(GraphId(0))?, &30);
-    assert_eq!(graph.bfs(GraphId(0), None)?, [GraphId(0), GraphId(1)]);
-    assert_eq!(graph.add_node("d"), GraphId(2));
-    assert_eq!(graph.add_edge(GraphId(1), GraphId(2), 40)?, GraphId(1));
-    assert_eq!(graph.remove_edge(GraphId(0))?, Some(30));
-    assert_eq!(graph.edge_at(GraphId(0))?, &40);
-    assert_eq!(graph.remove_edge(GraphId(50))?, None);
-    assert_eq!(graph.replace_node(GraphId(1), "updated"), Some("c"));
-    assert_eq!(graph.node_at(GraphId(1))?, &"updated");
-    assert_eq!(graph.replace_node(GraphId(50), "missing"), None);
+    assert_eq!(graph.node_at(NodeId(1))?, &"c");
+    assert_eq!(graph.edge_at(NodeId(0))?, &30);
+    assert_eq!(graph.bfs(NodeId(0), None)?, [NodeId(0), NodeId(1)]);
+    assert_eq!(graph.add_node("d"), NodeId(2));
+    assert_eq!(graph.add_edge(NodeId(1), NodeId(2), 40)?, NodeId(1));
+    assert_eq!(graph.remove_edge(NodeId(0))?, Some(30));
+    assert_eq!(graph.edge_at(NodeId(0))?, &40);
+    assert_eq!(graph.remove_edge(NodeId(50))?, None);
+    assert_eq!(graph.replace_node(NodeId(1), "updated"), Some("c"));
+    assert_eq!(graph.node_at(NodeId(1))?, &"updated");
+    assert_eq!(graph.replace_node(NodeId(50), "missing"), None);
     assert!(
         graph
-            .replace_edge(GraphId(0), GraphId(0), GraphId(50), 99)
+            .replace_edge(NodeId(0), NodeId(0), NodeId(50), 99)
             .is_err()
     );
-    assert_eq!(graph.edge_at(GraphId(0))?, &40);
+    assert_eq!(graph.edge_at(NodeId(0))?, &40);
     assert_eq!(
-        graph.replace_edge(GraphId(0), GraphId(0), GraphId(2), 99)?,
+        graph.replace_edge(NodeId(0), NodeId(0), NodeId(2), 99)?,
         Some(40)
     );
-    assert_eq!(graph.bfs(GraphId(0), None)?, [GraphId(0), GraphId(2)]);
+    assert_eq!(graph.bfs(NodeId(0), None)?, [NodeId(0), NodeId(2)]);
     assert_eq!(
-        graph.replace_edge(GraphId(50), GraphId(0), GraphId(1), 99)?,
+        graph.replace_edge(NodeId(50), NodeId(0), NodeId(1), 99)?,
         None
     );
     Ok(())
@@ -117,14 +117,14 @@ fn native_kernel_receives_and_returns_local_ids() -> Result<(), Box<dyn std::err
     use rxgraph::{SearchOptions, Transition};
     let graph = Graph::from_parts(
         ["a", "b", "c"],
-        [(GraphId(0), GraphId(1), 10), (GraphId(1), GraphId(2), 20)],
+        [(NodeId(0), NodeId(1), 10), (NodeId(1), NodeId(2), 20)],
     )?;
     let result = graph.search_with(
         0,
         |cx| {
             let cost = cx.state() + cx.edge()?;
             assert_eq!(cx.edge_id().0 + 1, cx.dest_id().0);
-            Ok::<_, rxgraph::GraphError>(if cx.dest_id() == GraphId(2) {
+            Ok::<_, rxgraph::GraphError>(if cx.dest_id() == NodeId(2) {
                 Transition::Complete(cost)
             } else {
                 Transition::Continue(cost)
@@ -132,18 +132,18 @@ fn native_kernel_receives_and_returns_local_ids() -> Result<(), Box<dyn std::err
         },
         SearchOptions {
             parallel: false,
-            ..SearchOptions::new([GraphId(0)])
+            ..SearchOptions::new([NodeId(0)])
         },
     )?;
     assert_eq!(result.paths.len(), 1);
     let path = &result.paths[0];
     assert_eq!(
         path.nodes.iter().map(|node| node.id).collect::<Vec<_>>(),
-        [GraphId(0), GraphId(1), GraphId(2)]
+        [NodeId(0), NodeId(1), NodeId(2)]
     );
     assert_eq!(
         path.edges.iter().map(|edge| edge.id).collect::<Vec<_>>(),
-        [GraphId(0), GraphId(1)]
+        [NodeId(0), NodeId(1)]
     );
     assert_eq!(path.state, 30);
     Ok(())
@@ -154,17 +154,17 @@ fn reachability_uses_local_ids() -> Result<(), rxgraph::GraphError> {
     use rxgraph::ReachSpec;
     let graph = Graph::from_parts(
         [(), (), ()],
-        [(GraphId(0), GraphId(1)), (GraphId(1), GraphId(2))],
+        [(NodeId(0), NodeId(1)), (NodeId(1), NodeId(2))],
     )?;
     let index = graph.reach_index(ReachSpec {
-        sets: vec![(9, vec![GraphId(2)])],
-        skip_edge: Some(&|edge| edge == GraphId(0)),
+        sets: vec![(9, vec![NodeId(2)])],
+        skip_edge: Some(&|edge| edge == NodeId(0)),
     })?;
-    assert_eq!(index.targets(&graph, 9)?, &[GraphId(2)]);
-    assert!(!index.reaches(&graph, 9, GraphId(0))?);
-    assert!(index.reaches(&graph, 9, GraphId(1))?);
-    let other = Graph::from_parts([(), (), ()], [(GraphId(0), GraphId(1))])?;
-    assert!(index.reaches(&other, 9, GraphId(1)).is_err());
+    assert_eq!(index.targets(&graph, 9)?, &[NodeId(2)]);
+    assert!(!index.reaches(&graph, 9, NodeId(0))?);
+    assert!(index.reaches(&graph, 9, NodeId(1))?);
+    let other = Graph::from_parts([(), (), ()], [(NodeId(0), NodeId(1))])?;
+    assert!(index.reaches(&other, 9, NodeId(1)).is_err());
     Ok(())
 }
 
@@ -187,33 +187,33 @@ fn standalone_store_uses_local_ids() -> Result<(), Box<dyn std::error::Error>> {
         fn dense_node_count(&self) -> Option<usize> {
             Some(self.nodes.len())
         }
-        fn outgoing(&self, id: GraphId) -> Result<&[OutgoingEdge], GraphError> {
+        fn outgoing(&self, id: NodeId) -> Result<&[OutgoingEdge], GraphError> {
             self.outgoing
                 .get(id.0)
                 .map(Vec::as_slice)
                 .ok_or_else(|| GraphError::message("unknown source"))
         }
-        fn outgoing_columns(&self, id: GraphId) -> Option<(&[GraphId], &[GraphId])> {
+        fn outgoing_columns(&self, id: NodeId) -> Option<(&[NodeId], &[NodeId])> {
             self.columns_used.set(true);
-            if id == GraphId(0) {
+            if id == NodeId(0) {
                 Some((
-                    &[GraphId(0)],
+                    &[NodeId(0)],
                     if self.invalid_columns {
                         &[]
                     } else {
-                        &[GraphId(1)]
+                        &[NodeId(1)]
                     },
                 ))
             } else {
                 Some((&[], &[]))
             }
         }
-        fn node(&self, id: GraphId) -> Result<&u8, GraphError> {
+        fn node(&self, id: NodeId) -> Result<&u8, GraphError> {
             self.nodes
                 .get(id.0)
                 .ok_or_else(|| GraphError::message("unknown node"))
         }
-        fn edge(&self, id: GraphId) -> Result<&u8, GraphError> {
+        fn edge(&self, id: NodeId) -> Result<&u8, GraphError> {
             self.edges
                 .get(id.0)
                 .ok_or_else(|| GraphError::message("unknown edge"))
@@ -226,7 +226,7 @@ fn standalone_store_uses_local_ids() -> Result<(), Box<dyn std::error::Error>> {
         type State = u8;
         type Error = GraphError;
         fn initial_state(&self, cx: &StartCtx<'_, u8, u8>) -> Result<u8, GraphError> {
-            assert_eq!(cx.id(), GraphId(0));
+            assert_eq!(cx.id(), NodeId(0));
             Ok(*cx.node()?)
         }
         fn transition(
@@ -235,7 +235,7 @@ fn standalone_store_uses_local_ids() -> Result<(), Box<dyn std::error::Error>> {
         ) -> Result<Transition<u8>, GraphError> {
             assert_eq!(
                 (cx.src_id(), cx.dest_id(), cx.edge_id()),
-                (GraphId(0), GraphId(1), GraphId(0))
+                (NodeId(0), NodeId(1), NodeId(0))
             );
             Ok(Transition::Complete(cx.state() + cx.edge()? + cx.dest()?))
         }
@@ -247,21 +247,21 @@ fn standalone_store_uses_local_ids() -> Result<(), Box<dyn std::error::Error>> {
         invalid_columns: false,
         outgoing: [
             vec![OutgoingEdge {
-                edge: GraphId(0),
-                dest: GraphId(1),
+                edge: NodeId(0),
+                dest: NodeId(1),
             }],
             vec![],
         ],
     };
-    let result = native::search(&store, K, SearchOptions::new([GraphId(0)]))?;
+    let result = native::search(&store, K, SearchOptions::new([NodeId(0)]))?;
     assert!(store.columns_used.get());
     assert_eq!(result.paths[0].state, 9);
-    assert_eq!(result.paths[0].nodes[1].id, GraphId(1));
-    assert!(native::search(&store, K, SearchOptions::new([GraphId(2)])).is_err());
+    assert_eq!(result.paths[0].nodes[1].id, NodeId(1));
+    assert!(native::search(&store, K, SearchOptions::new([NodeId(2)])).is_err());
     let invalid = Store {
         invalid_columns: true,
         ..store
     };
-    assert!(native::search(&invalid, K, SearchOptions::new([GraphId(0)])).is_err());
+    assert!(native::search(&invalid, K, SearchOptions::new([NodeId(0)])).is_err());
     Ok(())
 }

@@ -6,7 +6,7 @@ Fast graph algorithms and stateful path search for Rust and Python.
 
 ```rust
 use std::result::Result;
-use rxgraph::{Graph, GraphId, SearchOptions, Transition};
+use rxgraph::{Graph, NodeId, SearchOptions, Transition};
 
 fn main() -> Result<(), rxgraph::GraphError> {
     let graph = Graph::from_parts(
@@ -14,15 +14,15 @@ fn main() -> Result<(), rxgraph::GraphError> {
         [(0_usize, 1_usize), (1, 2)],
     )?;
     let result = graph.search_with((), |cx| {
-        Ok(if cx.dest_id() == GraphId(2) {
+        Ok(if cx.dest_id() == NodeId(2) {
             Transition::Complete(())
         } else {
             Transition::Continue(())
         })
-    }, SearchOptions::new([GraphId(0)]))?;
+    }, SearchOptions::new([NodeId(0)]))?;
     assert_eq!(
         result.paths[0].nodes,
-        [GraphId(0), GraphId(1), GraphId(2)],
+        [NodeId(0), NodeId(1), NodeId(2)],
     );
     Ok(())
 }
@@ -42,16 +42,17 @@ other limits through `SearchOptions`. `search_first` returns the shallowest
 matching path in stable order. For topology queries use `bfs`, `dfs`,
 `shortest_path`, degree methods, and `weakly_connected_components`.
 
-Node and edge lookups, search starts, and reachability queries use
-`GraphId(usize)`. Node and edge IDs identify their respective row positions.
-Removing a row shifts later IDs.
+`NodeId(usize)` and `EdgeId(usize)` identify positions in their respective rows.
+They are names for the same type. Removing a row shifts later IDs.
 
 Use `bfs_with` or `dfs_with` to observe the edges that discover nodes. These
-are ordinary traversals: nodes are visited once globally.
+are ordinary traversals: nodes are visited once globally. Return `true` from
+the callback to stop the traversal.
 
 ```rust,ignore
-graph.bfs_with(GraphId(0), None, |cx| {
+graph.bfs_with(NodeId(0), None, |cx| {
     println!("Reached {:?} at depth {}", cx.dest_id(), cx.depth());
+    false
 })?;
 ```
 
@@ -68,7 +69,7 @@ let result = graph.search_with(
             Transition::Yield(cost)
         })
     },
-    SearchOptions::new([GraphId(0)]),
+    SearchOptions::new([NodeId(0)]),
 )?;
 ```
 
@@ -112,10 +113,12 @@ let graph = Graph::from_parts(
 let result = graph.search(TripKernel { destination: 1, limit }, options)?;
 ```
 
-`Graph::from_parts` stores the payloads in memory. A `Kernel` reads
-them through its context. The [parallel BFS example](examples/parallel_bfs.rs)
+`Graph::from_parts` stores the payloads in memory, with type `Graph<Node, Edge>`.
+Topology-only and Arrow-backed graphs use `ColumnarGraph`; lazy Parquet and
+custom-store graphs use their respective storage types. A `Kernel` reads
+payloads through its context. The [parallel BFS example](examples/parallel_bfs.rs)
 uses station and route metadata to track travel time and fare.
-Use `Graph::new::<Node, Edge>()?` to start with an empty typed graph. The
+Use `Graph::<Node, Edge>::new()?` to start with an empty typed graph. The
 resulting graph supports `add_node`, `add_edge`, `replace_node`, `replace_edge`,
 `remove_node`, and `remove_edge`. Topology edits rebuild the compact graph, and
 node removal also removes incident edges.

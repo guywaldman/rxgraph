@@ -1,4 +1,5 @@
 //! Benchmark-only kernels: compare Arrow access, typed access and compound state.
+use rxgraph::ColumnarGraph;
 use anyhow::{Context, Result as AnyResult};
 use pyo3::prelude::*;
 use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
@@ -36,14 +37,14 @@ struct State {
 #[derive(Clone)]
 struct Budget {
     budget: u64,
-    target: GraphId,
+    target: NodeId,
     large: bool,
 }
 impl Budget {
     fn from_params(p: &serde_json::Value) -> AnyResult<Self> {
         Ok(Self {
             budget: p["budget"].as_u64().context("budget")?,
-            target: GraphId::try_from(p["target"].as_u64().context("target")?)?,
+            target: usize::try_from(p["target"].as_u64().context("target")?)?.into(),
             large: p["large"].as_bool().unwrap_or(false),
         })
     }
@@ -56,7 +57,7 @@ impl Budget {
             },
         }
     }
-    fn step(&self, old: &State, cost: u64, target: GraphId) -> Transition<State> {
+    fn step(&self, old: &State, cost: u64, target: NodeId) -> Transition<State> {
         let spent = old.spent + cost;
         if spent > self.budget {
             return Transition::Reject;
@@ -72,7 +73,7 @@ impl Budget {
 }
 impl Kernel for Budget {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(self.initial())
     }
     fn transition(
@@ -85,7 +86,7 @@ impl Kernel for Budget {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, State>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         let _ = cx;
         let target = self.target;
         Ok(Some(Cow::Owned(vec![target])))
@@ -128,7 +129,7 @@ impl native::Kernel for Budget {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, (), Cost, State>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
         let _ = cx;
         let target = self.target;
         Ok(Some(Cow::Owned(vec![target])))
@@ -139,7 +140,7 @@ impl native::Kernel for Budget {
 struct Yielding(Budget);
 impl Kernel for Yielding {
     type State = State;
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<State, rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<State, rxgraph::GraphError> {
         Ok(self.0.initial())
     }
     fn transition(
@@ -171,7 +172,7 @@ struct LegacyRunner(BoxedRun);
 impl RunKernel for LegacyRunner {
     fn run<'g>(
         &self,
-        graph: &'g Graph,
+        graph: &'g ColumnarGraph,
         run: SearchOptions,
     ) -> Result<SearchResult, rxgraph::GraphError> {
         self.0.run(graph, run)

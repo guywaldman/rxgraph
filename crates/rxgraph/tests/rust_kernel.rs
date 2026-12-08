@@ -1,6 +1,7 @@
 //! Integration tests for the example native kernel, exercised through the
 //! public `rxgraph` API exactly as an external Rust consumer would.
 
+use rxgraph::ColumnarGraph;
 use std::result::Result;
 use std::{
     fs::File,
@@ -21,7 +22,7 @@ use parquet::arrow::ArrowWriter;
 use pretty_assertions::assert_eq;
 use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    ArrowRow, ArrowStruct, Graph, GraphId, SearchOptions, StateRow, TraversalStrategy, Value,
+    ArrowRow, ArrowStruct, Graph, NodeId, SearchOptions, StateRow, TraversalStrategy, Value,
     native,
     plugin::{ParquetPaths, PayloadField, TypedKernel},
 };
@@ -34,7 +35,7 @@ struct BudgetState {
 struct WeightedBudget {
     weight_col: String,
     budget: u64,
-    target: GraphId,
+    target: NodeId,
 }
 
 impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
@@ -42,8 +43,8 @@ impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
 
     fn initial_state(
         &self,
-        _graph: &Graph,
-        _start: GraphId,
+        _graph: &ColumnarGraph,
+        _start: NodeId,
     ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(BudgetState { spent: 0 })
     }
@@ -79,7 +80,7 @@ impl rxgraph::plugin::ColumnarKernel for WeightedBudget {
 /// - a->b->d       spends 3 + 4 = 7
 /// - a->b->c->d    spends 3 + 2 + 1 = 6
 /// - a->c (10) is rejected by any budget < 10.
-fn weighted_graph() -> AnyResult<Graph> {
+fn weighted_graph() -> AnyResult<ColumnarGraph> {
     let nodes = record_batch!((ID_COL, UInt64, [0, 1, 2, 3]))?;
     let edges = record_batch!(
         (ID_COL, UInt64, [0, 1, 2, 3, 4]),
@@ -129,7 +130,7 @@ fn summarize<S: SpentState>(result: &rxgraph::SearchResult<S>) -> Vec<(Vec<u64>,
     rows
 }
 
-fn u64_id(id: &GraphId) -> u64 {
+fn u64_id(id: &NodeId) -> u64 {
     id.0 as u64
 }
 
@@ -143,7 +144,7 @@ fn spent(state: &[(String, Value)]) -> u64 {
 /// Serial BFS from node `a`(0); serial keeps path order deterministic.
 fn run_opts() -> SearchOptions {
     SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
         ..Default::default()
@@ -160,7 +161,7 @@ fn static_kernel_reaches_target_within_budget() -> AnyResult<()> {
     let kernel = WeightedBudget {
         weight_col: "cost".to_string(),
         budget: 8,
-        target: GraphId(3),
+        target: NodeId(3),
     };
 
     let result = graph.search(kernel, run_opts())?;
@@ -183,12 +184,12 @@ fn static_kernel_initial_state_is_zero() -> AnyResult<()> {
     let kernel = WeightedBudget {
         weight_col: "cost".to_string(),
         budget: 8,
-        target: GraphId(3),
+        target: NodeId(3),
     };
     // initial_state ignores graph/start and starts at 0.
     use rxgraph::plugin::ColumnarKernel;
     assert_eq!(
-        kernel.initial_state(&graph, GraphId(0))?,
+        kernel.initial_state(&graph, NodeId(0))?,
         BudgetState { spent: 0 }
     );
     Ok(())
@@ -201,7 +202,7 @@ fn static_kernel_budget_too_small_yields_no_paths() -> AnyResult<()> {
         weight_col: "cost".to_string(),
         // 5 can't reach d: a->b->d needs 7, a->b->c->d needs 6.
         budget: 5,
-        target: GraphId(3),
+        target: NodeId(3),
     };
 
     let result = graph.search(kernel, run_opts())?;
@@ -222,7 +223,7 @@ fn registry_kernel_matches_static_kernel() -> AnyResult<()> {
     let static_kernel = WeightedBudget {
         weight_col: "cost".to_string(),
         budget: 8,
-        target: GraphId(3),
+        target: NodeId(3),
     };
     let static_result = graph.search(static_kernel, run_opts())?;
 
@@ -416,7 +417,7 @@ impl native::Kernel for CompoundBudget {
             return Ok(rxgraph::Transition::Reject);
         }
         let state = CompoundState { spent: next_spent };
-        Ok(if cx.dest_id() == GraphId(2) {
+        Ok(if cx.dest_id() == NodeId(2) {
             rxgraph::Transition::Complete(state)
         } else {
             rxgraph::Transition::Continue(state)
@@ -485,9 +486,9 @@ fn typed_kernel_decodes_compound_edge_payloads() -> AnyResult<()> {
     assert_eq!(result.paths.len(), 1);
     assert_eq!(
         result.paths[0].nodes,
-        vec![GraphId(0), GraphId(1), GraphId(2),]
+        vec![NodeId(0), NodeId(1), NodeId(2),]
     );
-    assert_eq!(result.paths[0].edges, vec![GraphId(0), GraphId(1)]);
+    assert_eq!(result.paths[0].edges, vec![NodeId(0), NodeId(1)]);
     assert_eq!(spent(&result.paths[0].state), 9);
     Ok(())
 }

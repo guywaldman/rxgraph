@@ -270,5 +270,5 @@ A typed kernel's `transition` receives a
 | Accessor | Returns | Notes |
 | --- | --- | --- |
 | `state()` | `&State` | Parent state for the candidate edge. |
-| `src_id()` / `dest_id()` / `edge_id()` | `GraphId` | Graph-local node and edge IDs. |
+| `src_id()` / `dest_id()` / `edge_id()` | `NodeId` | Graph-local node and edge IDs. |
 | `src()` / `dest()` / `edge()` | `Result<&Node>` / `Result<&Node>` / `Result<&Edge>` | Native structs decoded via `TryFrom<ArrowRow<'_>>`. |

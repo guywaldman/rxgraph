@@ -16,7 +16,8 @@ use ahash::RandomState;
 use anyhow::{Result as AnyResult, anyhow};
 
 use crate::{
-    EdgeIndex, Graph, GraphId, GraphPath, NodeIndex, SearchOptions, SearchResult, SearchStats,
+    EdgeIndex, GraphPath, GraphStorage as Graph, NodeId, NodeIndex, SearchOptions, SearchResult,
+    SearchStats,
 };
 
 use super::{
@@ -89,7 +90,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     fn initial_state(
         &self,
         graph: &Graph,
-        start: GraphId,
+        start: NodeId,
     ) -> Result<Self::State, crate::GraphError> {
         self.kernel.initial_state(graph, start)
     }
@@ -149,7 +150,7 @@ impl<K: MemoizableKernel> Kernel for MemoizedKernel<K> {
     fn possible_targets<'a>(
         &'a self,
         cx: &super::targets::TargetCtx<'_, Self::State>,
-    ) -> Result<Option<std::borrow::Cow<'a, [GraphId]>>, crate::GraphError> {
+    ) -> Result<Option<std::borrow::Cow<'a, [NodeId]>>, crate::GraphError> {
         self.kernel.possible_targets(cx)
     }
 
@@ -291,7 +292,7 @@ where
     type Path = GraphPath<K::State>;
     type Cache = MemoCache<PayloadCache, K::Key, K::State>;
 
-    fn node_index(&self, external: GraphId) -> AnyResult<Option<NodeIndex>> {
+    fn node_index(&self, external: NodeId) -> AnyResult<Option<NodeIndex>> {
         self.inner.node_index(external)
     }
     fn initial_state(&self, node: NodeIndex) -> AnyResult<Self::State> {

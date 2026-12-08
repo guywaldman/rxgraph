@@ -4,6 +4,7 @@
 //! the Python benchmark runner owns profile selection, cached data preparation,
 //! result reporting, and raw-sample persistence for every benchmark family.
 
+use rxgraph::ColumnarGraph;
 use std::result::Result;
 use std::{
     env, fs,
@@ -13,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result as AnyResult, bail};
 use rxgraph::{
-    Graph, GraphId, SearchOptions, Transition, TraversalStrategy,
+    Graph, NodeId, SearchOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel, plugin::EdgeField,
 };
 use serde::Serialize;
@@ -37,8 +38,8 @@ impl Kernel for BoundKernel {
 
     fn initial_state(
         &self,
-        _graph: &Graph,
-        _start: GraphId,
+        _graph: &ColumnarGraph,
+        _start: NodeId,
     ) -> Result<Self::State, rxgraph::GraphError> {
         Ok(SearchState { spent: 0 })
     }
@@ -71,7 +72,7 @@ fn transition(
     };
     Ok(if state.spent > budget {
         Transition::Reject
-    } else if cx.dest_id() == GraphId(target as usize) {
+    } else if cx.dest_id() == NodeId(target as usize) {
         Transition::Complete(state)
     } else {
         Transition::Continue(state)
@@ -79,8 +80,8 @@ fn transition(
 }
 
 struct Workload {
-    graph: Graph,
-    starts: Vec<rxgraph::GraphId>,
+    graph: ColumnarGraph,
+    starts: Vec<rxgraph::NodeId>,
     bound: BoundKernel,
     depth: usize,
 }
@@ -108,7 +109,7 @@ impl Workload {
         };
         Ok(Self {
             graph,
-            starts: (0..starts).map(|case| GraphId(case * depth)).collect(),
+            starts: (0..starts).map(|case| NodeId(case * depth)).collect(),
             bound,
             depth,
         })
@@ -144,7 +145,7 @@ struct Outcome {
     stopped_paths: usize,
 }
 
-fn ids(nodes: &[GraphId]) -> AnyResult<Vec<u64>> {
+fn ids(nodes: &[NodeId]) -> AnyResult<Vec<u64>> {
     nodes.iter().map(|id| Ok(id.0 as u64)).collect()
 }
 

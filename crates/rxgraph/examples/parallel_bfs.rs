@@ -1,5 +1,5 @@
 use rxgraph::{
-    EdgeCtx, Graph, GraphId, Kernel, SearchOptions, StartCtx, Transition, TraversalStrategy,
+    EdgeCtx, Graph, Kernel, NodeId, SearchOptions, StartCtx, Transition, TraversalStrategy,
 };
 use std::result::Result;
 
@@ -67,7 +67,7 @@ impl Kernel for TripKernel {
             return Ok(Transition::Reject);
         }
 
-        Ok(if cx.dest_id() == GraphId(self.destination) {
+        Ok(if cx.dest_id() == NodeId(self.destination) {
             Transition::Complete(spent)
         } else {
             Transition::Continue(spent)
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(result.paths.len(), 1);
     let path = &result.paths[0];
     let nodes: Vec<_> = path.nodes.iter().map(|node| node.id).collect();
-    assert_eq!(nodes, [start, 2, destination].map(GraphId));
+    assert_eq!(nodes, [start, 2, destination].map(NodeId));
     assert_eq!(
         path.state,
         Cost {

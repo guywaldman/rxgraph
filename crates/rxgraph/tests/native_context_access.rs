@@ -1,15 +1,16 @@
+use rxgraph::ColumnarGraph;
 use std::borrow::Cow;
 use std::result::Result;
 
 use anyhow::{Context, Result as AnyResult, ensure};
 use arrow::array::record_batch;
 use rxgraph::{
-    Evaluation, Graph, GraphId, SearchOptions, TargetOptions, Transition, native,
+    Evaluation, Graph, NodeId, SearchOptions, TargetOptions, Transition, native,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
 
-fn graph() -> AnyResult<Graph> {
+fn graph() -> AnyResult<ColumnarGraph> {
     Ok(Graph::from_arrow(
         record_batch!(("id", UInt64, [0, 1, 2]), ("value", UInt64, [10, 20, 30]))?,
         record_batch!(
@@ -29,23 +30,23 @@ struct TypedAccess {
 impl TypedAccess {
     fn check_start(&self, cx: &native::StartCtx<'_, u64, u64>) -> AnyResult<()> {
         ensure!(cx.graph().is_some() == self.graph_backed);
-        ensure!(*cx.node_at(GraphId(2))? == 30);
-        ensure!(*cx.node_at(GraphId(2))? == 30);
-        ensure!(*cx.edge_at(GraphId(1))? == 7);
-        ensure!(*cx.edge_at(GraphId(1))? == 7);
-        ensure!(cx.node_at(GraphId(99)).is_err());
-        ensure!(cx.edge_at(GraphId(99)).is_err());
+        ensure!(*cx.node_at(NodeId(2))? == 30);
+        ensure!(*cx.node_at(NodeId(2))? == 30);
+        ensure!(*cx.edge_at(NodeId(1))? == 7);
+        ensure!(*cx.edge_at(NodeId(1))? == 7);
+        ensure!(cx.node_at(NodeId(99)).is_err());
+        ensure!(cx.edge_at(NodeId(99)).is_err());
         Ok(())
     }
 
     fn check_edge<S>(&self, cx: &native::EdgeCtx<'_, '_, u64, u64, S>) -> AnyResult<()> {
         ensure!(cx.graph().is_some() == self.graph_backed);
-        ensure!(*cx.node_at(GraphId(2))? == 30);
-        ensure!(*cx.node_at(GraphId(2))? == 30);
-        ensure!(*cx.edge_at(GraphId(1))? == 7);
-        ensure!(*cx.edge_at(GraphId(1))? == 7);
-        ensure!(cx.node_at(GraphId(99)).is_err());
-        ensure!(cx.edge_at(GraphId(99)).is_err());
+        ensure!(*cx.node_at(NodeId(2))? == 30);
+        ensure!(*cx.node_at(NodeId(2))? == 30);
+        ensure!(*cx.edge_at(NodeId(1))? == 7);
+        ensure!(*cx.edge_at(NodeId(1))? == 7);
+        ensure!(cx.node_at(NodeId(99)).is_err());
+        ensure!(cx.edge_at(NodeId(99)).is_err());
         Ok(())
     }
 }
@@ -67,7 +68,7 @@ impl native::Kernel for TypedAccess {
     ) -> Result<Transition<u64>, Self::Error> {
         self.check_edge(cx)?;
         let value = cx.state() + cx.edge()?;
-        Ok(if cx.dest_id() == GraphId(2) {
+        Ok(if cx.dest_id() == NodeId(2) {
             Transition::Complete(value)
         } else {
             Transition::Continue(value)
@@ -77,12 +78,12 @@ impl native::Kernel for TypedAccess {
     fn possible_targets<'a>(
         &'a self,
         cx: &native::TargetCtx<'a, u64, u64, u64>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, Self::Error> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, Self::Error> {
         match cx {
             native::TargetCtx::Start { start, .. } => self.check_start(start)?,
             native::TargetCtx::Edge { edge, .. } => self.check_edge(edge)?,
         }
-        Ok(Some(Cow::Borrowed(&[GraphId(2)])))
+        Ok(Some(Cow::Borrowed(&[NodeId(2)])))
     }
 }
 
@@ -100,18 +101,18 @@ impl native::GraphStore for Standalone {
         Some(self.nodes.len())
     }
 
-    fn outgoing(&self, id: GraphId) -> Result<&[native::OutgoingEdge], rxgraph::GraphError> {
+    fn outgoing(&self, id: NodeId) -> Result<&[native::OutgoingEdge], rxgraph::GraphError> {
         Ok(self.outgoing.get(id.0).context("invalid node")?)
     }
 
-    fn node(&self, id: GraphId) -> Result<&u64, rxgraph::GraphError> {
+    fn node(&self, id: NodeId) -> Result<&u64, rxgraph::GraphError> {
         self.nodes
             .get(id.0)
             .context("invalid node")
             .map_err(Into::into)
     }
 
-    fn edge(&self, id: GraphId) -> Result<&u64, rxgraph::GraphError> {
+    fn edge(&self, id: NodeId) -> Result<&u64, rxgraph::GraphError> {
         self.edges
             .get(id.0)
             .context("invalid edge")
@@ -127,7 +128,7 @@ fn check_native<G: native::GraphStore<Node = u64, Edge = u64>>(
         graph_backed: backed,
     };
     let run = SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         parallel: false,
         ..Default::default()
     };
@@ -173,22 +174,22 @@ fn native_contexts_access_arbitrary_rows_in_graph_and_standalone_stores() -> Any
     let nodes = [10, 20, 30];
     let edges = [4, 7];
     let store = graph.with_store((nodes.as_slice(), edges.as_slice()))?;
-    assert_eq!(*store.node_at(GraphId(2))?, 30);
-    assert_eq!(*store.node_at(GraphId(2))?, 30);
-    assert_eq!(*store.edge_at(GraphId(1))?, 7);
-    assert_eq!(*store.edge_at(GraphId(1))?, 7);
+    assert_eq!(*store.node_at(NodeId(2))?, 30);
+    assert_eq!(*store.node_at(NodeId(2))?, 30);
+    assert_eq!(*store.edge_at(NodeId(1))?, 7);
+    assert_eq!(*store.edge_at(NodeId(1))?, 7);
     check_native(&store, true)?;
     let store = Standalone {
         nodes,
         edges,
         outgoing: [
             vec![native::OutgoingEdge {
-                edge: GraphId(0),
-                dest: GraphId(1),
+                edge: NodeId(0),
+                dest: NodeId(1),
             }],
             vec![native::OutgoingEdge {
-                edge: GraphId(1),
-                dest: GraphId(2),
+                edge: NodeId(1),
+                dest: NodeId(2),
             }],
             vec![],
         ],
@@ -198,24 +199,24 @@ fn native_contexts_access_arbitrary_rows_in_graph_and_standalone_stores() -> Any
 
 struct UntypedAccess;
 
-fn check_graph_rows(graph: &Graph) -> AnyResult<()> {
-    ensure!(graph.node_at(GraphId(2))?.u64("value")? == Some(30));
-    ensure!(graph.edge_at(GraphId(1))?.u64("cost")? == Some(7));
-    ensure!(graph.node_at(GraphId(99)).is_err());
-    ensure!(graph.edge_at(GraphId(99)).is_err());
+fn check_graph_rows(graph: &ColumnarGraph) -> AnyResult<()> {
+    ensure!(graph.node_at(NodeId(2))?.u64("value")? == Some(30));
+    ensure!(graph.edge_at(NodeId(1))?.u64("cost")? == Some(7));
+    ensure!(graph.node_at(NodeId(99)).is_err());
+    ensure!(graph.edge_at(NodeId(99)).is_err());
     Ok(())
 }
 
 impl Kernel for UntypedAccess {
     type State = u64;
-    fn initial_state(&self, graph: &Graph, _: GraphId) -> Result<u64, rxgraph::GraphError> {
+    fn initial_state(&self, graph: &ColumnarGraph, _: NodeId) -> Result<u64, rxgraph::GraphError> {
         check_graph_rows(graph)?;
         Ok(0)
     }
     fn transition(&self, cx: &EdgeCtx<'_, u64>) -> Result<Transition<u64>, rxgraph::GraphError> {
         check_graph_rows(cx.graph())?;
         let state = cx.state() + cx.edge_u64("cost")?.unwrap();
-        Ok(if cx.dest_id() == GraphId(2) {
+        Ok(if cx.dest_id() == NodeId(2) {
             Transition::Complete(state)
         } else {
             Transition::Continue(state)
@@ -224,12 +225,12 @@ impl Kernel for UntypedAccess {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, u64>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         match cx {
             TargetCtx::Start { graph, .. } => check_graph_rows(graph)?,
             TargetCtx::Edge { edge, .. } => check_graph_rows(edge.graph())?,
         }
-        Ok(Some(Cow::Borrowed(&[GraphId(2)])))
+        Ok(Some(Cow::Borrowed(&[NodeId(2)])))
     }
 }
 
@@ -237,7 +238,7 @@ impl Kernel for UntypedAccess {
 fn untyped_kernels_access_arbitrary_rows_in_search_and_stream() -> AnyResult<()> {
     let graph = graph()?;
     let run = SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         parallel: false,
         ..Default::default()
     };

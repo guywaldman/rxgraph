@@ -1,7 +1,7 @@
 //! Compare one-at-a-time and batched construction of mutable typed graphs.
 use anyhow::Result;
 use petgraph::graph::{DiGraph, NodeIndex};
-use rxgraph::{Graph, GraphId};
+use rxgraph::{Graph, NodeId};
 use std::{env, hint::black_box, time::Instant};
 
 fn main() -> Result<()> {
@@ -13,20 +13,20 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let count = match mode.as_str() {
         "batch" => {
-            let mut graph = Graph::new::<u64, u64>()?;
+            let mut graph = Graph::<u64, u64>::new()?;
             graph.extend(
                 0..n,
-                (0..n - 1).map(|id| (GraphId(id as usize), GraphId(id as usize + 1), id)),
+                (0..n - 1).map(|id| (NodeId(id as usize), NodeId(id as usize + 1), id)),
             )?;
             black_box(graph.node_count())
         }
         "single" => {
-            let mut graph = Graph::new::<u64, u64>()?;
+            let mut graph = Graph::<u64, u64>::new()?;
             for id in 0..n {
                 graph.add_node(id);
             }
             for id in 0..n - 1 {
-                graph.add_edge(GraphId(id as usize), GraphId(id as usize + 1), id)?;
+                graph.add_edge(NodeId(id as usize), NodeId(id as usize + 1), id)?;
             }
             black_box(graph.node_count())
         }

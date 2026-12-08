@@ -1,6 +1,6 @@
 use crate::{
-    Evaluation, Graph, GraphId, NodeIndex, SearchOptions, SearchResult, SearchStats, StateRow,
-    TargetOptions, TraversalStrategy, Value,
+    Evaluation, GraphStorage as Graph, NodeId, NodeIndex, SearchOptions, SearchResult, SearchStats,
+    StateRow, TargetOptions, TraversalStrategy, Value,
     plugin::{OwnedSearchResult, ParquetPaths, TypedPayloadCache, TypedSource},
     traversal::{try_build_kernel, try_build_typed_kernel},
 };
@@ -113,7 +113,7 @@ struct PyGraph {
     typed_cache: TypedPayloadCache,
 }
 
-fn python_id(py: Python<'_>, id: GraphId) -> PyResult<Py<PyAny>> {
+fn python_id(py: Python<'_>, id: NodeId) -> PyResult<Py<PyAny>> {
     id.0.into_py_any(py)
 }
 
@@ -233,7 +233,7 @@ impl PyGraph {
     fn new(nodes: PyTable, edges: PyTable) -> PyResult<Self> {
         Ok(Self {
             inner: Arc::new(
-                Graph::from_arrow(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
+                Graph::<()>::from_arrow(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
                     .map_err(to_py_value_err)?,
             ),
             parquet: None,
@@ -252,9 +252,11 @@ impl PyGraph {
         let mode = parse_payload_mode(payloads)?;
         let paths = ParquetPaths { nodes, edges };
         let inner = match mode {
-            PayloadMode::Eager => Graph::from_parquet(paths.nodes.clone(), paths.edges.clone()),
+            PayloadMode::Eager => {
+                Graph::<()>::from_parquet(paths.nodes.clone(), paths.edges.clone())
+            }
             PayloadMode::Lazy => {
-                Graph::from_parquet_topology(paths.nodes.clone(), paths.edges.clone())
+                Graph::<()>::from_parquet_topology(paths.nodes.clone(), paths.edges.clone())
             }
         }
         .map_err(to_py_value_err)?;
@@ -280,7 +282,7 @@ impl PyGraph {
         py: Python<'_>,
         name: &str,
         params: &Bound<'_, PyAny>,
-        start_nodes: Vec<PyGraphId>,
+        start_nodes: Vec<PyId>,
         max_depth: Option<usize>,
         max_paths: Option<usize>,
         strategy: &str,
@@ -346,7 +348,7 @@ impl PyGraph {
         &self,
         name: &str,
         params: &Bound<'_, PyAny>,
-        start_nodes: Vec<PyGraphId>,
+        start_nodes: Vec<PyId>,
         max_depth: Option<usize>,
         max_paths: Option<usize>,
         strategy: &str,
@@ -407,12 +409,7 @@ impl PyGraph {
     }
 
     #[pyo3(signature = (start, max_depth = None))]
-    fn bfs(
-        &self,
-        py: Python<'_>,
-        start: PyGraphId,
-        max_depth: Option<usize>,
-    ) -> PyResult<Py<PyAny>> {
+    fn bfs(&self, py: Python<'_>, start: PyId, max_depth: Option<usize>) -> PyResult<Py<PyAny>> {
         match self
             .inner
             .bfs_u64(start.0.0 as u64, max_depth)
@@ -429,12 +426,7 @@ impl PyGraph {
     }
 
     #[pyo3(signature = (start, max_depth = None))]
-    fn dfs(
-        &self,
-        py: Python<'_>,
-        start: PyGraphId,
-        max_depth: Option<usize>,
-    ) -> PyResult<Py<PyAny>> {
+    fn dfs(&self, py: Python<'_>, start: PyId, max_depth: Option<usize>) -> PyResult<Py<PyAny>> {
         match self
             .inner
             .dfs_u64(start.0.0 as u64, max_depth)
@@ -450,7 +442,7 @@ impl PyGraph {
         }
     }
 
-    fn ancestors_many(&self, py: Python<'_>, targets: Vec<PyGraphId>) -> PyResult<Py<PyAny>> {
+    fn ancestors_many(&self, py: Python<'_>, targets: Vec<PyId>) -> PyResult<Py<PyAny>> {
         let ids: Vec<_> = targets.iter().map(|node| node.0.0 as u64).collect();
         match self
             .inner
@@ -467,7 +459,7 @@ impl PyGraph {
         }
     }
 
-    fn descendants_many(&self, py: Python<'_>, sources: Vec<PyGraphId>) -> PyResult<Py<PyAny>> {
+    fn descendants_many(&self, py: Python<'_>, sources: Vec<PyId>) -> PyResult<Py<PyAny>> {
         let ids: Vec<_> = sources.iter().map(|node| node.0.0 as u64).collect();
         match self
             .inner
@@ -487,8 +479,8 @@ impl PyGraph {
     fn shortest_path(
         &self,
         py: Python<'_>,
-        source: PyGraphId,
-        target: PyGraphId,
+        source: PyId,
+        target: PyId,
     ) -> PyResult<Option<Py<PyAny>>> {
         match self
             .inner
@@ -505,7 +497,7 @@ impl PyGraph {
         }
     }
 
-    fn _has_node(&self, node: PyGraphId) -> bool {
+    fn _has_node(&self, node: PyId) -> bool {
         self.inner.resolve_node(node.0).is_some()
     }
 
@@ -713,8 +705,8 @@ impl From<SearchStats> for PySearchStats {
 #[pyclass(name = "SearchPath", frozen, skip_from_py_object)]
 #[derive(Clone)]
 struct PySearchPath {
-    nodes: Vec<GraphId>,
-    edges: Vec<GraphId>,
+    nodes: Vec<NodeId>,
+    edges: Vec<NodeId>,
     state: StateRow,
     intermediate_states: Option<Vec<StateRow>>,
 }
@@ -765,25 +757,25 @@ impl PySearchPath {
     }
 }
 
-struct PyGraphId(GraphId);
+struct PyId(NodeId);
 
-impl FromPyObject<'_, '_> for PyGraphId {
+impl FromPyObject<'_, '_> for PyId {
     type Error = PyErr;
     fn extract(obj: Borrowed<'_, '_, PyAny>) -> Result<Self, Self::Error> {
-        obj.extract::<usize>().map(|value| Self(GraphId(value)))
+        obj.extract::<usize>().map(|value| Self(NodeId(value)))
     }
 }
 
-fn ids_to_py(py: Python<'_>, ids: Vec<GraphId>) -> PyResult<Py<PyAny>> {
+fn ids_to_py(py: Python<'_>, ids: Vec<NodeId>) -> PyResult<Py<PyAny>> {
     ids.into_iter()
         .map(|id| id.0)
         .collect::<Vec<_>>()
         .into_py_any(py)
 }
-fn owned_ids_into_py(py: Python<'_>, ids: Vec<GraphId>) -> PyResult<Py<PyAny>> {
+fn owned_ids_into_py(py: Python<'_>, ids: Vec<NodeId>) -> PyResult<Py<PyAny>> {
     ids_to_py(py, ids)
 }
-fn owned_ids_to_py(py: Python<'_>, ids: &[GraphId]) -> PyResult<Py<PyAny>> {
+fn owned_ids_to_py(py: Python<'_>, ids: &[NodeId]) -> PyResult<Py<PyAny>> {
     ids.iter()
         .map(|id| id.0)
         .collect::<Vec<_>>()
@@ -831,7 +823,7 @@ fn value_to_py(py: Python<'_>, value: Value) -> PyResult<Py<PyAny>> {
     }
 }
 
-fn components_to_py(py: Python<'_>, components: Vec<Vec<GraphId>>) -> PyResult<Py<PyAny>> {
+fn components_to_py(py: Python<'_>, components: Vec<Vec<NodeId>>) -> PyResult<Py<PyAny>> {
     components
         .into_iter()
         .map(|nodes| nodes.into_iter().map(|id| id.0).collect::<Vec<_>>())

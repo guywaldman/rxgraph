@@ -84,43 +84,82 @@ pub const EDGE_DEST_COL: &str = "dest";
 const NODE_TOPOLOGY_COLS: &[&str] = &[ID_COL];
 const EDGE_TOPOLOGY_COLS: &[&str] = &[ID_COL, EDGE_SRC_COL, EDGE_DEST_COL];
 
-/// Graph-local node or edge identifier.
+/// A graph-local node or edge position.
+///
+/// [`NodeId`] and [`EdgeId`] are interchangeable names for this type.
+/// Unsigned integer conversions are infallible when the value always fits in
+/// `usize`; use `TryFrom` when it may not fit.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct GraphId(pub usize);
-impl From<GraphId> for usize {
-    fn from(value: GraphId) -> Self {
+pub struct Id(pub usize);
+
+pub use self::Id as EdgeId;
+pub use self::Id as NodeId;
+
+impl From<Id> for usize {
+    fn from(value: Id) -> Self {
         value.0
     }
 }
-impl From<usize> for GraphId {
+impl From<usize> for Id {
     fn from(value: usize) -> Self {
         Self(value)
     }
 }
-impl From<u32> for GraphId {
+impl From<u8> for Id {
+    fn from(value: u8) -> Self {
+        Self(usize::from(value))
+    }
+}
+impl From<u16> for Id {
+    fn from(value: u16) -> Self {
+        Self(usize::from(value))
+    }
+}
+#[cfg(any(target_pointer_width = "32", target_pointer_width = "64"))]
+impl From<u32> for Id {
     fn from(value: u32) -> Self {
         Self(value as usize)
     }
 }
-impl TryFrom<u64> for GraphId {
+#[cfg(target_pointer_width = "16")]
+impl TryFrom<u32> for Id {
+    type Error = std::num::TryFromIntError;
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        usize::try_from(value).map(Self)
+    }
+}
+#[cfg(target_pointer_width = "64")]
+impl From<u64> for Id {
+    fn from(value: u64) -> Self {
+        Self(value as usize)
+    }
+}
+#[cfg(not(target_pointer_width = "64"))]
+impl TryFrom<u64> for Id {
     type Error = std::num::TryFromIntError;
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         usize::try_from(value).map(Self)
     }
 }
-impl fmt::Display for GraphId {
+impl TryFrom<u128> for Id {
+    type Error = std::num::TryFromIntError;
+    fn try_from(value: u128) -> Result<Self, Self::Error> {
+        usize::try_from(value).map(Self)
+    }
+}
+impl fmt::Display for Id {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        write!(f, "{}", self.0)
     }
 }
 
-impl From<NodeIndex> for GraphId {
+impl From<NodeIndex> for Id {
     fn from(value: NodeIndex) -> Self {
         Self(usize::from(value))
     }
 }
-impl From<EdgeIndex> for GraphId {
+impl From<EdgeIndex> for Id {
     fn from(value: EdgeIndex) -> Self {
         Self(usize::from(value))
     }
@@ -167,13 +206,13 @@ impl Repo {
     pub(crate) fn has_u64_ids(&self) -> bool {
         true
     }
-    pub(crate) fn internal_edge(&self, id: GraphId) -> Option<EdgeIndex> {
+    pub(crate) fn internal_edge(&self, id: EdgeId) -> Option<EdgeIndex> {
         (id.0 < self.edge_count).then_some(EdgeIndex(id.0 as u32))
     }
-    pub(crate) fn external_nodes(&self, nodes: Vec<NodeIndex>) -> Vec<GraphId> {
+    pub(crate) fn external_nodes(&self, nodes: Vec<NodeIndex>) -> Vec<NodeId> {
         nodes
             .into_iter()
-            .map(|node| GraphId(usize::from(node)))
+            .map(|node| NodeId(usize::from(node)))
             .collect()
     }
 
@@ -261,16 +300,16 @@ impl Repo {
         incoming.srcs[start..end].iter().copied()
     }
 
-    pub(crate) fn internal_node(&self, external: GraphId) -> Option<NodeIndex> {
+    pub(crate) fn internal_node(&self, external: NodeId) -> Option<NodeIndex> {
         (external.0 < self.node_count).then_some(NodeIndex(external.0 as u32))
     }
 
-    pub(crate) fn external_node(&self, internal: NodeIndex) -> Option<GraphId> {
-        (usize::from(internal) < self.node_count).then_some(GraphId(usize::from(internal)))
+    pub(crate) fn external_node(&self, internal: NodeIndex) -> Option<NodeId> {
+        (usize::from(internal) < self.node_count).then_some(NodeId(usize::from(internal)))
     }
 
-    pub(crate) fn external_edge(&self, internal: EdgeIndex) -> Option<GraphId> {
-        (usize::from(internal) < self.edge_count).then_some(GraphId(usize::from(internal)))
+    pub(crate) fn external_edge(&self, internal: EdgeIndex) -> Option<EdgeId> {
+        (usize::from(internal) < self.edge_count).then_some(EdgeId(usize::from(internal)))
     }
 
     pub(crate) fn out_degree(&self, node: NodeIndex) -> usize {
@@ -395,7 +434,7 @@ impl Repo {
         )
     }
 
-    pub(crate) fn from_edges<I: Into<GraphId>>(
+    pub(crate) fn from_edges<I: Into<NodeId>>(
         nodes: impl IntoIterator<Item = I>,
         edges: impl IntoIterator<Item = (I, I, I)>,
     ) -> Result<Self> {
@@ -709,7 +748,7 @@ mod tests {
     use super::*;
     use arrow::array::record_batch;
 
-    fn outgoing_for(repo: &Repo, external_id: GraphId) -> Vec<GraphId> {
+    fn outgoing_for(repo: &Repo, external_id: NodeId) -> Vec<NodeId> {
         let internal_id = repo.internal_node(external_id).unwrap();
         repo.outgoing(internal_id)
             .map(|(_, node)| repo.external_node(node).unwrap())
@@ -763,8 +802,8 @@ mod tests {
         )
         .unwrap();
         let repo = Repo::from_tables(nodes, edges).unwrap();
-        assert_eq!(outgoing_for(&repo, GraphId(0)), vec![GraphId(1)]);
-        assert_eq!(repo.external_edge(crate::EdgeIndex(1)), Some(GraphId(1)));
+        assert_eq!(outgoing_for(&repo, NodeId(0)), vec![NodeId(1)]);
+        assert_eq!(repo.external_edge(crate::EdgeIndex(1)), Some(NodeId(1)));
     }
 
     #[test]
@@ -852,7 +891,7 @@ mod tests {
         repo.set_payloads(new_nodes, new_edges).unwrap();
 
         // Topology is unchanged after the swap.
-        assert_eq!(outgoing_for(&repo, GraphId(0)), vec![GraphId(1)]);
+        assert_eq!(outgoing_for(&repo, NodeId(0)), vec![NodeId(1)]);
         assert!(repo.nodes.column_by_name(ID_COL).is_none());
         assert!(repo.edges.column_by_name(ID_COL).is_none());
         assert!(repo.edges.column_by_name(EDGE_SRC_COL).is_none());

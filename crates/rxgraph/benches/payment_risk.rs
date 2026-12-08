@@ -1,3 +1,4 @@
+use rxgraph::ColumnarGraph;
 use std::{hint::black_box, sync::Arc, time::Instant};
 
 use arrow::{
@@ -7,7 +8,7 @@ use arrow::{
 };
 use criterion::{Criterion, criterion_group, criterion_main};
 use rxgraph::plugin::{ColumnarEdgeCtx, ColumnarKernel};
-use rxgraph::{Graph, GraphError, GraphId, SearchOptions, Transition, TraversalStrategy, Value};
+use rxgraph::{Graph, GraphError, NodeId, SearchOptions, Transition, TraversalStrategy, Value};
 
 #[derive(Clone)]
 struct RiskState {
@@ -22,7 +23,7 @@ struct RiskKernel {
 }
 impl ColumnarKernel for RiskKernel {
     type State = RiskState;
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<RiskState, GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<RiskState, GraphError> {
         Ok(RiskState {
             amount: 0,
             hops: 0,
@@ -142,7 +143,7 @@ impl Workload {
         }
     }
 
-    fn graph(self) -> Graph {
+    fn graph(self) -> ColumnarGraph {
         Graph::from_arrow(self.accounts_table(), self.transactions_table()).unwrap()
     }
 
@@ -152,7 +153,7 @@ impl Workload {
             max_paths: Some(self.cases()),
             strategy: TraversalStrategy::BreadthFirst,
             parallel,
-            ..SearchOptions::new((0..self.cases()).map(|case| GraphId(self.chain(case)[0])))
+            ..SearchOptions::new((0..self.cases()).map(|case| NodeId(self.chain(case)[0])))
         }
     }
 

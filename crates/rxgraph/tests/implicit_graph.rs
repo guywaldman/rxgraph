@@ -46,7 +46,7 @@ fn generated_nodes_are_cached_and_references_survive_growth() -> Result<(), Box<
         ..Default::default()
     };
     graph.search_first([0], Goal(1), options.clone())?;
-    let start = graph.node(rxgraph::GraphId(0))?;
+    let start = graph.node(rxgraph::NodeId(0))?;
     let first = graph.search_first([0], Goal(40), options.clone())?;
     assert_eq!(*first.path.unwrap().nodes.last().unwrap().payload, 40);
     assert_eq!(*start, 0);
@@ -179,10 +179,10 @@ fn edge_payloads_are_stable_and_dropped_with_graph() -> Result<(), Box<dyn Error
             .search_first([0], EdgeGoal, SearchOptions::default())?
             .path
             .unwrap();
-        let outgoing = graph.outgoing(rxgraph::GraphId(0))?;
+        let outgoing = graph.outgoing(rxgraph::NodeId(0))?;
         let edge = graph.edge(outgoing[0].edge)?;
         assert!(Arc::ptr_eq(&edge.0, &drops));
-        assert_eq!(graph.outgoing(rxgraph::GraphId(0))?.len(), 1);
+        assert_eq!(graph.outgoing(rxgraph::NodeId(0))?.len(), 1);
         assert!(Arc::ptr_eq(&path.edges[0].payload.0, &drops));
         assert_eq!(drops.load(Ordering::SeqCst), 0);
     }

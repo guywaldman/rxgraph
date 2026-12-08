@@ -1,4 +1,5 @@
 //! Checks that expanded BFS prefixes share target bounds.
+use rxgraph::ColumnarGraph;
 use std::borrow::Cow;
 use std::result::Result;
 use std::{alloc::System, sync::Arc};
@@ -6,7 +7,7 @@ use std::{alloc::System, sync::Arc};
 use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::{
-    Evaluation, Graph, GraphId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    Evaluation, Graph, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -21,7 +22,7 @@ const TARGETS: u64 = 16;
 struct ManyTargets;
 impl Kernel for ManyTargets {
     type State = ();
-    fn initial_state(&self, _: &Graph, _: GraphId) -> Result<(), rxgraph::GraphError> {
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), rxgraph::GraphError> {
         Ok(())
     }
     fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
@@ -34,11 +35,11 @@ impl Kernel for ManyTargets {
     fn possible_targets<'a>(
         &'a self,
         cx: &TargetCtx<'_, ()>,
-    ) -> Result<Option<Cow<'a, [GraphId]>>, rxgraph::GraphError> {
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
         Ok((match cx {
             TargetCtx::Start { .. } => Some(
                 (1..=TARGETS)
-                    .map(|n| GraphId((CHAIN + n) as usize))
+                    .map(|n| NodeId((CHAIN + n) as usize))
                     .collect(),
             ),
             TargetCtx::Edge { .. } => None,
@@ -47,7 +48,7 @@ impl Kernel for ManyTargets {
     }
 }
 
-fn graph() -> AnyResult<Graph> {
+fn graph() -> AnyResult<ColumnarGraph> {
     let mut src = Vec::new();
     let mut dest = Vec::new();
     for node in 0..CHAIN {
@@ -69,10 +70,10 @@ fn graph() -> AnyResult<Graph> {
     Ok(Graph::from_arrow(nodes, edges)?)
 }
 
-fn retained_search_bytes(graph: &Graph, release_expanded: bool) -> AnyResult<i64> {
+fn retained_search_bytes(graph: &ColumnarGraph, release_expanded: bool) -> AnyResult<i64> {
     let region = Region::new(GLOBAL);
     let run = SearchOptions {
-        start_nodes: vec![GraphId(0)],
+        start_nodes: vec![NodeId(0)],
         strategy: TraversalStrategy::BreadthFirst,
         parallel: false,
         ..Default::default()

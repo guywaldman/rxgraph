@@ -5,8 +5,6 @@ from typing import Any, Literal, Self
 
 from polars import DataFrame, LazyFrame
 
-GraphId = int
-
 def rayon_thread_count() -> int:
     """Return the Rayon worker thread count used by rxgraph."""
     ...

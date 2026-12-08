@@ -1,7 +1,7 @@
 //! Larger graphs and search spaces, with bounded result retention.
 use super::*;
 use anyhow::Result;
-use rxgraph::GraphId;
+use rxgraph::NodeId;
 
 const BATCH_SIZE: usize = 4096;
 
@@ -24,7 +24,7 @@ pub(crate) enum Shape {
 
 pub(crate) struct Dataset {
     pub(crate) case: Case,
-    pub(crate) starts: Vec<GraphId>,
+    pub(crate) starts: Vec<NodeId>,
     pub(crate) shape: Shape,
 }
 
@@ -63,7 +63,7 @@ impl Shape {
                         (components << depth) as usize,
                     )?,
                     (0..components)
-                        .map(|c| GraphId((c * 3 * depth) as usize))
+                        .map(|c| NodeId((c * 3 * depth) as usize))
                         .collect(),
                 )
             }
@@ -99,11 +99,11 @@ impl Shape {
                         (components * branches) as usize,
                     )?,
                     (0..components)
-                        .map(|c| GraphId((c * width) as usize))
+                        .map(|c| NodeId((c * width) as usize))
                         .collect(),
                 )
             }
-            Self::Tree { depth } => (tree(depth)?, vec![GraphId(0)]),
+            Self::Tree { depth } => (tree(depth)?, vec![NodeId(0)]),
         };
         Ok(Dataset {
             case,
@@ -121,7 +121,7 @@ impl Shape {
     }
 }
 
-fn id(value: GraphId) -> u64 {
+fn id(value: NodeId) -> u64 {
     value.0 as u64
 }
 
@@ -464,7 +464,7 @@ fn benchmark(job: &Job, samples: usize, minimum: f64) -> Result<Json> {
         "computed_transitions_cached": b.calls, "cache_hits": a.calls - b.calls,
         "hit_rate": 1.0 - b.calls as f64 / a.calls as f64,
         "cache_entries": b.entries, "cache_capacity_entries": b.capacity,
-        "live_entry_payload_bytes": b.entries * size_of::<((GraphId, State<0>), Transition<State<0>>)>(),
+        "live_entry_payload_bytes": b.entries * size_of::<((NodeId, State<0>), Transition<State<0>>)>(),
         "work_units": job.work, "state_bytes": size_of::<State<0>>(), "parallel": job.parallel,
         "parallel_edges": a.stats.parallel_edges, "output": if job.eager {"eager"} else {"streaming"},
         "batch_size": if job.eager {0} else {BATCH_SIZE}, "cache_mode": "worker-local",
