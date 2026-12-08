@@ -124,15 +124,19 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 or not 0 <= node < len(builder.node_attrs)
             ):
                 raise ValueError(f"node id {node!r} is not present in the graph")
-            builder.node_attrs[node].update(_attrs(attrs, "node"))
+            changes = _attrs(attrs, "node")
+            existing = builder.node_attrs[node]
+            if existing is None:
+                builder.node_attrs[node] = changes or None
+            else:
+                existing.update(changes)
             self._builder_dirty = True
 
         def add_nodes_from(self, nodes: Iterable[Mapping[str, Any]]) -> None:
             """Add node payloads in order."""
-            rows = [_attrs(attrs, "node") for attrs in nodes]
+            rows = [_attrs(attrs, "node") or None for attrs in nodes]
             builder = self._mutable_builder()
-            for attrs in rows:
-                builder.add_node(attrs)
+            builder.node_attrs.extend(rows)
             self._builder_dirty |= bool(rows)
 
         def add_edge(self, src: int, dest: int, **attrs: Any) -> int:
@@ -160,7 +164,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                         raise ValueError(
                             f"node id {node!r} is not present in the graph"
                         )
-                parsed.append((src, dest, _attrs(attrs or {}, "edge")))
+                parsed.append((src, dest, _attrs(attrs or {}, "edge") or None))
             for src, dest, attrs in parsed:
                 pair = builder.next_pair
                 builder.next_pair += 1
@@ -226,20 +230,92 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             nodes: Iterable[NodeInput] | None = None,
         ) -> Self:
             graph = cls()
-            rows = list(edges)
+            edges = list(edges)
+            if type(graph) not in (Graph, BidirectionalGraph):
+                if nodes is not None:
+                    graph.add_nodes_from(nodes)
+                elif edges:
+                    endpoints = [node for edge in edges for node in edge[:2]]
+                    if any(
+                        isinstance(node, bool) or not isinstance(node, int) or node < 0
+                        for node in endpoints
+                    ):
+                        raise ValueError(
+                            "edge endpoints must be non-negative graph-local IDs"
+                        )
+                    graph.add_nodes_from({} for _ in range(max(endpoints) + 1))
+                graph.add_edges_from(edges)
+                return graph
+            builder = graph._mutable_builder()
             if nodes is not None:
                 graph.add_nodes_from(nodes)
-            elif rows:
-                endpoints = [node for edge in rows for node in edge[:2]]
-                if any(
-                    isinstance(node, bool) or not isinstance(node, int) or node < 0
-                    for node in endpoints
-                ):
+            if builder.edge_pairs is None:
+                split = getattr(_rxgraph, "_split_topology_edges", None)
+                count = len(builder.node_attrs) if nodes is not None else None
+                result = split(edges, _attrs, count) if split is not None else None
+                if result is not None:
+                    builder.edge_srcs, builder.edge_dests, payloads, highest = result
+                    builder.edge_attrs = payloads or [None] * len(builder.edge_srcs)
+                    builder.next_pair = len(builder.edge_srcs)
+                    if nodes is None:
+                        builder.node_attrs = [None] * (
+                            highest + 1 if highest is not None else 0
+                        )
+                    return graph
+            highest = -1
+            node_count = None if nodes is None else len(builder.node_attrs)
+            sources = builder.edge_srcs
+            destinations = builder.edge_dests
+            payloads = builder.edge_attrs
+            pairs = builder.edge_pairs
+            for edge in edges:
+                size = len(edge)
+                if size == 2:
+                    src, dest = edge
+                    attrs = None
+                elif size == 3:
+                    src, dest, attrs = _parse_edge(edge)
+                else:
                     raise ValueError(
-                        "edge endpoints must be non-negative graph-local IDs"
+                        "edges must be (src, dest) or (src, dest, attrs) tuples"
                     )
-                graph.add_nodes_from({} for _ in range(max(endpoints) + 1))
-            graph.add_edges_from(rows)
+                for node in (src, dest):
+                    if (
+                        type(node) is not int
+                        and (isinstance(node, bool) or not isinstance(node, int))
+                    ) or node < 0:
+                        if node_count is None:
+                            raise ValueError(
+                                "edge endpoints must be non-negative graph-local IDs"
+                            )
+                        raise ValueError(
+                            f"node id {node!r} is not present in the graph"
+                        )
+                    if node_count is not None and node >= node_count:
+                        raise ValueError(
+                            f"node id {node!r} is not present in the graph"
+                        )
+                if node_count is None:
+                    if src > highest:
+                        highest = src
+                    if dest > highest:
+                        highest = dest
+                payload = (_attrs(attrs, "edge") or None) if attrs else None
+                sources.append(src)
+                destinations.append(dest)
+                payloads.append(payload)
+                if pairs is not None:
+                    pair = builder.next_pair
+                    builder.next_pair += 1
+                    pairs.append(pair)
+                    sources.append(dest)
+                    destinations.append(src)
+                    payloads.append(payload)
+                    pairs.append(pair)
+            if pairs is None:
+                builder.next_pair = len(sources)
+            if node_count is None:
+                builder.node_attrs = [None] * (highest + 1)
             return graph
 
         @classmethod
@@ -653,12 +729,16 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             :param source: Start node.
             :param target: End node.
             """
-            path = self._inner.shortest_path(
-                self._node_id(source), self._node_id(target)
-            )
-            if path is None:
-                return None
-            return path
+            inner = self._inner
+            if (
+                type(self) in (Graph, BidirectionalGraph)
+                and type(source) is int
+                and type(target) is int
+            ):
+                count = inner.node_count
+                if 0 <= source < count and 0 <= target < count:
+                    return inner.shortest_path(source, target)
+            return inner.shortest_path(self._node_id(source), self._node_id(target))
 
         def out_degrees(self) -> dict[int, int]:
             """Return each node's outgoing degree keyed by its graph-local ID."""

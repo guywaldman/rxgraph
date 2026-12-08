@@ -567,22 +567,37 @@ impl<T> Graph<T> {
             return Ok(Some(vec![self.external_node(source)]));
         }
 
-        let mut visited = vec![0u8; self.node_count()];
+        let (_, neighbors) = self.repo.outgoing_slice(source);
+        if neighbors.is_empty() {
+            return Ok(None);
+        }
+        if let Some(via) = self.short_path_via(source, target, neighbors) {
+            return Ok(Some(if via == source {
+                vec![self.external_node(source), self.external_node(target)]
+            } else {
+                vec![
+                    self.external_node(source),
+                    self.external_node(via),
+                    self.external_node(target),
+                ]
+            }));
+        }
+
+        // An unset parent also marks an unvisited node.
         let mut parent = vec![NodeIndex::MAX; self.node_count()];
         let mut frontier = vec![source];
         let mut head = 0;
-        visited[usize::from(source)] = 1;
+        parent[usize::from(source)] = source;
 
         while let Some(&node) = frontier.get(head) {
             head += 1;
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
                 let dest_idx = usize::from(dest);
-                if visited[dest_idx] != 0 {
+                if parent[dest_idx] != NodeIndex::MAX {
                     continue;
                 }
 
-                visited[dest_idx] = 1;
                 parent[dest_idx] = node;
                 if dest == target {
                     return Ok(Some(self.materialize_path(source, target, &parent)));
@@ -606,6 +621,7 @@ impl<T> Graph<T> {
         target: u64,
     ) -> Result<Option<Option<Vec<u64>>>, crate::GraphError> {
         let source_external = source;
+        let target_external = target;
         let Some(source) = self.repo.internal_node_u64(source) else {
             return Ok(None);
         };
@@ -617,22 +633,39 @@ impl<T> Graph<T> {
             return Ok(Some(Some(vec![source_external])));
         }
 
-        let mut visited = vec![0u8; self.node_count()];
+        let (_, neighbors) = self.repo.outgoing_slice(source);
+        if neighbors.is_empty() {
+            return Ok(Some(None));
+        }
+        if let Some(via) = self.short_path_via(source, target, neighbors) {
+            return Ok(Some(Some(if via == source {
+                vec![source_external, target_external]
+            } else {
+                vec![
+                    source_external,
+                    self.repo
+                        .external_node_u64(via)
+                        .context("internal node must map to u64 id")?,
+                    target_external,
+                ]
+            })));
+        }
+
+        // An unset parent also marks an unvisited node.
         let mut parent = vec![NodeIndex::MAX; self.node_count()];
         let mut frontier = vec![source];
         let mut head = 0;
-        visited[usize::from(source)] = 1;
+        parent[usize::from(source)] = source;
 
         while let Some(&node) = frontier.get(head) {
             head += 1;
             let (_, dests) = self.repo.outgoing_slice(node);
             for &dest in dests {
                 let dest_idx = usize::from(dest);
-                if visited[dest_idx] != 0 {
+                if parent[dest_idx] != NodeIndex::MAX {
                     continue;
                 }
 
-                visited[dest_idx] = 1;
                 parent[dest_idx] = node;
                 if dest == target {
                     return self.materialize_path_u64(source, target, &parent).map(Some);
@@ -642,6 +675,46 @@ impl<T> Graph<T> {
         }
 
         Ok(Some(None))
+    }
+
+    // Probe bounded work before allocating graph-sized BFS arrays. A direct
+    // edge always takes precedence over a two-hop path, even with self loops
+    // or duplicate neighbors. `source` denotes a direct edge.
+    fn short_path_via(
+        &self,
+        source: NodeIndex,
+        target: NodeIndex,
+        neighbors: &[NodeIndex],
+    ) -> Option<NodeIndex> {
+        const DIRECT_PROBE: usize = 16;
+        const SECOND_HOP_PROBE: usize = 64;
+
+        if neighbors
+            .iter()
+            .take(DIRECT_PROBE)
+            .any(|&node| node == target)
+        {
+            return Some(source);
+        }
+        if neighbors.len() > DIRECT_PROBE {
+            return None;
+        }
+        let mut remaining = SECOND_HOP_PROBE;
+        for &via in neighbors {
+            if via == source {
+                continue;
+            }
+            for &next in self.repo.outgoing_slice(via).1 {
+                if remaining == 0 {
+                    return None;
+                }
+                remaining -= 1;
+                if next == target {
+                    return Some(via);
+                }
+            }
+        }
+        None
     }
 
     /// Out-degree for each node, paired with its graph ID in node order.

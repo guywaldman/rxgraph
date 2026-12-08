@@ -9,7 +9,7 @@ use pyo3::{
     conversion::IntoPyObjectExt,
     exceptions::{PyRuntimeError, PyTimeoutError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyDict, PyList, PyString, PyType},
+    types::{PyAny, PyDict, PyInt, PyList, PyString, PyTuple, PyType},
 };
 use pyo3_arrow::{PyRecordBatch, PyTable};
 use rayon::ThreadPoolBuilder;
@@ -33,7 +33,83 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySearchStats>()?;
     m.add_class::<PySearchPath>()?;
     m.add_function(wrap_pyfunction!(rayon_thread_count, m)?)?;
+    m.add_function(wrap_pyfunction!(split_topology_edges, m)?)?;
     Ok(())
+}
+
+type SplitEdges<'py> = (
+    Bound<'py, PyList>,
+    Bound<'py, PyList>,
+    Option<Bound<'py, PyList>>,
+    Option<usize>,
+);
+
+// Plain tuple/int/dict inputs can be split without a Python loop. Other
+// inputs fall back to the Python parser to preserve their behavior.
+#[pyfunction(name = "_split_topology_edges")]
+fn split_topology_edges<'py>(
+    py: Python<'py>,
+    edges: &Bound<'py, PyList>,
+    copy_attrs: &Bound<'py, PyAny>,
+    node_count: Option<usize>,
+) -> PyResult<Option<SplitEdges<'py>>> {
+    let sources = PyList::empty(py);
+    let destinations = PyList::empty(py);
+    let mut payloads: Option<Bound<'py, PyList>> = None;
+    let mut highest = None;
+    for (index, edge) in edges.iter().enumerate() {
+        if !edge.is_exact_instance_of::<PyTuple>() {
+            return Ok(None);
+        }
+        let edge = edge.cast::<PyTuple>()?;
+        if edge.len() != 2 && edge.len() != 3 {
+            return Ok(None);
+        }
+        let attrs = if edge.len() == 3 {
+            let attrs = edge.get_item(2)?;
+            if !attrs.is_exact_instance_of::<PyDict>()
+                || attrs
+                    .cast::<PyDict>()?
+                    .iter()
+                    .any(|(key, _)| !key.is_exact_instance_of::<PyString>())
+            {
+                return Ok(None);
+            }
+            Some(attrs)
+        } else {
+            None
+        };
+        let src = edge.get_item(0)?;
+        let dest = edge.get_item(1)?;
+        if !src.is_exact_instance_of::<PyInt>() || !dest.is_exact_instance_of::<PyInt>() {
+            return Ok(None);
+        }
+        let (Ok(src_id), Ok(dest_id)) = (src.extract::<usize>(), dest.extract::<usize>()) else {
+            return Ok(None);
+        };
+        if node_count.is_some_and(|count| src_id >= count || dest_id >= count) {
+            return Ok(None);
+        }
+        let payload = match attrs {
+            Some(attrs) if attrs.is_truthy()? => Some(copy_attrs.call1((attrs, "edge"))?),
+            _ => None,
+        };
+        if payload.is_some() && payloads.is_none() {
+            let singleton = PyList::new(py, [py.None()])?;
+            payloads = Some(singleton.call_method1("__mul__", (index,))?.cast_into()?);
+        }
+        if let Some(payloads) = &payloads {
+            if let Some(payload) = payload {
+                payloads.append(payload)?;
+            } else {
+                payloads.append(py.None())?;
+            }
+        }
+        highest = Some(highest.map_or(src_id.max(dest_id), |n: usize| n.max(src_id).max(dest_id)));
+        sources.append(src)?;
+        destinations.append(dest)?;
+    }
+    Ok(Some((sources, destinations, payloads, highest)))
 }
 
 /// Declares a Python extension module that exposes one or more native kernels.

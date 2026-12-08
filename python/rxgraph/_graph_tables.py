@@ -45,10 +45,10 @@ def build_bidirectional_edges(edges: Any) -> pl.DataFrame:
 
 class _LocalTableBuilder:
     def __init__(self, *, bidirectional: bool) -> None:
-        self.node_attrs: list[dict[str, Any]] = []
+        self.node_attrs: list[dict[str, Any] | None] = []
         self.edge_srcs: list[int] = []
         self.edge_dests: list[int] = []
-        self.edge_attrs: list[dict[str, Any]] = []
+        self.edge_attrs: list[dict[str, Any] | None] = []
         self.edge_pairs: list[int] | None = [] if bidirectional else None
         self.next_pair = 0
         self.node_schema: dict[str, pl.DataType] = {}
@@ -56,15 +56,15 @@ class _LocalTableBuilder:
 
     def add_node(self, attrs: Mapping[str, Any] | None = None) -> int:
         node = len(self.node_attrs)
-        self.node_attrs.append(_attrs(attrs or {}, "node"))
+        self.node_attrs.append(_attrs(attrs or {}, "node") or None)
         return node
 
     def add_edge(
-        self, src: int, dest: int, attrs: Mapping[str, Any], pair: int
+        self, src: int, dest: int, attrs: dict[str, Any] | None, pair: int
     ) -> None:
         self.edge_srcs.append(src)
         self.edge_dests.append(dest)
-        self.edge_attrs.append(dict(attrs))
+        self.edge_attrs.append(attrs)
         if self.edge_pairs is not None:
             self.edge_pairs.append(pair)
 
@@ -116,8 +116,16 @@ def _attrs(attrs: Mapping[str, Any], kind: str) -> dict[str, Any]:
     return dict(attrs)
 
 
-def _rows_to_columns(rows: list[dict[str, Any]]) -> dict[str, list[Any]]:
+def _rows_to_columns(rows: list[dict[str, Any] | None]) -> dict[str, list[Any]]:
     keys = sorted(
-        {key for row in rows for key, value in row.items() if value is not None}
+        {
+            key
+            for row in rows
+            if row is not None
+            for key, value in row.items()
+            if value is not None
+        }
     )
-    return {key: [row.get(key) for row in rows] for key in keys}
+    return {
+        key: [row.get(key) if row is not None else None for row in rows] for key in keys
+    }

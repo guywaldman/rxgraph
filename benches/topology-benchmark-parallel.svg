@@ -16,63 +16,63 @@
 <rect x="258" y="62" width="140" height="50" fill="#e4f2e7"/>
 <rect x="838" y="62" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="94">20M BFS</text>
-<text x="386" y="94" text-anchor="end">162ms</text>
-<text x="526" y="94" text-anchor="end">251ms</text>
-<text x="656" y="94" text-anchor="end">1.55×</text>
+<text x="386" y="94" text-anchor="end">163ms</text>
+<text x="526" y="94" text-anchor="end">250ms</text>
+<text x="656" y="94" text-anchor="end">1.53×</text>
 <text x="826" y="94" text-anchor="end">2.4 GB</text>
 <text x="996" y="94" text-anchor="end">2.4 GB</text>
 <text x="1146" y="94" text-anchor="end">0.98×</text>
 <rect x="258" y="112" width="140" height="50" fill="#e4f2e7"/>
 <rect x="668" y="112" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="144">20M DFS</text>
-<text x="386" y="144" text-anchor="end">247ms</text>
-<text x="526" y="144" text-anchor="end">282ms</text>
-<text x="656" y="144" text-anchor="end">1.14×</text>
+<text x="386" y="144" text-anchor="end">307ms</text>
+<text x="526" y="144" text-anchor="end">346ms</text>
+<text x="656" y="144" text-anchor="end">1.13×</text>
 <text x="826" y="144" text-anchor="end">2.7 GB</text>
-<text x="996" y="144" text-anchor="end">3.2 GB</text>
-<text x="1146" y="144" text-anchor="end">1.18×</text>
+<text x="996" y="144" text-anchor="end">3.3 GB</text>
+<text x="1146" y="144" text-anchor="end">1.21×</text>
 <rect x="258" y="162" width="140" height="50" fill="#e4f2e7"/>
 <rect x="668" y="162" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="194">20M Shortest path</text>
-<text x="386" y="194" text-anchor="end">156ms</text>
-<text x="526" y="194" text-anchor="end">171ms</text>
-<text x="656" y="194" text-anchor="end">1.10×</text>
+<text x="386" y="194" text-anchor="end">199ms</text>
+<text x="526" y="194" text-anchor="end">355ms</text>
+<text x="656" y="194" text-anchor="end">1.78×</text>
 <text x="826" y="194" text-anchor="end">1.9 GB</text>
 <text x="996" y="194" text-anchor="end">2.6 GB</text>
-<text x="1146" y="194" text-anchor="end">1.34×</text>
+<text x="1146" y="194" text-anchor="end">1.39×</text>
 <rect x="258" y="212" width="140" height="50" fill="#e4f2e7"/>
 <rect x="838" y="212" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="244">40M BFS</text>
-<text x="386" y="244" text-anchor="end">336ms</text>
-<text x="526" y="244" text-anchor="end">551ms</text>
-<text x="656" y="244" text-anchor="end">1.64×</text>
+<text x="386" y="244" text-anchor="end">416ms</text>
+<text x="526" y="244" text-anchor="end">806ms</text>
+<text x="656" y="244" text-anchor="end">1.94×</text>
 <text x="826" y="244" text-anchor="end">4.8 GB</text>
 <text x="996" y="244" text-anchor="end">4.8 GB</text>
 <text x="1146" y="244" text-anchor="end">1.00×</text>
 <rect x="258" y="262" width="140" height="50" fill="#e4f2e7"/>
 <rect x="668" y="262" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="294">40M DFS</text>
-<text x="386" y="294" text-anchor="end">490ms</text>
-<text x="526" y="294" text-anchor="end">626ms</text>
-<text x="656" y="294" text-anchor="end">1.28×</text>
+<text x="386" y="294" text-anchor="end">770ms</text>
+<text x="526" y="294" text-anchor="end">844ms</text>
+<text x="656" y="294" text-anchor="end">1.10×</text>
 <text x="826" y="294" text-anchor="end">5.5 GB</text>
-<text x="996" y="294" text-anchor="end">6.5 GB</text>
-<text x="1146" y="294" text-anchor="end">1.18×</text>
+<text x="996" y="294" text-anchor="end">6.6 GB</text>
+<text x="1146" y="294" text-anchor="end">1.20×</text>
 <rect x="258" y="312" width="140" height="50" fill="#e4f2e7"/>
 <rect x="668" y="312" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="344">40M Shortest path</text>
-<text x="386" y="344" text-anchor="end">321ms</text>
-<text x="526" y="344" text-anchor="end">380ms</text>
-<text x="656" y="344" text-anchor="end">1.18×</text>
-<text x="826" y="344" text-anchor="end">3.8 GB</text>
+<text x="386" y="344" text-anchor="end">438ms</text>
+<text x="526" y="344" text-anchor="end">585ms</text>
+<text x="656" y="344" text-anchor="end">1.34×</text>
+<text x="826" y="344" text-anchor="end">3.7 GB</text>
 <text x="996" y="344" text-anchor="end">5.1 GB</text>
-<text x="1146" y="344" text-anchor="end">1.35×</text>
+<text x="1146" y="344" text-anchor="end">1.38×</text>
 <rect x="258" y="362" width="140" height="50" fill="#e4f2e7"/>
 <rect x="838" y="362" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="394">100M BFS</text>
-<text x="386" y="394" text-anchor="end">844ms</text>
+<text x="386" y="394" text-anchor="end">835ms</text>
 <text x="526" y="394" text-anchor="end">1.4s</text>
-<text x="656" y="394" text-anchor="end">1.63×</text>
+<text x="656" y="394" text-anchor="end">1.64×</text>
 <text x="826" y="394" text-anchor="end">12.0 GB</text>
 <text x="996" y="394" text-anchor="end">11.5 GB</text>
 <text x="1146" y="394" text-anchor="end">0.96×</text>
@@ -81,25 +81,25 @@
 <text x="12" y="444">100M DFS</text>
 <text x="386" y="444" text-anchor="end">1.3s</text>
 <text x="526" y="444" text-anchor="end">1.5s</text>
-<text x="656" y="444" text-anchor="end">1.17×</text>
+<text x="656" y="444" text-anchor="end">1.14×</text>
 <text x="826" y="444" text-anchor="end">16.8 GB</text>
 <text x="996" y="444" text-anchor="end">16.3 GB</text>
 <text x="1146" y="444" text-anchor="end">0.97×</text>
 <rect x="258" y="462" width="140" height="50" fill="#e4f2e7"/>
 <rect x="668" y="462" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="494">100M Shortest path</text>
-<text x="386" y="494" text-anchor="end">828ms</text>
-<text x="526" y="494" text-anchor="end">955ms</text>
-<text x="656" y="494" text-anchor="end">1.15×</text>
-<text x="826" y="494" text-anchor="end">9.3 GB</text>
-<text x="996" y="494" text-anchor="end">12.7 GB</text>
-<text x="1146" y="494" text-anchor="end">1.36×</text>
+<text x="386" y="494" text-anchor="end">771ms</text>
+<text x="526" y="494" text-anchor="end">972ms</text>
+<text x="656" y="494" text-anchor="end">1.26×</text>
+<text x="826" y="494" text-anchor="end">9.1 GB</text>
+<text x="996" y="494" text-anchor="end">12.6 GB</text>
+<text x="1146" y="494" text-anchor="end">1.39×</text>
 <rect x="258" y="512" width="140" height="50" fill="#e4f2e7"/>
 <rect x="838" y="512" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="544">200M BFS</text>
 <text x="386" y="544" text-anchor="end">1.7s</text>
-<text x="526" y="544" text-anchor="end">2.7s</text>
-<text x="656" y="544" text-anchor="end">1.59×</text>
+<text x="526" y="544" text-anchor="end">2.6s</text>
+<text x="656" y="544" text-anchor="end">1.53×</text>
 <text x="826" y="544" text-anchor="end">24.0 GB</text>
 <text x="996" y="544" text-anchor="end">23.6 GB</text>
 <text x="1146" y="544" text-anchor="end">0.98×</text>
@@ -108,19 +108,19 @@
 <text x="12" y="594">200M DFS</text>
 <text x="386" y="594" text-anchor="end">2.7s</text>
 <text x="526" y="594" text-anchor="end">3.1s</text>
-<text x="656" y="594" text-anchor="end">1.17×</text>
-<text x="826" y="594" text-anchor="end">25.3 GB</text>
-<text x="996" y="594" text-anchor="end">33.7 GB</text>
-<text x="1146" y="594" text-anchor="end">1.33×</text>
+<text x="656" y="594" text-anchor="end">1.14×</text>
+<text x="826" y="594" text-anchor="end">25.7 GB</text>
+<text x="996" y="594" text-anchor="end">32.6 GB</text>
+<text x="1146" y="594" text-anchor="end">1.27×</text>
 <rect x="258" y="612" width="140" height="50" fill="#e4f2e7"/>
 <rect x="668" y="612" width="170" height="50" fill="#e4f2e7"/>
 <text x="12" y="644">200M Shortest path</text>
 <text x="386" y="644" text-anchor="end">1.6s</text>
 <text x="526" y="644" text-anchor="end">1.9s</text>
-<text x="656" y="644" text-anchor="end">1.16×</text>
-<text x="826" y="644" text-anchor="end">18.7 GB</text>
+<text x="656" y="644" text-anchor="end">1.19×</text>
+<text x="826" y="644" text-anchor="end">18.1 GB</text>
 <text x="996" y="644" text-anchor="end">25.3 GB</text>
-<text x="1146" y="644" text-anchor="end">1.36×</text>
+<text x="1146" y="644" text-anchor="end">1.40×</text>
 <line x1="0" y1="0" x2="1158" y2="0" stroke="#ddd"/>
 <line x1="0" y1="62" x2="1158" y2="62" stroke="#ddd"/>
 <line x1="0" y1="112" x2="1158" y2="112" stroke="#ddd"/>
