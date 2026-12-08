@@ -138,14 +138,34 @@ def format_latency(value: float) -> str:
 
 
 def render_svg(rows: list[dict]) -> str:
-    """Render the comparison without optional plotting dependencies."""
-    widths = (178, 122, 122, 112, 150, 150, 134)
-    positions = [0]
-    for width in widths:
-        positions.append(positions[-1] + width)
-    width = positions[-1]
-    header_height, row_height = 38, 36
-    height = header_height + len(rows) * row_height
+    """Render search and build tables without optional plotting dependencies."""
+    search_rows = [row for row in rows if row["operation"] != "build"]
+    build_rows = [row for row in rows if row["operation"] == "build"]
+    tables = [
+        (label, data)
+        for label, data in (("Search", search_rows), ("Build", build_rows))
+        if data
+    ]
+    labels = {"bfs": "BFS", "dfs": "DFS", "shortest": "Shortest path"}
+
+    def case_name(row: dict) -> str:
+        n = row["nodes"]
+        scale = (
+            f"{n // 1_000_000}M" if n >= 1_000_000 and n % 1_000_000 == 0 else f"{n:,}"
+        )
+        return (
+            scale
+            if row["operation"] == "build"
+            else f"{scale} {labels[row['operation']]}"
+        )
+
+    case_width = max(230, *(len(case_name(row)) * 13 + 24 for row in rows))
+    widths = (case_width, 140, 140, 130, 170, 170, 150)
+    table_width = sum(widths)
+    gap = 32
+    width = table_width * len(tables) + gap * (len(tables) - 1)
+    header_height, row_height = 62, 50
+    height = header_height + max(len(data) for _, data in tables) * row_height
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="title description">',
@@ -153,67 +173,83 @@ def render_svg(rows: list[dict]) -> str:
         '<desc id="description">Lower latency and peak memory cells are highlighted. '
         "Ratios are petgraph divided by rxgraph; values above one favor rxgraph.</desc>",
         "<style>text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;"
-        "font-size:13px;fill:#222;font-variant-numeric:tabular-nums}</style>",
+        "font-size:20px;fill:#222;font-variant-numeric:tabular-nums}</style>",
         f'<rect width="{width}" height="{height}" fill="white"/>',
-        f'<rect width="{width}" height="{header_height}" fill="#f2f2f2"/>',
     ]
-    headers = (
-        "Case",
-        "rxgraph",
-        "petgraph",
-        "Speedup",
-        "rxgraph max RSS",
-        "petgraph max RSS",
-        "Memory ratio",
-    )
-    for i, title in enumerate(headers):
-        x = positions[i] + 10 if i == 0 else positions[i + 1] - 10
-        anchor = "start" if i == 0 else "end"
+    for table_index, (label, table_rows) in enumerate(tables):
+        left = table_index * (table_width + gap)
+        positions = [left]
+        for column_width in widths:
+            positions.append(positions[-1] + column_width)
         parts.append(
-            f'<text x="{x}" y="24" text-anchor="{anchor}" font-weight="600">{title}</text>'
+            f'<rect x="{left}" width="{table_width}" height="{header_height}" fill="#f2f2f2"/>'
         )
-    labels = {"build": "Build", "bfs": "BFS", "dfs": "DFS", "shortest": "Shortest path"}
-    for index, row in enumerate(rows):
-        y = header_height + index * row_height
-        for first, second in ((1, 2), (4, 5)):
+        headers = (
+            label,
+            "rxgraph",
+            "petgraph",
+            "Speedup",
+            "rxgraph max RSS",
+            "petgraph max RSS",
+            "Memory ratio",
+        )
+        for i, title in enumerate(headers):
+            x = positions[i] + 12 if i == 0 else positions[i + 1] - 12
+            anchor = "start" if i == 0 else "end"
+            if title in ("rxgraph max RSS", "petgraph max RSS"):
+                library = title.removesuffix(" max RSS")
+                parts.append(
+                    f'<text x="{x}" y="25" text-anchor="{anchor}" font-weight="600">{library}</text>'
+                )
+                parts.append(
+                    f'<text x="{x}" y="50" text-anchor="{anchor}" font-weight="600">max RSS</text>'
+                )
+            else:
+                parts.append(
+                    f'<text x="{x}" y="38" text-anchor="{anchor}" font-weight="600">{title}</text>'
+                )
+        for index, row in enumerate(table_rows):
+            y = header_height + index * row_height
+            for first, second in ((1, 2), (4, 5)):
+                values = (
+                    (row["rxgraph_ms"], row["petgraph_ms"])
+                    if first == 1
+                    else (row["rxgraph_mb"], row["petgraph_mb"])
+                )
+                for col, value in zip((first, second), values):
+                    if value == min(values):
+                        parts.append(
+                            f'<rect x="{positions[col]}" y="{y}" width="{widths[col]}" height="{row_height}" fill="#e4f2e7"/>'
+                        )
+            case = case_name(row)
+            parts.append(f'<text x="{left + 12}" y="{y + 32}">{escape(case)}</text>')
+            speed = ratio(row["petgraph_ms"], row["rxgraph_ms"])
+            memory = ratio(row["petgraph_mb"], row["rxgraph_mb"])
             values = (
-                (row["rxgraph_ms"], row["petgraph_ms"])
-                if first == 1
-                else (row["rxgraph_mb"], row["petgraph_mb"])
+                format_latency(row["rxgraph_ms"]),
+                format_latency(row["petgraph_ms"]),
+                f"{speed:.2f}×" if speed is not None else "—",
+                format_memory(row["rxgraph_mb"]),
+                format_memory(row["petgraph_mb"]),
+                f"{memory:.2f}×" if memory is not None else "—",
             )
-            for col, value in zip((first, second), values):
-                if value == min(values):
-                    parts.append(
-                        f'<rect x="{positions[col]}" y="{y}" width="{widths[col]}" height="{row_height}" fill="#e4f2e7"/>'
-                    )
-        n = row["nodes"]
-        scale = (
-            f"{n // 1_000_000}M" if n >= 1_000_000 and n % 1_000_000 == 0 else f"{n:,}"
-        )
-        case = f"{scale} {labels[row['operation']]}"
-        parts.append(f'<text x="10" y="{y + 23}">{escape(case)}</text>')
-        speed = ratio(row["petgraph_ms"], row["rxgraph_ms"])
-        memory = ratio(row["petgraph_mb"], row["rxgraph_mb"])
-        values = (
-            format_latency(row["rxgraph_ms"]),
-            format_latency(row["petgraph_ms"]),
-            f"{speed:.2f}×" if speed is not None else "—",
-            format_memory(row["rxgraph_mb"]),
-            format_memory(row["petgraph_mb"]),
-            f"{memory:.2f}×" if memory is not None else "—",
-        )
-        for col, value in enumerate(values, start=1):
+            for col, value in enumerate(values, start=1):
+                parts.append(
+                    f'<text x="{positions[col + 1] - 12}" y="{y + 32}" text-anchor="end">{escape(value)}</text>'
+                )
+        bottom = header_height + len(table_rows) * row_height
+        for y in [
+            0,
+            header_height,
+            *(header_height + i * row_height for i in range(1, len(table_rows) + 1)),
+        ]:
             parts.append(
-                f'<text x="{positions[col + 1] - 10}" y="{y + 23}" text-anchor="end">{escape(value)}</text>'
+                f'<line x1="{left}" y1="{y}" x2="{left + table_width}" y2="{y}" stroke="#ddd"/>'
             )
-    for y in [
-        0,
-        header_height,
-        *(header_height + i * row_height for i in range(1, len(rows) + 1)),
-    ]:
-        parts.append(f'<line x1="0" y1="{y}" x2="{width}" y2="{y}" stroke="#ddd"/>')
-    for x in positions:
-        parts.append(f'<line x1="{x}" y1="0" x2="{x}" y2="{height}" stroke="#ddd"/>')
+        for x in positions:
+            parts.append(
+                f'<line x1="{x}" y1="0" x2="{x}" y2="{bottom}" stroke="#ddd"/>'
+            )
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
 

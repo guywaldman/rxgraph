@@ -58,7 +58,7 @@ Results are medians of three runs on an Apple M3 Max with Rust 1.100; max RSS in
 uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 200000000 --runs 3 --svg benches/topology-benchmark.svg
 ```
 
-![rxgraph and petgraph benchmark comparison](benches/topology-benchmark.svg)
+[![rxgraph and petgraph search and build benchmarks](benches/topology-benchmark.svg)](benches/topology-benchmark.svg)
 
 ### Multi-threaded
 
