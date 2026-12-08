@@ -118,76 +118,61 @@ def format_mb(value: float, *, grouped: bool = False) -> str:
     return format(value, f",.{precision}f" if grouped else f".{precision}f")
 
 
-def render_svg(rows: list[dict], shape: str, runs: int) -> str:
+def render_svg(rows: list[dict]) -> str:
     """Render the comparison without optional plotting dependencies."""
-    left = 28
     widths = (178, 122, 122, 112, 122, 122, 134)
-    positions = [left]
+    positions = [0]
     for width in widths:
         positions.append(positions[-1] + width)
-    width = positions[-1] + left
-    top, row_height = 146, 39
-    height = top + len(rows) * row_height + 77
+    width = positions[-1]
+    header_height, row_height = 38, 36
+    height = header_height + len(rows) * row_height
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="title description">',
         '<title id="title">rxgraph and Petgraph topology benchmarks</title>',
         '<desc id="description">Lower latency and peak memory cells are highlighted. '
         "Ratios are Petgraph divided by rxgraph; values above one favor rxgraph.</desc>",
-        "<style>text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif}"
-        ".num{font-variant-numeric:tabular-nums}</style>",
-        f'<rect width="{width}" height="{height}" rx="14" fill="#f6f9fc"/>',
-        f'<text x="{left}" y="40" fill="#172b3d" font-size="23" font-weight="700">Topology benchmarks</text>',
-        f'<text x="{left}" y="66" fill="#52697b" font-size="13">'
-        f"{escape(shape.upper())} &#183; MEDIAN OF {runs} RUNS &#183; PETGRAPH / RXGRAPH</text>",
-        f'<rect x="{left}" y="88" width="{positions[-1] - left}" height="58" rx="8" fill="#20384b"/>',
+        "<style>text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;"
+        "font-size:13px;fill:#222;font-variant-numeric:tabular-nums}</style>",
+        f'<rect width="{width}" height="{height}" fill="white"/>',
+        f'<rect width="{width}" height="{header_height}" fill="#f2f2f2"/>',
     ]
     headers = (
-        "CASE",
-        "RXGRAPH ms",
-        "PETGRAPH ms",
-        "SPEEDUP",
-        "RXGRAPH MB",
-        "PETGRAPH MB",
-        "MEMORY RATIO",
+        "Case",
+        "rxgraph ms",
+        "Petgraph ms",
+        "Speedup",
+        "rxgraph MB",
+        "Petgraph MB",
+        "Memory ratio",
     )
     for i, title in enumerate(headers):
-        x = positions[i] + 14 if i == 0 else positions[i + 1] - 12
+        x = positions[i] + 10 if i == 0 else positions[i + 1] - 10
         anchor = "start" if i == 0 else "end"
         parts.append(
-            f'<text x="{x}" y="123" text-anchor="{anchor}" fill="#edf5fb" font-size="11.5" font-weight="700">{title}</text>'
+            f'<text x="{x}" y="24" text-anchor="{anchor}" font-weight="600">{title}</text>'
         )
     labels = {"build": "Build", "bfs": "BFS", "dfs": "DFS", "shortest": "Shortest path"}
     for index, row in enumerate(rows):
-        y = top + index * row_height
-        base = "#ffffff" if index % 2 == 0 else "#f1f5f9"
-        parts.append(
-            f'<rect x="{left}" y="{y}" width="{positions[-1] - left}" height="{row_height}" fill="{base}"/>'
-        )
-        if index and rows[index - 1]["nodes"] != row["nodes"]:
-            parts.append(
-                f'<line x1="{left}" y1="{y}" x2="{positions[-1]}" y2="{y}" stroke="#c3d1dd" stroke-width="1.5"/>'
-            )
+        y = header_height + index * row_height
         for first, second in ((1, 2), (4, 5)):
             values = (
                 (row["rxgraph_ms"], row["petgraph_ms"])
                 if first == 1
                 else (row["rxgraph_mb"], row["petgraph_mb"])
             )
-            minimum = min(values)
             for col, value in zip((first, second), values):
-                if value == minimum:
+                if value == min(values):
                     parts.append(
-                        f'<rect x="{positions[col] + 3}" y="{y + 3}" width="{widths[col] - 6}" height="{row_height - 6}" rx="5" fill="#d9f3e3"/>'
+                        f'<rect x="{positions[col]}" y="{y}" width="{widths[col]}" height="{row_height}" fill="#e4f2e7"/>'
                     )
         n = row["nodes"]
         scale = (
             f"{n // 1_000_000}M" if n >= 1_000_000 and n % 1_000_000 == 0 else f"{n:,}"
         )
         case = f"{scale} · {labels[row['operation']]}"
-        parts.append(
-            f'<text x="{left + 14}" y="{y + 25}" fill="#20384b" font-size="13" font-weight="600">{escape(case)}</text>'
-        )
+        parts.append(f'<text x="10" y="{y + 23}">{escape(case)}</text>')
         speed = ratio(row["petgraph_ms"], row["rxgraph_ms"])
         memory = ratio(row["petgraph_mb"], row["rxgraph_mb"])
         values = (
@@ -199,21 +184,17 @@ def render_svg(rows: list[dict], shape: str, runs: int) -> str:
             f"{memory:.2f}×" if memory is not None else "—",
         )
         for col, value in enumerate(values, start=1):
-            color = "#20384b"
-            if col in (3, 6):
-                comparison = speed if col == 3 else memory
-                color = (
-                    "#176742"
-                    if comparison is not None and comparison >= 1
-                    else "#ae5130"
-                )
             parts.append(
-                f'<text class="num" x="{positions[col + 1] - 12}" y="{y + 25}" text-anchor="end" fill="{color}" font-size="13" font-weight="{700 if col in (3, 6) else 500}">{escape(value)}</text>'
+                f'<text x="{positions[col + 1] - 10}" y="{y + 23}" text-anchor="end">{escape(value)}</text>'
             )
-    bottom = top + len(rows) * row_height
-    parts.append(
-        f'<text x="{left}" y="{bottom + 29}" fill="#52697b" font-size="12">Green cells: lower value. Ratios above 1× favor rxgraph.</text>'
-    )
+    for y in [
+        0,
+        header_height,
+        *(header_height + i * row_height for i in range(1, len(rows) + 1)),
+    ]:
+        parts.append(f'<line x1="0" y1="{y}" x2="{width}" y2="{y}" stroke="#ddd"/>')
+    for x in positions:
+        parts.append(f'<line x1="{x}" y1="0" x2="{x}" y2="{height}" stroke="#ddd"/>')
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
 
@@ -297,9 +278,7 @@ def main() -> None:
         )
     if args.svg:
         args.svg.parent.mkdir(parents=True, exist_ok=True)
-        args.svg.write_text(
-            render_svg(summary, args.shape, args.runs), encoding="utf-8"
-        )
+        args.svg.write_text(render_svg(summary), encoding="utf-8")
         print(f"wrote {args.svg}", file=sys.stderr)
 
 
