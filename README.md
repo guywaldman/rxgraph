@@ -51,11 +51,11 @@ You can run it yourself: `uv run benches/compare_topology.py --help`.
 
 ### Single-threaded
 
-The comparison attempts to be apples to apples: same input, same workloads, both single-threaded.
-The benchmark below was run on an Apple M3 Max with Rust 1.100.
+Both use the same source-sorted graph (up to four outgoing edges per node) and traversal order.
+Results are medians of three runs on an Apple M3 Max with Rust 1.100; max RSS includes input and graph construction.
 
 ```sh
-uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 --runs 3 --svg benches/topology-benchmark.svg
+uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 200000000 --runs 3 --svg benches/topology-benchmark.svg
 ```
 
 ![rxgraph and petgraph benchmark comparison](benches/topology-benchmark.svg)
@@ -65,7 +65,7 @@ uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 --runs 3 
 Four identical searches run concurrently against one graph. Times are for the whole batch.
 
 ```sh
-uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 --threads 4 --runs 3 --svg benches/topology-benchmark-parallel.svg
+uv run benches/compare_topology.py --nodes 20000000 40000000 100000000 200000000 --threads 4 --runs 3 --svg benches/topology-benchmark-parallel.svg
 ```
 
 ![rxgraph and petgraph concurrent search comparison](benches/topology-benchmark-parallel.svg)

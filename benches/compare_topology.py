@@ -121,6 +121,12 @@ def format_mb(value: float, *, grouped: bool = False) -> str:
     return format(value, f",.{precision}f" if grouped else f".{precision}f")
 
 
+def format_memory(value: float) -> str:
+    if value >= 1_000:
+        return f"{value / 1_000:.1f} GB"
+    return f"{format_mb(value)} MB"
+
+
 def format_latency(value: float) -> str:
     if value >= 1_000:
         return f"{value / 1_000:.1f}s"
@@ -133,7 +139,7 @@ def format_latency(value: float) -> str:
 
 def render_svg(rows: list[dict]) -> str:
     """Render the comparison without optional plotting dependencies."""
-    widths = (178, 122, 122, 112, 122, 122, 134)
+    widths = (178, 122, 122, 112, 150, 150, 134)
     positions = [0]
     for width in widths:
         positions.append(positions[-1] + width)
@@ -156,8 +162,8 @@ def render_svg(rows: list[dict]) -> str:
         "rxgraph",
         "petgraph",
         "Speedup",
-        "rxgraph MB",
-        "petgraph MB",
+        "rxgraph max RSS",
+        "petgraph max RSS",
         "Memory ratio",
     )
     for i, title in enumerate(headers):
@@ -192,8 +198,8 @@ def render_svg(rows: list[dict]) -> str:
             format_latency(row["rxgraph_ms"]),
             format_latency(row["petgraph_ms"]),
             f"{speed:.2f}×" if speed is not None else "—",
-            format_mb(row["rxgraph_mb"], grouped=True),
-            format_mb(row["petgraph_mb"], grouped=True),
+            format_memory(row["rxgraph_mb"]),
+            format_memory(row["petgraph_mb"]),
             f"{memory:.2f}×" if memory is not None else "—",
         )
         for col, value in enumerate(values, start=1):
@@ -278,8 +284,8 @@ def main() -> None:
             "rxgraph_ms",
             "petgraph_ms",
             "speedup_x",
-            "rxgraph_mb",
-            "petgraph_mb",
+            "rxgraph_max_rss_mb",
+            "petgraph_max_rss_mb",
             "memory_ratio_x",
         )
     )
