@@ -1,6 +1,6 @@
 # Benchmarks
 
-Below are early benchmarks run on an Apple M3 Max with Rust 1.100.
+Below are early benchmarks run on an Apple M3 Max with Rust 1.100.  
 
 ### Single-threaded
 
@@ -8,7 +8,7 @@ Below are early benchmarks run on an Apple M3 Max with Rust 1.100.
 uv run benches/compare_topology.py --nodes 1000000 --shape chain branching cyclic hub disconnected --order sorted shuffled --runs 4 --svg benches/topology-benchmark.svg
 ```
 
-[![rxgraph and petgraph search and build benchmarks](benches/topology-benchmark.svg)](benches/topology-benchmark.svg)
+[![rxgraph and petgraph search and build benchmarks](./topology-benchmark.svg)](./topology-benchmark.svg)
 
 10M-node branching and hub:
 
@@ -16,7 +16,7 @@ uv run benches/compare_topology.py --nodes 1000000 --shape chain branching cycli
 uv run benches/compare_topology.py --nodes 10000000 --shape branching hub --order sorted shuffled --runs 4 --operations build bfs dfs shortest stateful stateful_dfs --svg benches/topology-benchmark-10m.svg
 ```
 
-![10M-node rxgraph and petgraph search and build benchmarks](benches/topology-benchmark-10m.svg)
+![10M-node rxgraph and petgraph search and build benchmarks](./topology-benchmark-10m.svg)
 
 ### Multi-threaded
 
@@ -26,7 +26,7 @@ Four independent searches run concurrently against one graph, where each search 
 uv run benches/compare_topology.py --nodes 1000000 --shape chain branching cyclic hub disconnected --order sorted shuffled --runs 4 --threads 4 --svg benches/topology-benchmark-parallel.svg
 ```
 
-![rxgraph and petgraph concurrent search comparison](benches/topology-benchmark-parallel.svg)
+![rxgraph and petgraph concurrent search comparison](./topology-benchmark-parallel.svg)
 
 ```sh
 uv run benches/compare_topology.py --nodes 1000000 --shape branching --order sorted shuffled --runs 4 --incoming --operations build
