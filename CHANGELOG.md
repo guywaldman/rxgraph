@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/guywaldman/rxgraph/compare/v0.20.0...v0.21.0) (2026-12-09)
+
+
+### Features
+
+* improve graph construction and stateful traversal ([#58](https://github.com/guywaldman/rxgraph/issues/58)) ([dc25243](https://github.com/guywaldman/rxgraph/commit/dc25243ad02cfda858b5ecf6000edab1236b76c0))
+
 ## [0.20.0](https://github.com/guywaldman/rxgraph/compare/v0.19.0...v0.20.0) (2026-12-08)
 
 
