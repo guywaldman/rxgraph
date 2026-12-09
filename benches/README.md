@@ -1,6 +1,6 @@
 # Benchmarks
 
-Below are early benchmarks run on an Apple M3 Max with Rust 1.100.  
+Below are early benchmarks run on an Apple M3 Max with Rust 1.100.
 
 ### Single-threaded
 

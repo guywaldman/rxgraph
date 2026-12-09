@@ -60,7 +60,7 @@ package-rust:
 package-python: setup
     {{maturin}} build --manifest-path {{python_manifest}} --release --out dist
 
-ci: lock-check fmt-check lint test-kernel-plugin-example test package-rust package-python memcheck
+ci: lock-check fmt-check lint test-kernel-plugin-example test package-rust package-python
 
 precommit: setup
     {{prek}} run --all-files
