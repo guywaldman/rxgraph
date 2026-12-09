@@ -416,9 +416,11 @@ mod tests {
             })
         }
     }
+    type TestPath = (Vec<usize>, Vec<usize>, u64);
+
     fn run<'a, N: ColumnRows + Sync, E: ColumnRows + ColumnStore<u64> + Sync>(
         graph: &'a Graph<super::super::Native<'_, ColumnPayloads<N, E>>>,
-    ) -> Result<Vec<(Vec<usize>, Vec<usize>, u64)>, GraphError>
+    ) -> Result<Vec<TestPath>, GraphError>
     where
         E::Bound<'a>: Column<u64> + Sync,
     {
@@ -433,7 +435,7 @@ mod tests {
                     ..SearchOptions::default()
                 },
             )
-            .map_err(|e| GraphError::message(e))?;
+            .map_err(GraphError::message)?;
         Ok(result
             .paths
             .iter()

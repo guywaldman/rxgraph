@@ -55,7 +55,7 @@ def run(profile: Profile) -> dict[str, Any]:
     repeated = {}
     for mode, graph in graphs.items():
         started = time.perf_counter()
-        first_result = graph.search(**kwargs, parallel=False)
+        _first_result = graph.search(**kwargs, parallel=False)
         first[mode] = {
             "seconds": time.perf_counter() - started,
         }
@@ -100,7 +100,6 @@ def run(profile: Profile) -> dict[str, Any]:
         "first_search": first,
         "repeated_search": repeated,
     }
-
 
 
 if __name__ == "__main__":

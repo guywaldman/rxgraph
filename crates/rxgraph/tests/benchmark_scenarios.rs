@@ -1,3 +1,4 @@
+#[allow(dead_code)]
 #[path = "../benches/stateful_fixture.rs"]
 mod stateful_fixture;
 #[allow(dead_code)]

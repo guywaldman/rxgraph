@@ -169,7 +169,6 @@ fn targeted_eager_matches_ordinary_search_with_cycles_and_intermediate_targets()
                             let options = TargetOptions {
                                 reverse,
                                 release_expanded,
-                                ..Default::default()
                             };
                             let actual = graph.search(K, optimized(run.clone(), options))?.paths;
                             assert_eq!(
@@ -223,7 +222,6 @@ fn reverse_stream_is_lazy_and_zero_limit_does_no_kernel_work() -> AnyResult<()> 
     let options = TargetOptions {
         reverse: true,
         release_expanded: false,
-        ..Default::default()
     };
     let mut stream = graph.search_batches(
         Count(Arc::clone(&calls)),
@@ -323,7 +321,6 @@ fn reverse_intersects_each_reconverging_paths_own_target_bound() -> AnyResult<()
                     TargetOptions {
                         reverse: true,
                         release_expanded: false,
-                        ..Default::default()
                     },
                 ),
             )?
@@ -348,7 +345,6 @@ fn target_refinement_composes_with_memoization() -> AnyResult<()> {
     let options = TargetOptions {
         reverse: true,
         release_expanded: false,
-        ..Default::default()
     };
     for strategy in [
         TraversalStrategy::DepthFirst,

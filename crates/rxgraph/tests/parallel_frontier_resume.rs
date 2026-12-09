@@ -31,7 +31,7 @@ fn parallel_batches_resume_partially_expanded_parent() -> Result<(), Box<dyn Err
     };
     let mut stream = graph.search_batches(Complete, run, 257)?;
     let mut seen = 0;
-    while let Some(batch) = stream.next() {
+    for batch in stream.by_ref() {
         for path in batch? {
             seen += 1;
             assert_eq!(path.nodes, [NodeId(0), NodeId(seen)]);
