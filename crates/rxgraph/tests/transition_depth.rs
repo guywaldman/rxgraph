@@ -1,7 +1,6 @@
 use rxgraph::ColumnarGraph;
 use rxgraph::{
-    Evaluation, Graph, GraphError, NodeId, SearchOptions, TargetOptions, Transition,
-    TraversalStrategy,
+    Graph, GraphError, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
     plugin::{ColumnarEdgeCtx, ColumnarKernel, ColumnarTargetCtx, MemoizableKernel},
 };
 use std::{borrow::Cow, result::Result};
@@ -39,8 +38,7 @@ impl MemoizableKernel for DepthKernel {
 }
 
 #[test]
-fn depth_is_correct_through_memoization_and_lazy_replay() -> Result<(), Box<dyn std::error::Error>>
-{
+fn depth_is_correct_through_memoization() -> Result<(), Box<dyn std::error::Error>> {
     let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (1, 0), (0, 2)])?;
     for strategy in [
         TraversalStrategy::BreadthFirst,
@@ -67,23 +65,20 @@ fn depth_is_correct_through_memoization_and_lazy_replay() -> Result<(), Box<dyn 
                 .len(),
             1
         );
-        for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-            let optimized = run.clone().with_optimizations(TargetOptions {
-                evaluation,
-                reverse: true,
-                release_expanded: true,
-            });
-            let result = graph.search(DepthKernel.memoized(32), optimized.clone())?;
-            assert_eq!(result.paths.len(), 1);
-            assert_eq!(result.paths[0].nodes.len(), 4);
-            assert_eq!(
-                graph
-                    .search_batches(DepthKernel.memoized(32), optimized, 1)?
-                    .collect::<Result<Vec<_>, _>>()?
-                    .len(),
-                1
-            );
-        }
+        let optimized = run.clone().with_optimizations(TargetOptions {
+            reverse: true,
+            release_expanded: true,
+        });
+        let result = graph.search(DepthKernel.memoized(32), optimized.clone())?;
+        assert_eq!(result.paths.len(), 1);
+        assert_eq!(result.paths[0].nodes.len(), 4);
+        assert_eq!(
+            graph
+                .search_batches(DepthKernel.memoized(32), optimized, 1)?
+                .collect::<Result<Vec<_>, _>>()?
+                .len(),
+            1
+        );
     }
     Ok(())
 }
@@ -128,27 +123,24 @@ fn depth_reaches_native_kernels_and_target_hooks() -> Result<(), Box<dyn std::er
         [0_u64, 1, 2],
         [(0_usize, 1_usize, ()), (1, 0, ()), (0, 2, ())],
     )?;
-    for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let run = SearchOptions {
-            max_depth: Some(3),
-            max_visits_per_node: 2,
-            parallel: false,
-            ..SearchOptions::new([NodeId(0)])
-        }
-        .with_optimizations(TargetOptions {
-            evaluation,
-            reverse: true,
-            release_expanded: true,
-        });
-        assert_eq!(graph.search(Native, run.clone())?.paths.len(), 1);
-        assert_eq!(
-            graph
-                .search_batches(Native, run, 1)?
-                .collect::<Result<Vec<_>, _>>()?
-                .len(),
-            1
-        );
+    let run = SearchOptions {
+        max_depth: Some(3),
+        max_visits_per_node: 2,
+        parallel: false,
+        ..SearchOptions::new([NodeId(0)])
     }
+    .with_optimizations(TargetOptions {
+        reverse: true,
+        release_expanded: true,
+    });
+    assert_eq!(graph.search(Native, run.clone())?.paths.len(), 1);
+    assert_eq!(
+        graph
+            .search_batches(Native, run, 1)?
+            .collect::<Result<Vec<_>, _>>()?
+            .len(),
+        1
+    );
     Ok(())
 }
 

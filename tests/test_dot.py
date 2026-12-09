@@ -19,18 +19,6 @@ def test_dot_uses_bidirectional_topology_and_local_edge_ids():
     assert repr(graph) == "BidirectionalGraph(nodes=2, edges=2)"
 
 
-def test_dot_works_with_lazy_tables():
-    nodes = pl.DataFrame({"id": [0, 1]}, schema={"id": pl.UInt64}).lazy()
-    edges = pl.DataFrame(
-        {"id": [0], "src": [0], "dest": [1]},
-        schema={"id": pl.UInt64, "src": pl.UInt64, "dest": pl.UInt64},
-    ).lazy()
-    assert rx.Graph.from_lazy(nodes, edges).to_dot() == (
-        'digraph {\n    n0 [label="0"];\n    n1 [label="1"];\n'
-        '    n0 -> n1 [label="0"];\n}\n'
-    )
-
-
 def test_dot_includes_node_and_edge_payloads():
     graph = rx.Graph.from_edges(
         [(0, 1, {"fare": 12})],
@@ -45,7 +33,7 @@ def test_dot_includes_node_and_edge_payloads():
     )
 
 
-def test_dot_reads_lazy_and_parquet_payloads(tmp_path):
+def test_dot_reads_parquet_payloads(tmp_path):
     nodes = pl.DataFrame({"id": [0, 1], "name": ["Home", "Airport"]}).with_columns(
         pl.col("id").cast(pl.UInt64)
     )
@@ -53,12 +41,11 @@ def test_dot_reads_lazy_and_parquet_payloads(tmp_path):
         {"id": [0], "src": [0], "dest": [1], "fare": [12]}
     ).with_columns(pl.col("id", "src", "dest").cast(pl.UInt64))
     expected = rx.Graph(nodes, edges).to_dot()
-    assert rx.Graph.from_lazy(nodes.lazy(), edges.lazy()).to_dot() == expected
     node_path, edge_path = tmp_path / "nodes.parquet", tmp_path / "edges.parquet"
     nodes.write_parquet(node_path)
     edges.write_parquet(edge_path)
     assert (
-        rx.Graph.from_parquet(node_path, edge_path, payloads="lazy").to_dot()
+        rx.Graph.from_parquet(node_path, edge_path, payloads="eager").to_dot()
         == expected
     )
 

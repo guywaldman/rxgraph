@@ -10,9 +10,7 @@ use rxgraph::plugin::ColumnarEdgeCtx as EdgeCtx;
 use rxgraph::plugin::{ColumnarKernel as Kernel, EdgeField};
 use rxgraph::{
     native,
-    plugin::{
-        ParquetPaths, PayloadField, RunTypedKernel, TypedKernel, TypedPayloadCache, boxed_typed_run,
-    },
+    plugin::{PayloadField, RunTypedKernel, TypedKernel, TypedPayloadCache, boxed_typed_run},
     *,
 };
 use std::result::Result;
@@ -118,7 +116,6 @@ pub(crate) struct Case<'a> {
     pub kernel: &'a Budget,
     pub typed: &'a dyn RunTypedKernel,
     pub cache: &'a TypedPayloadCache,
-    pub paths: &'a ParquetPaths,
     pub run: SearchOptions,
 }
 pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> AnyResult<()>) -> AnyResult<()> {
@@ -165,7 +162,7 @@ pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> AnyResult<()>) -> 
             &["id", "src", "dest", "cost"],
             vec![(0..src.len() as u64).collect(), src, dest, costs],
         );
-        let graph = Arc::new(Graph::from_arrow(nodes.clone(), edges.clone())?);
+        let graph = Arc::new(Graph::from_arrow(nodes, edges)?);
         let kernel = Budget {
             budget: if name == "reject" { 0 } else { depth },
             target: if name == "no_match" {
@@ -176,32 +173,11 @@ pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> AnyResult<()>) -> 
             large: name == "large_state",
             cost: graph.edge_field("cost")?,
         };
-        let dir = std::env::temp_dir().join(format!("rxgraph-native-bench-{}", std::process::id()));
-        std::fs::create_dir_all(&dir)?;
-        let paths = ParquetPaths {
-            nodes: dir.join("nodes.parquet"),
-            edges: dir.join("edges.parquet"),
-        };
-        for (path, batch) in [(&paths.nodes, &nodes), (&paths.edges, &edges)] {
-            let mut writer = parquet::arrow::ArrowWriter::try_new(
-                std::fs::File::create(path)?,
-                batch.schema(),
-                None,
-            )?;
-            writer.write(batch)?;
-            writer.close()?;
-        }
         for strategy in [
             TraversalStrategy::DepthFirst,
             TraversalStrategy::BreadthFirst,
         ] {
-            for mode in [
-                "bound-serial",
-                "bound-parallel",
-                "typed-cold",
-                "typed-warm",
-                "typed-lazy",
-            ] {
+            for mode in ["bound-serial", "bound-parallel", "typed-cold", "typed-warm"] {
                 let run = SearchOptions {
                     start_nodes: (0..starts).map(|i| NodeId((i * depth) as usize)).collect(),
                     max_depth: Some(depth as usize),
@@ -220,12 +196,10 @@ pub(crate) fn with_cases(mut measure: impl FnMut(Case<'_>) -> AnyResult<()>) -> 
                     kernel: &kernel,
                     typed: typed.as_ref(),
                     cache: &cache,
-                    paths: &paths,
                     run,
                 })?;
             }
         }
-        std::fs::remove_dir_all(dir)?;
     }
     Ok(())
 }

@@ -50,7 +50,7 @@ def _assert_hop_budget_search(rxg) -> None:
             }
         ).write_parquet(edges)
 
-        graph = rxg.Graph.from_parquet(nodes, edges, payloads="lazy")
+        graph = rxg.Graph.from_parquet(nodes, edges, payloads="eager")
         result = graph.search(
             start_nodes=[0],
             kernel="hop_budget",

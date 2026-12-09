@@ -8,9 +8,6 @@ from typing import Any, Self
 import polars as pl
 
 from ._graph_tables import (
-    DEST_COL,
-    ID_COL,
-    SRC_COL,
     EdgeInput,
     NodeInput,
     _LocalTableBuilder,
@@ -19,12 +16,6 @@ from ._graph_tables import (
     build_bidirectional_edges,
     normalize_table,
 )
-
-
-def _collect_stable(frame: pl.LazyFrame) -> pl.DataFrame:
-    # Topology and payloads are collected separately and aligned by row position.
-    # Polars 2's default streaming engine can reorder otherwise identical queries.
-    return frame.collect(engine="in-memory")
 
 
 def _payload_frame(batch: Any) -> pl.DataFrame:
@@ -37,8 +28,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
     """Export the Python API bound to ``native_module`` into ``namespace``."""
     _rxgraph = native_module
     module_name = namespace.get("__name__", __name__)
-
-    TYPE_COL = "type"
 
     SearchStats = _rxgraph.SearchStats
     rayon_thread_count = _rxgraph.rayon_thread_count
@@ -78,14 +67,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 self._native_graph = _rxgraph.Graph(
                     normalize_table(nodes), normalize_table(edges)
                 )
-            # Lazy payload sources. Set only by ``from_lazy``. ``None`` for eager graphs.
-            self._lazy_nodes: pl.LazyFrame | None = None
-            self._lazy_edges: pl.LazyFrame | None = None
-            self._parquet_paths: tuple[str, str] | None = None
-            # Payload columns currently installed in the native graph (avoids re-projecting
-            # the same columns across repeated searches).
-            self._loaded_node_cols: frozenset[str] | None = None
-            self._loaded_edge_cols: frozenset[str] | None = None
 
         @property
         def _inner(self):
@@ -319,49 +300,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             return graph
 
         @classmethod
-        def from_lazy(
-            cls,
-            nodes: "pl.LazyFrame",
-            edges: "pl.LazyFrame",
-        ) -> Self:
-            """
-            Build a graph from Polars ``LazyFrame``s, deferring payload columns.
-
-            Similar to ``Graph(nodes=..., edges=...)`` but for LazyFrames.
-
-            Use this with lazy I/O sources (e.g. ``pl.scan_parquet(...)``) to reduce I/O strain
-            and also to cap memory.
-            Ideal for scenarios of traversing over a large and complex graph, where the working set/frontier may be
-            a lot smaller than the actual node count.
-
-            IMPORTANT: The LazyFrames *must* keep a stable row order across collects (one row per
-            node/edge), since payload reads index by row position.
-            IDs must match their row positions in both tables.
-
-            :param nodes: Lazy DataFrame for the nodes, with at least an ``id`` column.
-            :param edges: Lazy DataFrame for the edges, with at least ``id``, ``src``, and ``dest`` columns.
-            """
-            node_schema = nodes.collect_schema()
-            edge_schema = edges.collect_schema()
-
-            node_topo = [ID_COL] + ([TYPE_COL] if TYPE_COL in node_schema else [])
-            edge_topo = [ID_COL, SRC_COL, DEST_COL] + (
-                [TYPE_COL] if TYPE_COL in edge_schema else []
-            )
-
-            graph = cls.__new__(cls)
-            Graph.__init__(
-                graph,
-                _collect_stable(nodes.select(node_topo)),
-                _collect_stable(edges.select(edge_topo)),
-            )
-            graph._lazy_nodes = nodes
-            graph._lazy_edges = edges
-            graph._loaded_node_cols = frozenset()
-            graph._loaded_edge_cols = frozenset()
-            return graph
-
-        @classmethod
         def from_parquet(
             cls,
             nodes: str | PathLike[str],
@@ -369,13 +307,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             *,
             payloads: str = "eager",
         ) -> Self:
-            """Build a file-backed graph from Parquet node and edge tables.
-
-            Topology is loaded eagerly from ``id`` and ``src_id``/``dest_id``
-            (or ``src``/``dest``). Native typed kernels use ``payloads="eager"``
-            to decode payload structs before search, or ``payloads="lazy"`` to
-            decode only touched payload rows during search.
-            """
+            """Build a graph from Parquet node and edge tables."""
             graph = cls.__new__(cls)
             graph._builder = None
             graph._builder_dirty = False
@@ -385,31 +317,10 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 fspath(edges),
                 payloads,
             )
-            graph._lazy_nodes = None
-            graph._lazy_edges = None
-            graph._parquet_paths = (
-                (fspath(nodes), fspath(edges)) if payloads == "lazy" else None
-            )
-            graph._loaded_node_cols = None
-            graph._loaded_edge_cols = None
             return graph
 
         def nodes(self) -> Iterator[Node]:
-            """Iterate over nodes, loading lazy payloads in batches."""
-            if self._lazy_nodes is not None or self._parquet_paths is not None:
-                source = (
-                    self._lazy_nodes
-                    if self._lazy_nodes is not None
-                    else pl.scan_parquet(self._parquet_paths[0])
-                )
-
-                def rows():
-                    for batch in source.collect_batches():
-                        for row in batch.iter_rows(named=True):
-                            node = row.pop(ID_COL)
-                            yield Node(node, row)
-
-                return rows()
+            """Iterate over nodes."""
             inner = self._inner
             payloads = _payload_frame(inner._node_payloads())
             return (
@@ -427,30 +338,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
             Bidirectional graphs expose both traversable directions.
             """
-            if self._lazy_edges is not None or self._parquet_paths is not None:
-                parquet = self._parquet_paths is not None
-                source = (
-                    self._lazy_edges
-                    if self._lazy_edges is not None
-                    else pl.scan_parquet(self._parquet_paths[1])
-                )
-
-                def rows():
-                    for batch in source.collect_batches():
-                        for row in batch.iter_rows(named=True):
-                            edge = row.pop(ID_COL)
-                            src = row.pop(
-                                "src_id" if parquet and "src_id" in row else SRC_COL
-                            )
-                            dest = row.pop(
-                                "dest_id" if parquet and "dest_id" in row else DEST_COL
-                            )
-                            if parquet:
-                                for name in (SRC_COL, "src_id", DEST_COL, "dest_id"):
-                                    row.pop(name, None)
-                            yield Edge(edge, src, dest, row)
-
-                return rows()
             inner = self._inner
             payloads = _payload_frame(inner._edge_payloads())
             return (
@@ -467,7 +354,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             return f"{type(self).__name__}(nodes={self.node_count}, edges={self.edge_count})"
 
         def to_dot(self) -> str:
-            """Return Graphviz DOT with IDs and payloads, loading lazy rows as needed."""
+            """Return Graphviz DOT with IDs and payloads."""
 
             def label(identifier: int, payload: dict[str, Any]) -> str:
                 value = f"{identifier}: {payload}" if payload else str(identifier)
@@ -513,7 +400,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             start_nodes: Iterable[int],
             kernel: str,
             params: Mapping[str, Any] | None = None,
-            columns: Iterable[str] | None = None,
             max_depth: int | None = None,
             max_paths: int | None = None,
             strategy: str = "dfs",
@@ -529,7 +415,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
             :param kernel: Registered kernel name.
             :param params: Parameters passed to the kernel.
-            :param columns: Payload columns to load for a ``from_lazy`` graph.
             :param max_depth: Maximum accepted-edge depth per path.
             :param max_paths: Maximum number of returned paths.
             :param timeout: Time limit in seconds; expiry raises TimeoutError.
@@ -544,7 +429,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             if not isinstance(kernel, str):
                 raise TypeError("search requires a named native kernel")
             kernel_params = dict(params or {})
-            self._ensure_payload_columns(columns)
             start_node_ids = [self._node_id(node) for node in start_nodes]
 
             inner = self._inner.search_kernel(
@@ -568,7 +452,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             start_nodes: Iterable[int],
             kernel: str,
             params: Mapping[str, Any] | None = None,
-            columns: Iterable[str] | None = None,
             max_depth: int | None = None,
             max_paths: int | None = None,
             strategy: str = "dfs",
@@ -588,8 +471,7 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
 
             Batches contain at most ``batch_size`` paths. Use a context manager
             or ``close()`` to release an unfinished search. Eager typed kernels honor
-            ``parallel``. Lazy Parquet
-            stores use serial traversal.
+            ``parallel``.
             ``optimizations`` has the same graph-native options as :meth:`search`.
             """
             if (
@@ -601,7 +483,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             if not isinstance(kernel, str):
                 raise TypeError("search_batches requires a named native kernel")
             kernel_params = dict(params or {})
-            self._ensure_payload_columns(columns)
             inner = self._inner.search_kernel_batches(
                 kernel,
                 kernel_params,
@@ -624,7 +505,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
             start_nodes: Iterable[int],
             kernel: str,
             params: Mapping[str, Any] | None = None,
-            columns: Iterable[str] | None = None,
             max_depth: int | None = None,
             intermediate_states: bool = False,
             progress: bool = False,
@@ -638,7 +518,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 start_nodes=start_nodes,
                 kernel=kernel,
                 params=params,
-                columns=columns,
                 max_depth=max_depth,
                 max_paths=1,
                 strategy="bfs",
@@ -651,45 +530,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 timeout=timeout,
             )
             return result.paths[0] if result.paths else None
-
-        def _ensure_payload_columns(self, columns: Iterable[str] | None) -> None:
-            """Project explicit payload columns for a lazy graph's named-kernel search.
-
-            The caller declares LazyFrame payload columns via ``columns``.
-            No-op for eager and file-backed graphs.
-            """
-            if self._lazy_nodes is None or self._lazy_edges is None:
-                return
-            if columns is None:
-                raise ValueError(
-                    "named-kernel search on a lazy graph requires 'columns=[...]' "
-                    "listing the payload columns the kernel reads (lazy graphs do not "
-                    "load payloads until requested). Alternatively build an eager graph."
-                )
-
-            wanted = frozenset(columns)
-            # The lazy frames carry both node and edge payloads under their own schemas;
-            # project the requested columns from each, intersected with what each frame has.
-            node_schema = set(self._lazy_nodes.collect_schema().names())
-            edge_schema = set(self._lazy_edges.collect_schema().names())
-            node_cols = frozenset(c for c in wanted if c in node_schema)
-            edge_cols = frozenset(c for c in wanted if c in edge_schema)
-
-            if (
-                node_cols == self._loaded_node_cols
-                and edge_cols == self._loaded_edge_cols
-            ):
-                return
-
-            nodes = _collect_stable(
-                self._lazy_nodes.select(_payload_projection(node_cols))
-            )
-            edges = _collect_stable(
-                self._lazy_edges.select(_payload_projection(edge_cols))
-            )
-            self._inner.set_payloads(nodes, edges)
-            self._loaded_node_cols = node_cols
-            self._loaded_edge_cols = edge_cols
 
         def bfs(self, start: int, max_depth: int | None = None) -> list[int]:
             """Breadth-first node order from ``start``.
@@ -841,9 +681,6 @@ def export_api(namespace: dict[str, Any], native_module: Any) -> None:
                 raise TypeError("optimizations must be a mapping")
             kwargs["optimizations"] = dict(optimizations)
         return kwargs
-
-    def _payload_projection(cols: frozenset[str]) -> list[str]:
-        return sorted(cols) or [ID_COL]
 
     Node.__qualname__ = "Node"
     Edge.__qualname__ = "Edge"

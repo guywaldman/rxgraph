@@ -6,7 +6,7 @@ import pytest
 import rxgraph as rxg
 
 
-@pytest.fixture(params=["arrow", "eager", "lazy"])
+@pytest.fixture(params=["arrow", "eager"])
 def graph(request, tmp_path):
     nodes = pl.DataFrame({"id": [0, 1, 2, 3]}, schema={"id": pl.UInt64})
     edges = pl.DataFrame(
@@ -122,17 +122,6 @@ def test_local_id_results():
         assert next(stream)[0].nodes == [0, 1, 2]
 
 
-def test_payload_replacement_requires_closing_stream(graph):
-    # Use the same projected tables that the legacy lazy loader passes to Rust.
-    stream = graph.search_batches(**options(), batch_size=1)
-    nodes = pl.DataFrame({"id": [0, 1, 2, 3]}, schema={"id": pl.UInt64})
-    edges = pl.DataFrame({"id": [0, 1, 2, 3, 4]}, schema={"id": pl.UInt64})
-    with pytest.raises(RuntimeError, match="stream is open"):
-        graph._inner.set_payloads(nodes, edges)
-    stream.close()
-    graph._inner.set_payloads(nodes, edges)
-
-
 def test_stream_keeps_graph_topology_alive():
     graph = rxg.Graph.from_edges([(0, 1, {"cost": 1})])
     stream = graph.search_batches(
@@ -145,8 +134,7 @@ def test_stream_keeps_graph_topology_alive():
     stream.close()
 
 
-@pytest.mark.parametrize("mode", ["eager", "lazy"])
-def test_payload_errors_happen_on_pull_and_terminate(tmp_path, mode):
+def test_payload_errors_happen_on_pull_and_terminate(tmp_path):
     nodes = pl.DataFrame({"id": [0, 1, 2]}, schema={"id": pl.UInt64})
     edges = pl.DataFrame(
         {"id": [0, 1], "src": [0, 1], "dest": [2, 2], "cost": [1, -1]},
@@ -155,7 +143,7 @@ def test_payload_errors_happen_on_pull_and_terminate(tmp_path, mode):
     nodes.write_parquet(tmp_path / "nodes.parquet")
     edges.write_parquet(tmp_path / "edges.parquet")
     graph = rxg.Graph.from_parquet(
-        tmp_path / "nodes.parquet", tmp_path / "edges.parquet", payloads=mode
+        tmp_path / "nodes.parquet", tmp_path / "edges.parquet", payloads="eager"
     )
     kwargs = dict(
         start_nodes=[0, 1],
@@ -167,31 +155,6 @@ def test_payload_errors_happen_on_pull_and_terminate(tmp_path, mode):
     unopened = graph.search_batches(**kwargs)
     unopened.close()
     stream = graph.search_batches(**kwargs)
-    first = next(stream) if mode == "lazy" else None
     with pytest.raises(RuntimeError, match="negative"):
-        next(stream)
-    assert list(stream) == []
-    if first is not None:
-        assert first[0].nodes == [0, 2]
-        assert stream.stats.stopped_paths == 1
-
-
-def test_lazy_files_are_opened_on_first_pull(tmp_path):
-    nodes = tmp_path / "nodes.parquet"
-    edges = tmp_path / "edges.parquet"
-    pl.DataFrame({"id": [0, 1]}, schema={"id": pl.UInt64}).write_parquet(nodes)
-    pl.DataFrame(
-        {"id": [0], "src": [0], "dest": [1], "cost": [1]},
-        schema={name: pl.UInt64 for name in ("id", "src", "dest", "cost")},
-    ).write_parquet(edges)
-    graph = rxg.Graph.from_parquet(nodes, edges, payloads="lazy")
-    edges.unlink()
-    stream = graph.search_batches(
-        start_nodes=[0],
-        kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 10, "target": 1},
-    )
-    assert stream.stats.lazy_payload_read_calls == 0
-    with pytest.raises(RuntimeError, match="failed to open"):
         next(stream)
     assert list(stream) == []

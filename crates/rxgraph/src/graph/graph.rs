@@ -293,19 +293,6 @@ impl Graph {
         let (nodes, edges) = read_parquet_tables(&ParquetPaths { nodes, edges })?;
         Self::from_arrow(nodes, edges)
     }
-
-    /// Replaces the payload (attribute) tables, reusing the existing topology.
-    #[cfg(any(feature = "python", test))]
-    pub(crate) fn set_payloads(
-        &mut self,
-        nodes: RecordBatch,
-        edges: RecordBatch,
-    ) -> Result<(), crate::GraphError> {
-        Arc::get_mut(&mut self.repo)
-            .context("cannot replace payloads while graph topology is shared")?
-            .set_payloads(nodes, edges)
-            .map_err(Into::into)
-    }
 }
 
 impl<T> Graph<T> {

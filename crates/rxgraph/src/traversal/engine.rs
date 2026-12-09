@@ -16,7 +16,6 @@ const MIN_PAR_EDGES: usize = 8_192;
 const MIN_PAR_DFS_PATHS: usize = 64;
 
 type VisitCounts = HashMap<NodeIndex, usize>;
-type InitArena<S> = (Vec<PathEntry<S>>, VecDeque<usize>, SearchStats);
 
 pub(crate) struct SearchOutput<P> {
     pub(crate) paths: Vec<P>,
@@ -58,8 +57,7 @@ pub(crate) trait SearchAdapter {
     ) -> Result<Option<(Self::State, Action)>>;
     fn materialize(
         &self,
-        arena: &[PathEntry<Self::State>],
-        path: usize,
+        path: &PathView<Self::State>,
         intermediate_states: bool,
     ) -> Result<Self::Path>;
 }
@@ -73,21 +71,182 @@ pub(crate) struct Candidate {
     pub(crate) depth: usize,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PathEntry<S> {
-    pub(crate) node: NodeIndex,
-    pub(crate) incoming_edge: Option<EdgeIndex>,
-    pub(crate) parent: Option<usize>,
-    pub(crate) depth: usize,
-    state: Option<S>,
-    visits: VisitFingerprint,
+/// Borrowed path shared by traversal strategies and materializers.
+pub(crate) enum PathView<'a, S> {
+    Bfs {
+        steps: &'a [BfsStep],
+        states: &'a [Option<S>],
+        leaf: &'a BfsStep,
+        leaf_state: &'a S,
+        depth: usize,
+    },
+    Dfs {
+        steps: &'a [DfsStep],
+        states: &'a [S],
+        terminal: Option<(&'a DfsStep, &'a S)>,
+    },
 }
 
-impl<S> PathEntry<S> {
-    pub(crate) fn state(&self) -> &S {
-        self.state
-            .as_ref()
-            .expect("active path or requested history")
+/// BFS frontier paths share prefixes through parent links.
+/// Parent is `u32::MAX` for a root; a root has no incoming edge.
+#[derive(Clone, Copy)]
+pub(crate) struct BfsStep {
+    pub(crate) node: NodeIndex,
+    pub(crate) edge: EdgeIndex,
+    pub(crate) parent: u32,
+}
+
+/// DFS backtracks along one active path, so parents are implicit in the stack.
+#[derive(Clone, Copy)]
+pub(crate) struct DfsStep {
+    pub(crate) node: NodeIndex,
+    pub(crate) incoming_edge: Option<EdgeIndex>,
+}
+
+pub(crate) struct PathNodeView<'a, S> {
+    pub(crate) node: NodeIndex,
+    pub(crate) incoming_edge: Option<EdgeIndex>,
+    state: Option<&'a S>,
+}
+impl<S> Copy for PathNodeView<'_, S> {}
+impl<S> Clone for PathNodeView<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<'a, S> PathNodeView<'a, S> {
+    pub(crate) fn state(&self) -> &'a S {
+        self.state.expect("active path or requested history")
+    }
+}
+pub(crate) enum PathViewEntries<'a, S> {
+    Bfs {
+        steps: &'a [BfsStep],
+        states: &'a [Option<S>],
+        next: Option<u32>,
+        leaf: Option<(&'a BfsStep, &'a S)>,
+    },
+    Dfs {
+        steps: &'a [DfsStep],
+        states: &'a [S],
+        next: usize,
+        terminal: Option<(&'a DfsStep, &'a S)>,
+    },
+}
+impl<'a, S> Iterator for PathViewEntries<'a, S> {
+    type Item = PathNodeView<'a, S>;
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Bfs {
+                steps,
+                states,
+                next,
+                leaf,
+            } => {
+                let (step, state) = if let Some((step, state)) = leaf.take() {
+                    (step, Some(state))
+                } else {
+                    let index = next.take()? as usize;
+                    (&steps[index], states.get(index).and_then(Option::as_ref))
+                };
+                *next = (step.parent != u32::MAX).then_some(step.parent);
+                Some(PathNodeView {
+                    node: step.node,
+                    incoming_edge: (step.parent != u32::MAX).then_some(step.edge),
+                    state,
+                })
+            }
+            Self::Dfs {
+                steps,
+                states,
+                next,
+                terminal,
+            } => {
+                let (step, state) = if let Some(pair) = terminal.take() {
+                    pair
+                } else {
+                    *next = next.checked_sub(1)?;
+                    (&steps[*next], &states[*next])
+                };
+                Some(PathNodeView {
+                    node: step.node,
+                    incoming_edge: step.incoming_edge,
+                    state: Some(state),
+                })
+            }
+        }
+    }
+}
+impl<'a, S> PathView<'a, S> {
+    pub(crate) fn depth(&self) -> usize {
+        match self {
+            Self::Bfs { depth, .. } => *depth,
+            Self::Dfs {
+                steps, terminal, ..
+            } => steps.len() - 1 + usize::from(terminal.is_some()),
+        }
+    }
+    pub(crate) fn state(&self) -> &'a S {
+        match self {
+            Self::Bfs { leaf_state, .. } => leaf_state,
+            Self::Dfs {
+                states, terminal, ..
+            } => terminal
+                .map(|(_, state)| state)
+                .unwrap_or_else(|| states.last().expect("active state")),
+        }
+    }
+    pub(crate) fn entries(&self) -> PathViewEntries<'a, S> {
+        match self {
+            Self::Bfs {
+                steps,
+                states,
+                leaf,
+                leaf_state,
+                ..
+            } => PathViewEntries::Bfs {
+                steps,
+                states,
+                next: None,
+                leaf: Some((leaf, leaf_state)),
+            },
+            Self::Dfs {
+                steps,
+                states,
+                terminal,
+            } => PathViewEntries::Dfs {
+                steps,
+                states,
+                next: steps.len(),
+                terminal: *terminal,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PathOrder(u8);
+
+impl PathOrder {
+    const ASCENDING: u8 = 1;
+    const DESCENDING: u8 = 2;
+    const INITIAL: Self = Self(Self::ASCENDING | Self::DESCENDING);
+
+    #[inline]
+    fn extend(self, previous: NodeIndex, next: NodeIndex) -> Self {
+        // Equal nodes preserve both flags; a reversal clears a flag permanently.
+        Self(
+            self.0
+                & ((u8::from(next >= previous) * Self::ASCENDING)
+                    | (u8::from(next <= previous) * Self::DESCENDING)),
+        )
+    }
+
+    #[inline]
+    fn proves_absent(self, last: NodeIndex, node: NodeIndex) -> bool {
+        // The last node bounds all earlier nodes on a monotone prefix.
+        (self.0 & Self::ASCENDING != 0 && node > last)
+            || (self.0 & Self::DESCENDING != 0 && node < last)
     }
 }
 
@@ -237,106 +396,27 @@ pub(super) fn search_serial<A: SearchAdapter>(
     adapter: &A,
     run: RunConfig,
 ) -> Result<SearchOutput<A::Path>> {
-    let mut cursor = cursor::Cursor::new(run)?;
+    let mut cursor = cursor::SerialCursor::new(run)?;
     let mut paths = Vec::new();
-    while let Some(batch) = cursor.next_batch(adapter, 1024)? {
-        paths.extend(batch);
-    }
+    cursor.drain(adapter, &mut paths)?;
     Ok(SearchOutput {
         paths,
-        stats: cursor.stats,
+        stats: cursor.stats(),
     })
-}
-
-fn initial_arena<A>(adapter: &A, cfg: &RunConfig) -> Result<InitArena<A::State>>
-where
-    A: SearchAdapter,
-{
-    let mut arena = Vec::with_capacity(cfg.start_nodes.len());
-    let mut frontier = VecDeque::with_capacity(cfg.start_nodes.len());
-    let mut stats = SearchStats::default();
-
-    for (i, external) in cfg.start_nodes.iter().enumerate() {
-        cfg.deadline.check_every(i)?;
-        let node = adapter
-            .resolve_node(*external)?
-            .with_context(|| format!("unknown start node {external}"))?;
-        frontier.push_back(arena.len());
-        arena.push(PathEntry {
-            node,
-            incoming_edge: None,
-            parent: None,
-            depth: 0,
-            state: Some(adapter.initial_state(node)?),
-            visits: VisitFingerprint::for_node(node),
-        });
-        stats.start_nodes += 1;
-        stats.path_entries += 1;
-    }
-
-    Ok((arena, frontier, stats))
-}
-
-fn eval_arena_edge<A>(
-    adapter: &A,
-    arena: &[PathEntry<A::State>],
-    parent: usize,
-    candidate: (EdgeIndex, NodeIndex),
-    cfg: &RunConfig,
-    stats: &mut SearchStats,
-    cache: &A::Cache,
-) -> Result<Option<EdgeEval<A::State>>>
-where
-    A: SearchAdapter,
-{
-    let (edge, dest) = candidate;
-    if !can_visit_arena(arena, parent, dest, cfg.max_visits_per_node)
-        || match cfg.max_visits_per_cycle {
-            Some(limit) => exceeds_cycle_limit(arena, parent, edge, dest, limit, cfg.deadline)?,
-            None => false,
-        }
-    {
-        stats.skipped_revisits += 1;
-        return Ok(None);
-    }
-
-    stats.evaluated_edges += 1;
-    let src = arena[parent].node;
-    let candidate = Candidate {
-        src,
-        edge,
-        dest,
-        depth: arena[parent].depth + 1,
-    };
-    let Some((state, action)) = adapter.eval_edge(candidate, arena[parent].state(), cache)? else {
-        stats.rejected_edges += 1;
-        return Ok(None);
-    };
-
-    Ok(Some(EdgeEval {
-        edge,
-        dest,
-        state,
-        action,
-    }))
 }
 
 /// Reconstructs one path, projecting its arena entries from end to start.
 pub(super) fn collect_path<S, N, E>(
-    arena: &[PathEntry<S>],
-    mut path: usize,
-    mut project: impl FnMut(&PathEntry<S>) -> Result<(N, Option<E>)>,
+    path: &PathView<S>,
+    mut project: impl FnMut(&PathNodeView<S>) -> Result<(N, Option<E>)>,
 ) -> Result<(Vec<N>, Vec<E>)> {
-    let mut nodes = Vec::with_capacity(arena[path].depth + 1);
-    let mut edges = Vec::with_capacity(arena[path].depth);
-    loop {
-        let entry = &arena[path];
-        let (node, edge) = project(entry)?;
+    let mut nodes = Vec::with_capacity(path.depth() + 1);
+    let mut edges = Vec::with_capacity(path.depth());
+    for entry in path.entries() {
+        let (node, edge) = project(&entry)?;
         nodes.push(node);
-        edges.extend(edge);
-        match entry.parent {
-            Some(parent) => path = parent,
-            None => break,
+        if let Some(edge) = edge {
+            edges.push(edge);
         }
     }
     nodes.reverse();
@@ -344,107 +424,54 @@ pub(super) fn collect_path<S, N, E>(
     Ok((nodes, edges))
 }
 
-fn child_entry<S>(arena: &[PathEntry<S>], parent: usize, edge: EdgeEval<S>) -> PathEntry<S> {
-    let mut visits = arena[parent].visits;
-    visits.insert(edge.dest);
-    PathEntry {
-        node: edge.dest,
-        incoming_edge: Some(edge.edge),
-        parent: Some(parent),
-        depth: arena[parent].depth + 1,
-        state: Some(edge.state),
-        visits,
-    }
-}
-
 fn should_parallelize_dfs(cfg: &RunConfig) -> bool {
     cfg.max_paths.is_none_or(|max| max >= MIN_PAR_DFS_PATHS)
         && cfg.start_nodes.len() >= rayon::current_num_threads()
 }
 
-fn can_visit_arena<S>(
-    arena: &[PathEntry<S>],
-    mut path: usize,
-    node: NodeIndex,
-    max_visits: usize,
-) -> bool {
-    if !arena[path].visits.might_contain(node) {
-        return true;
-    }
-
-    let mut visits = 0usize;
-    loop {
-        if arena[path].node == node {
-            visits += 1;
-            if visits >= max_visits {
-                return false;
-            }
-        }
-        match arena[path].parent {
-            Some(parent) => path = parent,
-            None => return true,
-        }
-    }
-}
-
-/// Test the newly closed simple cycle without storing per-path cycle state.
-/// The disabled path does not call this function or allocate extra memory.
+/// Test a newly closed simple cycle without retaining cycle state per path.
 #[cold]
-#[inline(never)]
-fn exceeds_cycle_limit<S>(
-    arena: &[PathEntry<S>],
-    parent: usize,
+fn exceeds_cycle_limit_view<S>(
+    path: &PathView<S>,
     edge: EdgeIndex,
     destination: NodeIndex,
     limit: usize,
     deadline: Deadline,
 ) -> Result<bool> {
-    if !arena[parent].visits.might_contain(destination) {
-        return Ok(false);
-    }
-
     // The nearest earlier destination defines the closed walk. If an interior
     // node repeats, the walk is not a simple cycle and is not counted.
-    let mut cursor = parent;
     let mut nodes = std::collections::HashSet::new();
     let mut cycle = Vec::new();
-    loop {
+    let mut found = false;
+    for entry in path.entries() {
         deadline.check_every(cycle.len())?;
-        let entry = &arena[cursor];
         if entry.node == destination {
+            found = true;
             break;
         }
         if !nodes.insert(entry.node) {
             return Ok(false);
         }
-        let Some(previous) = entry.parent else {
+        let Some(edge) = entry.incoming_edge else {
             return Ok(false);
         };
-        cycle.push(
-            entry
-                .incoming_edge
-                .expect("non-root path entry has an edge"),
-        );
-        cursor = previous;
+        cycle.push(edge);
+    }
+    if !found {
+        return Ok(false);
     }
     if limit == 0 {
         return Ok(true);
     }
     cycle.reverse();
     cycle.push(edge);
-
-    let mut history = Vec::with_capacity(arena[parent].depth + 1);
-    let mut cursor = parent;
-    loop {
+    let mut history = Vec::with_capacity(path.depth() + 1);
+    for entry in path.entries() {
         deadline.check_every(history.len())?;
-        let entry = &arena[cursor];
-        let Some(previous) = entry.parent else { break };
-        history.push(
-            entry
-                .incoming_edge
-                .expect("non-root path entry has an edge"),
-        );
-        cursor = previous;
+        let Some(edge) = entry.incoming_edge else {
+            break;
+        };
+        history.push(edge);
     }
     history.reverse();
     history.push(edge);
@@ -495,14 +522,4 @@ fn merge_stats_since(into: &mut SearchStats, from: SearchStats, before: SearchSt
     into.skipped_revisits += from.skipped_revisits - before.skipped_revisits;
     into.stopped_paths += from.stopped_paths - before.stopped_paths;
     into.max_depth = into.max_depth.max(from.max_depth);
-    into.materialized_node_payloads +=
-        from.materialized_node_payloads - before.materialized_node_payloads;
-    into.materialized_edge_payloads +=
-        from.materialized_edge_payloads - before.materialized_edge_payloads;
-    into.lazy_payload_read_calls += from.lazy_payload_read_calls - before.lazy_payload_read_calls;
-    into.lazy_payload_requested_rows +=
-        from.lazy_payload_requested_rows - before.lazy_payload_requested_rows;
-    into.lazy_payload_selected_rows +=
-        from.lazy_payload_selected_rows - before.lazy_payload_selected_rows;
-    into.lazy_payload_row_groups += from.lazy_payload_row_groups - before.lazy_payload_row_groups;
 }

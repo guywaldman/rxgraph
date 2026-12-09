@@ -3,7 +3,7 @@ use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use rxgraph::ColumnarGraph;
 use rxgraph::{
-    Evaluation, Graph, GraphPath, NodeId, SearchOptions, SearchStats, TargetOptions, Transition,
+    Graph, GraphPath, NodeId, SearchOptions, SearchStats, TargetOptions, Transition,
     TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx, plugin::MemoizableKernel,
 };
@@ -228,21 +228,16 @@ fn run<const COUNT: bool>(
         }};
     }
     let opts = TargetOptions {
-        reverse: matches!(arm, 2 | 4 | 5 | 6),
+        reverse: matches!(arm, 2 | 3),
         release_expanded: false,
-        evaluation: if matches!(arm, 3 | 4 | 6) {
-            Evaluation::Lazy
-        } else {
-            Evaluation::Incremental
-        },
     };
     let stats = match arm {
         0 => drain!(f.graph.search_batches(kernel, run, 256)),
-        1..=4 => drain!(
+        1 | 2 => drain!(
             f.graph
                 .search_batches(kernel, run.with_optimizations(opts), 256)
         ),
-        5 | 6 => {
+        3 => {
             drain!(
                 f.graph
                     .search_batches(kernel.memoized(4096), run.with_optimizations(opts), 256)
@@ -294,7 +289,7 @@ fn main() -> AnyResult<()> {
         let r = run::<true>(&f, strategy, arm)?;
         json!({"arm":arm,"paths":r.rows.len(),"heavy_calls":r.calls,"evaluated_edges":r.stats.evaluated_edges})
     } else {
-        if matches!(arm, 2 | 4 | 5 | 6) {
+        if matches!(arm, 2 | 3) {
             black_box(
                 f.graph.ancestors_many(
                     &(f.target_base..f.target_base + 8)

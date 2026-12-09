@@ -3,7 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
-    engine::{self, Action, Candidate, PathEntry, RunConfig, SearchAdapter, SearchOutput},
+    engine::{self, Action, Candidate, RunConfig, SearchAdapter, SearchOutput},
     kernel::{EdgeCtx, Kernel, PayloadCache},
 };
 use crate::{EdgeIndex, GraphStorage as Graph, NodeId, NodeIndex};
@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 /// Context for an optional conservative bound on possible emitted-path nodes.
 /// Edge contexts use the original graph direction. A pre-transition call has
 /// no child state; a post-transition call has both parent and child state.
-/// Parent state is also absent when exact evaluation is deferred. A stateless
+/// A stateless
 /// start bound can be used to prepare a reverse reachability index.
 pub enum TargetCtx<'a, S> {
     /// A path beginning at `start`.
@@ -38,26 +38,10 @@ pub enum TargetCtx<'a, S> {
 /// Optional search optimizations for target-aware Rust kernels.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TargetOptions {
-    /// Whether exact transitions run incrementally or at candidate endings.
-    pub evaluation: Evaluation,
     /// Precompute reverse reachability from initial targets when available.
     pub reverse: bool,
     /// Drop expanded BFS states when intermediate states are not requested.
     pub release_expanded: bool,
-}
-
-/// When to evaluate exact kernel transitions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Evaluation {
-    /// Evaluate the kernel on every accepted candidate edge.
-    #[default]
-    Incremental,
-    /// Replay exact transitions when a possible ending is encountered.
-    /// The kernel and bound hook must be deterministic and allow skipped calls.
-    /// `SearchStats::evaluated_edges` counts candidate topology evaluations; it
-    /// does not count exact transition invocations performed during replay.
-    /// Shared prefixes can be evaluated repeatedly without memoization.
-    Lazy,
 }
 
 /// `None` is unknown; `Some` is a sorted set of internal ending nodes.
@@ -342,14 +326,7 @@ pub(crate) trait TargetBackend: SearchAdapter {
     fn graph(&self) -> Option<&Graph>;
     fn materialize_target(
         &self,
-        arena: &[PathEntry<TargetState<Self::State>>],
-        path: usize,
-        history: bool,
-    ) -> Result<Self::Path>;
-    fn materialize_lazy(
-        &self,
-        arena: &[PathEntry<super::lazy::LazyState<Self::State>>],
-        path: usize,
+        path: &super::engine::PathView<TargetState<Self::State>>,
         history: bool,
     ) -> Result<Self::Path>;
 }
@@ -377,21 +354,12 @@ impl<K: Kernel, P: Fn(&K::State) -> Result<O>, O> TargetBackend
     }
     fn materialize_target(
         &self,
-        arena: &[PathEntry<TargetState<Self::State>>],
-        path: usize,
+        path: &super::engine::PathView<TargetState<Self::State>>,
         history: bool,
     ) -> Result<Self::Path> {
-        materialize_path(self.graph, arena, path, history, |entry| {
+        materialize_path(path, history, |entry| {
             (self.project)(entry.state.as_ref().expect("requested state retained"))
         })
-    }
-    fn materialize_lazy(
-        &self,
-        arena: &[PathEntry<super::lazy::LazyState<Self::State>>],
-        path: usize,
-        history: bool,
-    ) -> Result<Self::Path> {
-        super::lazy::materialize_graph_lazy(self.graph, arena, path, history, &self.project)
     }
 }
 
@@ -514,11 +482,10 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
     }
     fn materialize(
         &self,
-        arena: &[PathEntry<Self::State>],
-        path: usize,
+        path: &super::engine::PathView<Self::State>,
         history: bool,
     ) -> Result<Self::Path> {
-        self.inner.materialize_target(arena, path, history)
+        self.inner.materialize_target(path, history)
     }
 }
 
@@ -537,23 +504,12 @@ where
         return engine::search(&adapter, run);
     };
     let reverse = build_reverse_for(&adapter, &run, options.reverse)?;
-    match options.evaluation {
-        Evaluation::Incremental => engine::search(
-            &TargetAdapter {
-                inner: adapter,
-                reverse: reverse.as_ref(),
-                release: options.release_expanded,
-            },
-            run,
-        ),
-        Evaluation::Lazy => engine::search(
-            &super::lazy::LazyAdapter {
-                inner: adapter,
-                reverse: reverse.as_ref(),
-                retain_history: run.intermediate_states,
-                release_expanded: options.release_expanded,
-            },
-            run,
-        ),
-    }
+    engine::search(
+        &TargetAdapter {
+            inner: adapter,
+            reverse: reverse.as_ref(),
+            release: options.release_expanded,
+        },
+        run,
+    )
 }

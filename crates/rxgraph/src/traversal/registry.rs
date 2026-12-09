@@ -13,7 +13,7 @@ use crate::{
     GraphStorage as Graph, StateRow,
     traversal::{
         Kernel, SearchOptions, SearchResult, TargetOptions,
-        typed::{self, OwnedSearchResult, ParquetPaths, TypedKernel, TypedPayloadCache},
+        typed::{self, OwnedSearchResult, TypedKernel, TypedPayloadCache},
     },
 };
 
@@ -111,8 +111,6 @@ pub enum TypedSource<'a> {
     Arrow,
     /// Share the graph's decoded Arrow payloads across searches.
     Cached(&'a TypedPayloadCache),
-    /// Read and decode Parquet payloads lazily.
-    Parquet(&'a ParquetPaths),
 }
 
 /// Object-safe typed native runner.
@@ -348,9 +346,6 @@ where
                 TypedSource::Cached(cache) => {
                     typed::run_typed_eager_cached(graph, cache, kernel, options)
                 }
-                TypedSource::Parquet(paths) => {
-                    typed::run_typed_parquet_lazy(graph, paths.clone(), kernel, options)
-                }
             }
             .map_err(Into::into)
         }
@@ -371,9 +366,6 @@ where
                 ),
                 TypedSource::Cached(cache) => {
                     typed::stream_typed_eager_cached(graph, cache, kernel, options)
-                }
-                TypedSource::Parquet(paths) => {
-                    typed::stream_typed_parquet_lazy(graph, paths.clone(), kernel, options)
                 }
             }
             .map_err(Into::into)

@@ -17,7 +17,6 @@ fn main() -> Result<()> {
             kernel,
             typed,
             cache,
-            paths,
             run,
         } = case;
         let execute = || -> Result<(usize, SearchStats)> {
@@ -29,7 +28,7 @@ fn main() -> Result<()> {
                 let result = match mode {
                     "typed-cold" => typed.run(graph, TypedSource::Arrow, run.clone())?,
                     "typed-warm" => typed.run(graph, TypedSource::Cached(cache), run.clone())?,
-                    _ => typed.run(graph, TypedSource::Parquet(paths), run.clone())?,
+                    _ => unreachable!(),
                 };
                 black_box(&result);
                 Ok((result.paths.len(), result.stats))
@@ -39,7 +38,7 @@ fn main() -> Result<()> {
         let region = Region::new(GLOBAL);
         let result = execute()?;
         let alloc = region.change();
-        report.insert(name,serde_json::json!({"allocations":alloc.allocations,"bytes_allocated":alloc.bytes_allocated,"result_size":result.0,"lazy_payload_read_calls":result.1.lazy_payload_read_calls}));
+        report.insert(name,serde_json::json!({"allocations":alloc.allocations,"bytes_allocated":alloc.bytes_allocated,"result_size":result.0}));
         Ok(())
     })?;
     println!("{}", serde_json::to_string_pretty(&report)?);

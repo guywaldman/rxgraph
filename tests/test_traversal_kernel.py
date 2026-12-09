@@ -152,7 +152,7 @@ def test_max_visits_per_cycle_for_native_search_and_streams(strategy, limit):
         assert {tuple(p.nodes) for batch in stream for p in batch} == expected
 
 
-def test_max_visits_per_cycle_with_lazy_parquet(tmp_path) -> None:
+def test_max_visits_per_cycle_with_parquet(tmp_path) -> None:
     nodes = tmp_path / "nodes.parquet"
     edges = tmp_path / "edges.parquet"
     pl.DataFrame({"id": [0, 1, 2]}, schema={"id": pl.UInt64}).write_parquet(nodes)
@@ -160,7 +160,7 @@ def test_max_visits_per_cycle_with_lazy_parquet(tmp_path) -> None:
         {"id": [0, 1, 2], "src": [0, 1, 0], "dest": [1, 0, 2], "cost": [1, 1, 1]},
         schema={key: pl.UInt64 for key in ("id", "src", "dest", "cost")},
     ).write_parquet(edges)
-    graph = rxg.Graph.from_parquet(nodes, edges, payloads="lazy")
+    graph = rxg.Graph.from_parquet(nodes, edges, payloads="eager")
     options = dict(
         start_nodes=[0],
         kernel="weighted_budget",

@@ -55,7 +55,10 @@ impl<S: Clone, C> ParallelDfs<S, C> {
                     return Ok(None);
                 };
                 let before = worker.stats;
-                let result = worker.advance(adapter, remaining);
+                let mut paths = Vec::new();
+                let result = worker
+                    .advance(adapter, remaining, &mut paths)
+                    .map(|()| paths);
                 merge_stats_since(&mut self.stats, worker.stats, before);
                 result
             } else {
@@ -78,7 +81,8 @@ impl<S: Clone, C> ParallelDfs<S, C> {
                     .into_par_iter()
                     .map(|(worker, quota)| {
                         let before = worker.stats.evaluated_edges;
-                        let result = worker.advance(adapter, quota);
+                        let mut paths = Vec::new();
+                        let result = worker.advance(adapter, quota, &mut paths).map(|()| paths);
                         worker.stats.parallel_edges += worker.stats.evaluated_edges - before;
                         result
                     })
@@ -102,7 +106,7 @@ impl<S: Clone, C> ParallelDfs<S, C> {
 }
 
 pub(crate) enum GraphCursor<S, C> {
-    Serial(Cursor<S, C>),
+    Serial(SerialCursor<S, C>),
     ParallelDfs(ParallelDfs<S, C>),
     ParallelBfs(ParallelBfs<S, C>),
 }
@@ -118,20 +122,21 @@ impl<S: Clone, C> GraphCursor<S, C> {
             Ok(Self::ParallelDfs(ParallelDfs::new(run)?))
         } else if run.parallel && matches!(run.strategy, TraversalStrategy::BreadthFirst) {
             Ok(Self::ParallelBfs(ParallelBfs {
-                cursor: Cursor::new(run)?,
+                cursor: CompactBfs::new(run)?,
                 pending: VecDeque::new(),
                 expanded: Vec::new(),
+                partial: None,
                 jobs: Vec::new(),
                 caches: Vec::new(),
                 probed_depth: None,
             }))
         } else {
-            Ok(Self::Serial(Cursor::new(run)?))
+            Ok(Self::Serial(SerialCursor::new(run)?))
         }
     }
     pub(crate) fn stats(&self) -> SearchStats {
         match self {
-            Self::Serial(c) => c.stats,
+            Self::Serial(c) => c.stats(),
             Self::ParallelDfs(c) => c.stats,
             Self::ParallelBfs(c) => c.cursor.stats,
         }
@@ -181,16 +186,18 @@ impl<S: Clone, C> GraphCursor<S, C> {
 }
 
 pub(crate) struct ParallelBfs<S, C> {
-    cursor: Cursor<S, C>,
+    cursor: CompactBfs<S, C>,
     // Drain worker-owned buffers in frontier order across pulls.
     pending: VecDeque<std::vec::IntoIter<EvaluatedEdge<S>>>,
     /// Evaluated parents retain their frontier references until the pending
     /// transitions are materialized or linked into the next frontier.
-    expanded: Vec<usize>,
+    expanded: Vec<Active<S>>,
+    partial: Option<usize>,
     jobs: Vec<(usize, usize, usize)>,
     caches: Vec<C>,
     probed_depth: Option<usize>,
 }
+
 impl<S: Clone, C> ParallelBfs<S, C> {
     fn next_batch<A, const TIMED: bool>(
         &mut self,
@@ -206,7 +213,6 @@ impl<S: Clone, C> ParallelBfs<S, C> {
         if self.cursor.done {
             return Ok(None);
         }
-        // The untimed instantiation removes all polling from the Rayon jobs.
         let deadline = if TIMED {
             self.cursor.cfg.deadline
         } else {
@@ -226,7 +232,9 @@ impl<S: Clone, C> ParallelBfs<S, C> {
             while let Some(chunk) = self.pending.front_mut() {
                 for (i, (parent, edge)) in chunk.by_ref().enumerate() {
                     deadline.check_every(i)?;
-                    if let Some(child) = c.accept::<_, true>(adapter, parent, edge, &mut paths)? {
+                    if let Some(child) =
+                        c.accept(adapter, &self.expanded[parent], edge, &mut paths)?
+                    {
                         c.frontier.push_back(child);
                     }
                     if paths.len() >= size {
@@ -241,47 +249,50 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                 }
             }
             if self.pending.is_empty() {
-                for parent in self.expanded.drain(..) {
-                    c.bfs_slots.release(&mut c.arena, parent);
+                let partial = self.partial.take();
+                for (index, parent) in self.expanded.drain(..).enumerate() {
+                    if partial == Some(index) {
+                        c.current = Some(parent);
+                    } else {
+                        let slot = parent.slot;
+                        drop(parent);
+                        c.arena.release(slot);
+                    }
                 }
             }
             if !paths.is_empty() {
                 break;
             }
-            let Some(&first) = c.frontier.front() else {
+            let Some(first) = c.current.as_ref().or_else(|| c.frontier.front()) else {
                 c.done = true;
                 break;
             };
-            // Small frontiers use the same direct cursor as serial search. Recheck
-            // after each bounded chunk so growing frontiers can still use workers.
-            let depth = c.arena[first].depth;
+            let depth = first.depth;
             if depth >= c.cfg.max_depth {
                 c.done = true;
                 break;
             }
+            let frontier_count = c.frontier.len() + usize::from(c.current.is_some());
             let mut frontier_edges = 0;
-            if c.frontier.len() < MIN_PAR_FRONTIER {
-                for &parent in &c.frontier {
-                    if c.arena[parent].depth != depth || frontier_edges >= MIN_PAR_EDGES {
+            if frontier_count < MIN_PAR_FRONTIER {
+                for parent in c.current.iter().chain(c.frontier.iter()) {
+                    if parent.depth != depth || frontier_edges >= MIN_PAR_EDGES {
                         break;
                     }
-                    frontier_edges += adapter.out_degree(c.arena[parent].node)?;
+                    frontier_edges +=
+                        adapter.out_degree(c.arena.steps[parent.slot as usize].node)?;
                 }
             }
-            let small_frontier =
-                c.frontier.len() < MIN_PAR_FRONTIER && frontier_edges < MIN_PAR_EDGES;
-            let probe =
-                !small_frontier && size <= SMALL_PATH_REQUEST && self.probed_depth != Some(depth);
-            if small_frontier || probe {
-                // A short serial pass can satisfy a small pull without a full
-                // speculative parallel batch. Keep parallelism for the rest of the layer.
+            let small = frontier_count < MIN_PAR_FRONTIER && frontier_edges < MIN_PAR_EDGES;
+            let probe = !small && size <= SMALL_PATH_REQUEST && self.probed_depth != Some(depth);
+            if small || probe {
                 let work_limit = if probe {
                     self.probed_depth = Some(depth);
                     EARLY_PATH_PROBE
                 } else {
                     WORK_QUANTUM
                 };
-                paths = c.advance_bfs::<_, TIMED>(adapter, size, work_limit)?;
+                c.advance::<_, TIMED>(adapter, size, work_limit, &mut paths)?;
                 if let Some(progress) = &mut c.progress {
                     progress.tick(&c.stats);
                 }
@@ -290,17 +301,16 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                 }
                 continue;
             }
-            c.bfs_prefetched = 0;
-            let jobs = &mut self.jobs;
-            jobs.clear();
-            let frontier_count = c.frontier.len();
+            c.prefetched = 0;
+            self.jobs.clear();
             if adapter.prefetches_outgoing() {
                 let nodes = c
-                    .frontier
+                    .current
                     .iter()
+                    .chain(c.frontier.iter())
                     .take(WORK_QUANTUM)
-                    .take_while(|&&p| c.arena[p].depth == depth)
-                    .map(|&p| c.arena[p].node)
+                    .take_while(|p| p.depth == depth)
+                    .map(|p| c.arena.steps[p.slot as usize].node)
                     .collect::<Vec<_>>();
                 adapter.prefetch_outgoing(&nodes)?;
             }
@@ -313,83 +323,89 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                 job_size = job_size.min(Deadline::POLL_INTERVAL);
             }
             while edge_total < WORK_QUANTUM && self.expanded.len() < WORK_QUANTUM {
-                let Some(&parent) = c.frontier.front() else {
+                let Some(parent) = c.current.take().or_else(|| c.frontier.pop_front()) else {
                     break;
                 };
-                if c.arena[parent].depth != depth {
+                if parent.depth != depth {
+                    c.current = Some(parent);
                     break;
                 }
-                let count = match c.bfs_count {
+                let node = c.arena.steps[parent.slot as usize].node;
+                let count = match c.count {
                     Some(count) => count,
                     None => {
-                        let count = adapter.out_degree(c.arena[parent].node)?;
-                        c.bfs_count = Some(count);
+                        let count = adapter.out_degree(node)?;
+                        c.count = Some(count);
                         count
                     }
                 };
-                if c.bfs_edge == count {
-                    deadline.check_every(self.expanded.len())?;
-                    c.frontier.pop_front();
-                    self.expanded.push(parent);
-                    c.bfs_edge = 0;
-                    c.bfs_count = None;
-                    continue;
+                let index = self.expanded.len();
+                self.expanded.push(parent);
+                while c.edge < count && edge_total < WORK_QUANTUM {
+                    let end = count.min(c.edge + (WORK_QUANTUM - edge_total).min(job_size));
+                    self.jobs.push((index, c.edge, end));
+                    edge_total += end - c.edge;
+                    c.edge = end;
                 }
-                let end = count.min(c.bfs_edge + (WORK_QUANTUM - edge_total).min(job_size));
-                jobs.push((parent, c.bfs_edge, end));
-                edge_total += end - c.bfs_edge;
-                c.bfs_edge = end;
+                if c.edge == count {
+                    deadline.check_every(self.expanded.len())?;
+                    c.edge = 0;
+                    c.count = None;
+                } else {
+                    self.partial = Some(index);
+                    break;
+                }
             }
             let parallel = edge_total >= MIN_PAR_EDGES || frontier_count >= MIN_PAR_FRONTIER;
-            let evaluate = |jobs: &[(usize, usize, usize)],
-                            cache: &C|
-             -> Result<EvaluatedChunk<S>> {
-                let mut stats = SearchStats::default();
-                let mut edges = Vec::new();
-                let mut work = Deadline::POLL_INTERVAL;
-                for &(parent, start, end) in jobs {
-                    if TIMED {
-                        if work >= Deadline::POLL_INTERVAL {
-                            deadline.check()?;
-                            work = 0;
+            let evaluate =
+                |jobs: &[(usize, usize, usize)], cache: &C| -> Result<EvaluatedChunk<S>> {
+                    let mut stats = SearchStats::default();
+                    let mut edges = Vec::new();
+                    let mut work = Deadline::POLL_INTERVAL;
+                    for &(parent, start, end) in jobs {
+                        if TIMED {
+                            if work >= Deadline::POLL_INTERVAL {
+                                deadline.check()?;
+                                work = 0;
+                            }
+                            work += end - start;
                         }
-                        work += end - start;
+                        let active = &self.expanded[parent];
+                        let node = c.arena.steps[active.slot as usize].node;
+                        adapter.for_each_range(node, start, end, |edge, dest| {
+                            if let Some(edge) = eval_compact_edge(
+                                adapter,
+                                &c.arena,
+                                active,
+                                (edge, dest),
+                                &c.cfg,
+                                &mut stats,
+                                cache,
+                            )? {
+                                edges.push((parent, edge));
+                            }
+                            Ok(true)
+                        })?;
                     }
-                    adapter.for_each_range(c.arena[parent].node, start, end, |edge, dest| {
-                        if let Some(edge) = eval_arena_edge(
-                            adapter,
-                            &c.arena,
-                            parent,
-                            (edge, dest),
-                            &c.cfg,
-                            &mut stats,
-                            cache,
-                        )? {
-                            edges.push((parent, edge));
-                        }
-                        Ok(true)
-                    })?;
-                }
-                if parallel {
-                    stats.parallel_edges = stats.evaluated_edges;
-                }
-                Ok((edges, stats))
-            };
+                    if parallel {
+                        stats.parallel_edges = stats.evaluated_edges;
+                    }
+                    Ok((edges, stats))
+                };
             let results = if parallel {
-                // Split on cumulative edge counts to balance uneven node degrees.
                 let mut chunks = Vec::with_capacity(threads);
                 let per_worker = edge_total.div_ceil(threads);
                 let mut chunk_start = 0;
                 let mut assigned = 0;
-                for (i, &(_, start, end)) in jobs.iter().enumerate() {
+                for (i, &(_, start, end)) in self.jobs.iter().enumerate() {
                     assigned += end - start;
                     if assigned >= (chunks.len() + 1) * per_worker {
-                        chunks.push(&jobs[chunk_start..=i]);
+                        chunks.push(&self.jobs[chunk_start..=i]);
                         chunk_start = i + 1;
                     }
                 }
-                if chunk_start < jobs.len() {
-                    chunks.push(&jobs[chunk_start..]);
+                if chunk_start < self.jobs.len() {
+                    chunks.push(&self.jobs[chunk_start..]);
                 }
                 let count = chunks.len();
                 self.caches
@@ -401,7 +417,7 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                     .collect::<Result<Vec<_>>>()?
             } else {
                 vec![evaluate(
-                    jobs,
+                    &self.jobs,
                     c.cache.as_ref().expect("initialized cache"),
                 )?]
             };
@@ -412,8 +428,10 @@ impl<S: Clone, C> ParallelBfs<S, C> {
                 merge_stats(&mut c.stats, stats);
             }
             if release_states {
-                for &parent in &self.expanded {
-                    c.arena[parent].state = None;
+                for (index, parent) in self.expanded.iter_mut().enumerate() {
+                    if self.partial != Some(index) {
+                        parent.state = None;
+                    }
                 }
             }
             if let Some(progress) = &mut c.progress {
@@ -506,23 +524,57 @@ mod tests {
                 },
             )))
         }
-        fn materialize(
-            &self,
-            arena: &[PathEntry<usize>],
-            mut path: usize,
-            history: bool,
-        ) -> Result<Self::Path> {
+        fn materialize(&self, path: &PathView<usize>, history: bool) -> Result<Self::Path> {
             assert!(history);
             let mut result = Vec::new();
-            loop {
-                let entry = &arena[path];
+            for entry in path.entries() {
                 result.push((entry.node, *entry.state()));
-                let Some(parent) = entry.parent else { break };
-                path = parent;
             }
             result.reverse();
             Ok(result)
         }
+    }
+
+    #[test]
+    fn serial_drain_matches_batches_across_result_limits() -> Result<()> {
+        let adapter = Branches {
+            loops: true,
+            stop_at: crate::NodeIndex(1),
+        };
+        for strategy in [
+            TraversalStrategy::DepthFirst,
+            TraversalStrategy::BreadthFirst,
+        ] {
+            for max_paths in [Some(0), Some(1), Some(1023), Some(1024), Some(1025), None] {
+                let run: RunConfig = SearchOptions {
+                    start_nodes: vec![NodeId(0); 2050],
+                    max_paths,
+                    strategy,
+                    parallel: false,
+                    intermediate_states: true,
+                    ..Default::default()
+                }
+                .into();
+                let expected_len = max_paths.unwrap_or(2050);
+                let eager = crate::traversal::engine::search_serial(&adapter, run.clone())?;
+                assert_eq!(eager.paths.len(), expected_len);
+
+                let mut batched = SerialCursor::new(run.clone())?;
+                let mut batches = Vec::new();
+                while let Some(batch) = batched.next_batch(&adapter, 1024)? {
+                    batches.extend(batch);
+                }
+                assert_eq!(batches, eager.paths);
+
+                let mut cursor = SerialCursor::new(run)?;
+                let mut prefixed = vec![Vec::new()];
+                cursor.advance(&adapter, 3, &mut prefixed)?;
+                assert_eq!(prefixed.len(), 1 + expected_len.min(3));
+                cursor.drain(&adapter, &mut prefixed)?;
+                assert_eq!(&prefixed[1..], eager.paths);
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -551,16 +603,20 @@ mod tests {
                     .map(|node| (crate::NodeIndex(node), node as usize))
                     .collect::<Vec<_>>();
                 assert_eq!(paths, vec![expected]);
-                let cursor = match &cursor {
-                    GraphCursor::Serial(cursor) => cursor,
-                    GraphCursor::ParallelBfs(bfs) => &bfs.cursor,
-                    GraphCursor::ParallelDfs(_) => unreachable!(),
+                let (stats, slots) = match &cursor {
+                    GraphCursor::Serial(SerialCursor::Bfs(bfs)) => {
+                        (bfs.stats, bfs.allocated_slots())
+                    }
+                    GraphCursor::ParallelBfs(bfs) => {
+                        (bfs.cursor.stats, bfs.cursor.allocated_slots())
+                    }
+                    _ => unreachable!(),
                 };
                 if parallel {
-                    assert!(cursor.stats.parallel_edges > 0);
+                    assert!(stats.parallel_edges > 0);
                 }
-                assert!(cursor.stats.path_entries > FANOUT * (usize::from(DEPTH) - 1));
-                assert!(cursor.arena.len() <= 2 * FANOUT + usize::from(DEPTH) + 1);
+                assert!(stats.path_entries > FANOUT * (usize::from(DEPTH) - 1));
+                assert!(slots <= 2 * FANOUT + usize::from(DEPTH) + 1);
             }
             Ok(())
         })

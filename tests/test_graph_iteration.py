@@ -54,8 +54,8 @@ def test_bidirectional_edges_have_distinct_local_ids():
     assert {edge.id for edge in graph.edges()} == {0, 1}
 
 
-@pytest.mark.parametrize("mode", ["eager", "lazy", "parquet_eager", "parquet_lazy"])
-def test_table_graphs_and_lazy_payloads(tmp_path, mode):
+@pytest.mark.parametrize("mode", ["eager", "parquet_eager"])
+def test_table_graphs_and_payloads(tmp_path, mode):
     nodes = pl.DataFrame(
         {
             "id": pl.Series([0, 1, 2], dtype=pl.UInt64),
@@ -72,8 +72,6 @@ def test_table_graphs_and_lazy_payloads(tmp_path, mode):
     )
     if mode == "eager":
         graph = rx.Graph(nodes, edges)
-    elif mode == "lazy":
-        graph = rx.Graph.from_lazy(nodes.lazy(), edges.lazy())
     else:
         node_path, edge_path = tmp_path / "nodes.parquet", tmp_path / "edges.parquet"
         nodes.write_parquet(node_path)
@@ -89,7 +87,7 @@ def test_table_graphs_and_lazy_payloads(tmp_path, mode):
     assert list(graph.edges()) == [rx.Edge(0, 0, 1, {"cost": 3})]
 
 
-def test_lazy_parquet_uses_the_same_endpoint_columns_as_the_graph(tmp_path):
+def test_parquet_uses_the_same_endpoint_columns_as_the_graph(tmp_path):
     nodes = pl.DataFrame({"id": [0, 1]}, schema={"id": pl.UInt64})
     edges = pl.DataFrame(
         {
@@ -112,7 +110,7 @@ def test_lazy_parquet_uses_the_same_endpoint_columns_as_the_graph(tmp_path):
     node_path, edge_path = tmp_path / "nodes.parquet", tmp_path / "edges.parquet"
     nodes.write_parquet(node_path)
     edges.write_parquet(edge_path)
-    graph = rx.Graph.from_parquet(node_path, edge_path, payloads="lazy")
+    graph = rx.Graph.from_parquet(node_path, edge_path, payloads="eager")
     assert list(graph.edges()) == [rx.Edge(0, 0, 1, {"cost": 3})]
 
 

@@ -83,7 +83,6 @@ fn first_search_honors_optimization_options_and_keeps_canonical_result() -> AnyR
     let expected = graph.search_first(HookSpy(Arc::clone(&hooks)), run.clone())?;
     assert_eq!(hooks.load(Ordering::Relaxed), 0);
     let options = TargetOptions {
-        evaluation: rxgraph::Evaluation::Lazy,
         reverse: true,
         ..Default::default()
     };
@@ -466,28 +465,25 @@ fn empty_initial_targets_skip_exact_kernel_work() -> AnyResult<()> {
         TraversalStrategy::DepthFirst,
         TraversalStrategy::BreadthFirst,
     ] {
-        for evaluation in [rxgraph::Evaluation::Incremental, rxgraph::Evaluation::Lazy] {
-            for reverse in [false, true] {
-                let calls = Arc::new(AtomicUsize::new(0));
-                let run = SearchOptions {
-                    start_nodes: vec![NodeId(0)],
-                    strategy,
-                    parallel: false,
-                    ..Default::default()
-                };
-                let options = TargetOptions {
-                    evaluation,
-                    reverse,
-                    ..Default::default()
-                };
-                assert!(
-                    graph
-                        .search(EmptyTargets(Arc::clone(&calls)), optimized(run, options))?
-                        .paths
-                        .is_empty()
-                );
-                assert_eq!(calls.load(Ordering::Relaxed), 0);
-            }
+        for reverse in [false, true] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let run = SearchOptions {
+                start_nodes: vec![NodeId(0)],
+                strategy,
+                parallel: false,
+                ..Default::default()
+            };
+            let options = TargetOptions {
+                reverse,
+                ..Default::default()
+            };
+            assert!(
+                graph
+                    .search(EmptyTargets(Arc::clone(&calls)), optimized(run, options))?
+                    .paths
+                    .is_empty()
+            );
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
         }
     }
     Ok(())
@@ -535,13 +531,10 @@ fn child_independent_bounds_skip_post_transition_hooks() -> AnyResult<()> {
         ..Default::default()
     };
     let expected = graph.search(K, run.clone())?.paths;
-    for evaluation in [rxgraph::Evaluation::Incremental, rxgraph::Evaluation::Lazy] {
-        let run = run.clone().with_optimizations(TargetOptions {
-            evaluation,
-            reverse: true,
-            ..Default::default()
-        });
-        assert_eq!(graph.search(PreOnly, run)?.paths, expected);
-    }
+    let run = run.clone().with_optimizations(TargetOptions {
+        reverse: true,
+        ..Default::default()
+    });
+    assert_eq!(graph.search(PreOnly, run)?.paths, expected);
     Ok(())
 }

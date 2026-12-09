@@ -2,7 +2,7 @@ use rxgraph::ColumnarGraph;
 use std::{borrow::Cow, cell::Cell, collections::HashSet, result::Result};
 
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphError, ImplicitGraph, Kernel, NodeId, SearchOptions, StartCtx,
+    EdgeCtx, Graph, GraphError, ImplicitGraph, Kernel, NodeId, SearchOptions, StartCtx,
     TargetOptions, Transition, TraversalStrategy,
     plugin::{ColumnarEdgeCtx, ColumnarKernel, ColumnarTargetCtx as TargetCtx, MemoizableKernel},
 };
@@ -160,32 +160,29 @@ fn target_and_memo_optimizations_keep_yielded_paths() -> Result<(), Box<dyn std:
         memoized.paths.iter().map(|p| p.state).collect::<Vec<_>>(),
         [1, 1, 2, 2, 3, 3]
     );
-    for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let run = run.clone().with_optimizations(TargetOptions {
-            evaluation,
-            reverse: true,
-            release_expanded: true,
-        });
-        assert_eq!(
-            graph
-                .search(YieldKernel, run.clone())?
-                .paths
-                .iter()
-                .map(|p| p.state)
-                .collect::<Vec<_>>(),
-            [1, 2, 3]
-        );
-        assert_eq!(
-            graph
-                .search_batches(YieldKernel, run, 1)?
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .flatten()
-                .map(|p| p.state)
-                .collect::<Vec<_>>(),
-            [1, 2, 3]
-        );
-    }
+    let run = run.clone().with_optimizations(TargetOptions {
+        reverse: true,
+        release_expanded: true,
+    });
+    assert_eq!(
+        graph
+            .search(YieldKernel, run.clone())?
+            .paths
+            .iter()
+            .map(|p| p.state)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert_eq!(
+        graph
+            .search_batches(YieldKernel, run, 1)?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .map(|p| p.state)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
     Ok(())
 }
 
@@ -342,7 +339,7 @@ fn typed_plugin_yields_in_eager_and_streaming_searches() -> Result<(), Box<dyn s
 }
 
 #[test]
-fn yielding_typed_kernel_reads_lazy_parquet_payloads() -> Result<(), Box<dyn std::error::Error>> {
+fn yielding_typed_kernel_reads_parquet_payloads() -> Result<(), Box<dyn std::error::Error>> {
     use arrow::array::record_batch;
     use parquet::arrow::ArrowWriter;
     use rxgraph::{
@@ -417,16 +414,15 @@ fn yielding_typed_kernel_reads_lazy_parquet_payloads() -> Result<(), Box<dyn std
         writer.write(batch)?;
         writer.close()?;
     }
-    let graph = Arc::new(Graph::from_parquet_topology(
+    let graph = Arc::new(Graph::from_parquet(
         paths.nodes.clone(),
         paths.edges.clone(),
     )?);
     let runner = boxed_typed_run(Typed);
     let run = options(TraversalStrategy::DepthFirst, false);
-    let eager = runner.run(&graph, TypedSource::Parquet(&paths), run.clone())?;
+    let eager = runner.run(&graph, TypedSource::Arrow, run.clone())?;
     assert_eq!(eager.paths.len(), 3);
-    assert!(eager.stats.lazy_payload_read_calls > 0);
-    let mut stream = runner.stream(Arc::clone(&graph), TypedSource::Parquet(&paths), run)?;
+    let mut stream = runner.stream(Arc::clone(&graph), TypedSource::Arrow, run)?;
     let mut yielded = Vec::new();
     while let Some(batch) = stream.next_batch(1)? {
         yielded.extend(batch.paths);
@@ -443,5 +439,125 @@ fn yielding_typed_kernel_reads_lazy_parquet_payloads() -> Result<(), Box<dyn std
             .collect::<Vec<_>>()
     );
     std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn serial_traversals_match_independent_multigraph_oracle() -> Result<(), Box<dyn std::error::Error>>
+{
+    use rxgraph::GraphPath;
+
+    const EDGES: [(usize, usize); 10] = [
+        (0, 1),
+        (1, 0),
+        (0, 1),
+        (2, 2),
+        (1, 2),
+        (2, 0),
+        (0, 0),
+        (2, 3),
+        (1, 3),
+        (0, 2),
+    ];
+    const MAX_DEPTH: usize = 4;
+
+    // Low bits track visited nodes; the remaining bits encode the edge sequence.
+    fn transition(state: u64, edge: usize, dest: usize) -> Transition<u64> {
+        let seen = state & 15;
+        let next = ((state >> 4) * 11 + edge as u64 + 1) << 4 | seen | (1 << dest);
+        if dest == 3 {
+            Transition::Complete(next)
+        } else if (edge + seen.count_ones() as usize) % 3 == 1 {
+            Transition::Continue(next)
+        } else {
+            Transition::Yield(next)
+        }
+    }
+
+    fn enumerate(path: &GraphPath<u64>, output: &mut Vec<GraphPath<u64>>) {
+        for (edge, &(src, dest)) in EDGES.iter().enumerate() {
+            if NodeId(src) != *path.nodes.last().unwrap()
+                || path
+                    .nodes
+                    .iter()
+                    .filter(|&&node| node == NodeId(dest))
+                    .count()
+                    >= 2
+            {
+                continue;
+            }
+            let (state, emit, complete) = match transition(path.state, edge, dest) {
+                Transition::Continue(state) => (state, false, false),
+                Transition::Yield(state) => (state, true, false),
+                Transition::Complete(state) => (state, true, true),
+                Transition::Reject => unreachable!(),
+            };
+            let mut child = path.clone();
+            child.nodes.push(NodeId(dest));
+            child.edges.push(NodeId(edge));
+            child.state = state;
+            child.intermediate_states.as_mut().unwrap().push(state);
+            if emit {
+                output.push(child.clone());
+            }
+            if !complete && child.edges.len() < MAX_DEPTH {
+                enumerate(&child, output);
+            }
+        }
+    }
+
+    let graph = Graph::from_parts([(), (), (), ()], EDGES)?;
+    let mut dfs = Vec::new();
+    enumerate(
+        &GraphPath {
+            nodes: vec![NodeId(0)],
+            edges: vec![],
+            state: 1,
+            intermediate_states: Some(vec![1]),
+        },
+        &mut dfs,
+    );
+    for strategy in [
+        TraversalStrategy::DepthFirst,
+        TraversalStrategy::BreadthFirst,
+    ] {
+        let mut expected = dfs.clone();
+        if matches!(strategy, TraversalStrategy::BreadthFirst) {
+            expected.sort_by_key(|path| path.edges.len());
+        }
+        for history in [false, true] {
+            let mut expected = expected.clone();
+            if !history {
+                for path in &mut expected {
+                    path.intermediate_states = None;
+                }
+            }
+            for limit in [Some(0), Some(1), Some(2), Some(5), Some(12), None] {
+                let run = SearchOptions {
+                    start_nodes: vec![NodeId(0)],
+                    strategy,
+                    parallel: false,
+                    max_depth: Some(MAX_DEPTH),
+                    max_visits_per_node: 2,
+                    max_paths: limit,
+                    intermediate_states: history,
+                    ..Default::default()
+                };
+                let actual = graph
+                    .search_with(
+                        1_u64,
+                        |cx| Ok(transition(*cx.state(), cx.edge_id().0, cx.dest_id().0)),
+                        run,
+                    )?
+                    .paths;
+                let count = limit.unwrap_or(expected.len()).min(expected.len());
+                assert_eq!(
+                    actual,
+                    expected[..count],
+                    "{strategy:?}, history={history}, limit={limit:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }

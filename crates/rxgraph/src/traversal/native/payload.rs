@@ -75,11 +75,6 @@ impl<P> Graph<Native<'_, P>> {
         }
     }
 
-    pub(crate) fn serial(mut self) -> Self {
-        self.data.parallel = false;
-        self
-    }
-
     fn options(&self, mut options: SearchOptions) -> SearchOptions {
         options.parallel &= self.data.parallel;
         options
@@ -220,18 +215,6 @@ impl Graph<Native<'static, InMemoryPayloads<(), ()>>> {
         edges: std::path::PathBuf,
     ) -> Result<Graph, crate::GraphError> {
         Graph::<()>::from_parquet_topology(nodes, edges)
-    }
-
-    /// Load topology and decode typed Parquet payloads on demand.
-    pub fn from_parquet_lazy<N, E>(
-        nodes: impl Into<std::path::PathBuf>,
-        edges: impl Into<std::path::PathBuf>,
-    ) -> Result<Graph<Native<'static, crate::native::ParquetPayloads<N, E>>>, crate::GraphError>
-    where
-        N: for<'row> TryFrom<crate::ArrowRow<'row>, Error = crate::GraphError>,
-        E: for<'row> TryFrom<crate::ArrowRow<'row>, Error = crate::GraphError>,
-    {
-        Graph::<()>::from_parquet_lazy(nodes, edges)
     }
 }
 
@@ -478,7 +461,6 @@ where
                 kernel: &kernel,
                 materialize: super::materialize_native::<Self, K::State>,
                 materialize_target: super::materialize_native_target::<Self, K::State>,
-                materialize_lazy: super::materialize_native_lazy::<Self, K::State>,
             },
             run,
             optimizations,
@@ -653,7 +635,17 @@ impl<N, E> GraphStore for (&[N], &[E]) {
 }
 
 fn payload_row<'a, T>(rows: &'a [T], id: usize, table: &str) -> Result<&'a T, crate::GraphError> {
-    rows.get(id)
+    match rows.get(id) {
+        Some(row) => Ok(row),
+        None => Err(missing_payload_row(id, table)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn missing_payload_row(id: usize, table: &str) -> crate::GraphError {
+    None::<()>
         .with_context(|| format!("{table} row {id} is out of range"))
-        .map_err(Into::into)
+        .unwrap_err()
+        .into()
 }

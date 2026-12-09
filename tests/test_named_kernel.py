@@ -24,7 +24,6 @@ def test_named_kernel_weighted_budget_returns_expected_paths() -> None:
         start_nodes=[0],
         kernel="weighted_budget",
         params={"weight_col": "cost", "budget": 100, "target": 2},
-        columns=["cost"],
         max_paths=5,
     )
 
@@ -43,7 +42,6 @@ def test_named_kernel_budget_rejects_over_budget_edges() -> None:
         start_nodes=[0],
         kernel="weighted_budget",
         params={"weight_col": "cost", "budget": 2, "target": 2},
-        columns=["cost"],
         max_paths=5,
     )
 
@@ -59,7 +57,6 @@ def test_named_kernel_target_accepts_raw_engine_id() -> None:
         start_nodes=[0],
         kernel="weighted_budget",
         params={"weight_col": "cost", "budget": 2, "target": target_id},
-        columns=["cost"],
         max_paths=5,
     )
 
@@ -75,7 +72,6 @@ def test_named_kernel_forbids_mixing_with_dsl() -> None:
             kernel="weighted_budget",
             params={"weight_col": "cost", "budget": 2, "target": 2},
             visit=pl.col("edge.cost") > 0,
-            columns=["cost"],
             max_paths=5,
         )
 
@@ -88,63 +84,5 @@ def test_named_kernel_unknown_name_errors() -> None:
             start_nodes=[0],
             kernel="does_not_exist",
             params={},
-            columns=["cost"],
             max_paths=5,
         )
-
-
-def test_named_kernel_lazy_requires_columns() -> None:
-    nodes = pl.DataFrame({"id": [0, 1, 2]}, schema={"id": pl.UInt64})
-    edges = pl.DataFrame(
-        {
-            "id": [0, 1, 2],
-            "src": [0, 1, 0],
-            "dest": [1, 2, 2],
-            "cost": [1, 1, 5],
-        },
-        schema={
-            "id": pl.UInt64,
-            "src": pl.UInt64,
-            "dest": pl.UInt64,
-            "cost": pl.UInt64,
-        },
-    )
-    lazy = rxg.Graph.from_lazy(nodes.lazy(), edges.lazy())
-
-    with pytest.raises(ValueError, match="requires 'columns"):
-        lazy.search(
-            start_nodes=[0],
-            kernel="weighted_budget",
-            params={"weight_col": "cost", "budget": 100, "target": 2},
-            max_paths=5,
-        )
-
-
-def test_named_kernel_lazy_loads_explicit_columns() -> None:
-    nodes = pl.DataFrame({"id": [0, 1, 2]}, schema={"id": pl.UInt64})
-    edges = pl.DataFrame(
-        {
-            "id": [0, 1, 2],
-            "src": [0, 1, 0],
-            "dest": [1, 2, 2],
-            "cost": [1, 1, 5],
-        },
-        schema={
-            "id": pl.UInt64,
-            "src": pl.UInt64,
-            "dest": pl.UInt64,
-            "cost": pl.UInt64,
-        },
-    )
-    lazy = rxg.Graph.from_lazy(nodes.lazy(), edges.lazy())
-
-    result = lazy.search(
-        start_nodes=[0],
-        kernel="weighted_budget",
-        params={"weight_col": "cost", "budget": 2, "target": 2},
-        columns=["cost"],
-        max_paths=5,
-    )
-
-    assert [p.nodes for p in result.paths] == [[0, 1, 2]]
-    assert lazy._loaded_edge_cols == frozenset({"cost"})

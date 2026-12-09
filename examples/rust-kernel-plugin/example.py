@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
         }
     ).write_parquet(edges)
 
-    graph = rxg.Graph.from_parquet(nodes, edges, payloads="lazy")
+    graph = rxg.Graph.from_parquet(nodes, edges, payloads="eager")
     result = graph.search(
         start_nodes=[0],
         kernel="hop_budget",
@@ -44,5 +44,4 @@ with tempfile.TemporaryDirectory() as tmp:
 
     assert result.paths[0].nodes == [0, 1, 2]
     assert result.paths[0].state == {"hops": 3}
-    assert result.stats.materialized_node_payloads < graph.node_count
     print("OK:", result.paths[0].nodes, result.paths[0].state)
