@@ -14,7 +14,6 @@ fn main() -> Result<()> {
             kernel,
             typed,
             cache,
-            paths,
             run,
         } = case;
         let execute = || -> Result<(usize, SearchStats)> {
@@ -26,7 +25,7 @@ fn main() -> Result<()> {
                 let result = match mode {
                     "typed-cold" => typed.run(graph, TypedSource::Arrow, run.clone())?,
                     "typed-warm" => typed.run(graph, TypedSource::Cached(cache), run.clone())?,
-                    _ => typed.run(graph, TypedSource::Parquet(paths), run.clone())?,
+                    _ => unreachable!(),
                 };
                 black_box(&result);
                 Ok((result.paths.len(), result.stats))
@@ -44,7 +43,7 @@ fn main() -> Result<()> {
             assert_eq!(result.0, expected.0);
         }
         samples.sort_by(f64::total_cmp);
-        report.insert(name,serde_json::json!({"samples_seconds":samples,"median_seconds":samples[4],"p90_seconds":samples[8],"first_search_seconds":first,"result_size":expected.0,"evaluated_edges":expected.1.evaluated_edges,"parallel_edges":expected.1.parallel_edges,"lazy_payload_read_calls":expected.1.lazy_payload_read_calls}));
+        report.insert(name,serde_json::json!({"samples_seconds":samples,"median_seconds":samples[4],"p90_seconds":samples[8],"first_search_seconds":first,"result_size":expected.0,"evaluated_edges":expected.1.evaluated_edges,"parallel_edges":expected.1.parallel_edges}));
         Ok(())
     })?;
     println!("{}", serde_json::to_string_pretty(&report)?);

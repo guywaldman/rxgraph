@@ -1,0 +1,322 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3340" height="862" viewBox="0 0 3340 862" role="img" aria-labelledby="title desc">
+<title id="title">rxgraph and petgraph benchmarks</title>
+<desc id="desc">Lower latency and memory are highlighted; ratios are petgraph divided by rxgraph.</desc>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;font-size:20px;fill:#222;font-variant-numeric:tabular-nums}</style>
+<rect width="3340" height="862" fill="white"/>
+<rect x="0" width="1654" height="62" fill="#f2f2f2"/>
+<text x="12" y="38" text-anchor="start" font-weight="600">Search</text>
+<text x="632" y="38" text-anchor="end" font-weight="600">rxgraph</text>
+<text x="772" y="38" text-anchor="end" font-weight="600">petgraph</text>
+<text x="902" y="38" text-anchor="end" font-weight="600">Speedup</text>
+<text x="1052" y="25" text-anchor="end" font-weight="600">rxgraph</text>
+<text x="1052" y="50" text-anchor="end" font-weight="600">RSS Δ</text>
+<text x="1202" y="25" text-anchor="end" font-weight="600">petgraph</text>
+<text x="1202" y="50" text-anchor="end" font-weight="600">RSS Δ</text>
+<text x="1352" y="25" text-anchor="end" font-weight="600">rxgraph</text>
+<text x="1352" y="50" text-anchor="end" font-weight="600">max RSS</text>
+<text x="1502" y="25" text-anchor="end" font-weight="600">petgraph</text>
+<text x="1502" y="50" text-anchor="end" font-weight="600">max RSS</text>
+<text x="1642" y="38" text-anchor="end" font-weight="600">RSS ratio</text>
+<rect x="504" y="62" width="140" height="50" fill="#e4f2e7"/>
+<rect x="914" y="62" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1214" y="62" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="94">10M branching sorted BFS</text>
+<text x="632" y="94" text-anchor="end">78.1ms</text>
+<text x="772" y="94" text-anchor="end">141ms</text>
+<text x="902" y="94" text-anchor="end">1.81×</text>
+<text x="1052" y="94" text-anchor="end">360 MB</text>
+<text x="1202" y="94" text-anchor="end">720 MB</text>
+<text x="1352" y="94" text-anchor="end">818 MB</text>
+<text x="1502" y="94" text-anchor="end">1.1 GB</text>
+<text x="1642" y="94" text-anchor="end">1.38×</text>
+<rect x="504" y="112" width="140" height="50" fill="#e4f2e7"/>
+<rect x="914" y="112" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1214" y="112" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="144">10M branching sorted DFS</text>
+<text x="632" y="144" text-anchor="end">117ms</text>
+<text x="772" y="144" text-anchor="end">134ms</text>
+<text x="902" y="144" text-anchor="end">1.14×</text>
+<text x="1052" y="144" text-anchor="end">360 MB</text>
+<text x="1202" y="144" text-anchor="end">720 MB</text>
+<text x="1352" y="144" text-anchor="end">860 MB</text>
+<text x="1502" y="144" text-anchor="end">1.2 GB</text>
+<text x="1642" y="144" text-anchor="end">1.38×</text>
+<rect x="504" y="162" width="140" height="50" fill="#e4f2e7"/>
+<rect x="914" y="162" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1214" y="162" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="194">10M branching sorted Shortest</text>
+<text x="632" y="194" text-anchor="end">74.7ms</text>
+<text x="772" y="194" text-anchor="end">107ms</text>
+<text x="902" y="194" text-anchor="end">1.43×</text>
+<text x="1052" y="194" text-anchor="end">360 MB</text>
+<text x="1202" y="194" text-anchor="end">720 MB</text>
+<text x="1352" y="194" text-anchor="end">768 MB</text>
+<text x="1502" y="194" text-anchor="end">1.1 GB</text>
+<text x="1642" y="194" text-anchor="end">1.47×</text>
+<rect x="0" y="212" width="1654" height="50" fill="#f2f2f2"/>
+<rect x="644" y="212" width="140" height="50" fill="#e4f2e7"/>
+<rect x="914" y="212" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1214" y="212" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="244">10M branching sorted Stateful BFS ×512</text>
+<text x="632" y="244" text-anchor="end">103ms</text>
+<text x="772" y="244" text-anchor="end">83.5ms</text>
+<text x="902" y="244" text-anchor="end">0.81×</text>
+<text x="1052" y="244" text-anchor="end">360 MB</text>
+<text x="1202" y="244" text-anchor="end">720 MB</text>
+<text x="1352" y="244" text-anchor="end">688 MB</text>
+<text x="1502" y="244" text-anchor="end">1.0 GB</text>
+<text x="1642" y="244" text-anchor="end">1.52×</text>
+<rect x="0" y="262" width="1654" height="50" fill="#f2f2f2"/>
+<rect x="644" y="262" width="140" height="50" fill="#e4f2e7"/>
+<rect x="914" y="262" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1214" y="262" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="294">10M branching sorted Stateful DFS ×512</text>
+<text x="632" y="294" text-anchor="end">106ms</text>
+<text x="772" y="294" text-anchor="end">74.5ms</text>
+<text x="902" y="294" text-anchor="end">0.70×</text>
+<text x="1052" y="294" text-anchor="end">360 MB</text>
+<text x="1202" y="294" text-anchor="end">720 MB</text>
+<text x="1352" y="294" text-anchor="end">687 MB</text>
+<text x="1502" y="294" text-anchor="end">1.0 GB</text>
+<text x="1642" y="294" text-anchor="end">1.52×</text>
+<rect x="504" y="312" width="140" height="50" fill="#e4f2e7"/>
+<rect x="1064" y="312" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1364" y="312" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="344">10M branching shuffled BFS</text>
+<text x="632" y="344" text-anchor="end">163ms</text>
+<text x="772" y="344" text-anchor="end">1.2s</text>
+<text x="902" y="344" text-anchor="end">7.18×</text>
+<text x="1052" y="344" text-anchor="end">760 MB</text>
+<text x="1202" y="344" text-anchor="end">720 MB</text>
+<text x="1352" y="344" text-anchor="end">1.2 GB</text>
+<text x="1502" y="344" text-anchor="end">1.1 GB</text>
+<text x="1642" y="344" text-anchor="end">0.93×</text>
+<rect x="504" y="362" width="140" height="50" fill="#e4f2e7"/>
+<rect x="1064" y="362" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1364" y="362" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="394">10M branching shuffled DFS</text>
+<text x="632" y="394" text-anchor="end">168ms</text>
+<text x="772" y="394" text-anchor="end">2.8s</text>
+<text x="902" y="394" text-anchor="end">16.71×</text>
+<text x="1052" y="394" text-anchor="end">760 MB</text>
+<text x="1202" y="394" text-anchor="end">720 MB</text>
+<text x="1352" y="394" text-anchor="end">1.2 GB</text>
+<text x="1502" y="394" text-anchor="end">1.1 GB</text>
+<text x="1642" y="394" text-anchor="end">0.93×</text>
+<rect x="504" y="412" width="140" height="50" fill="#e4f2e7"/>
+<rect x="1064" y="412" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1364" y="412" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="444">10M branching shuffled Shortest</text>
+<text x="632" y="444" text-anchor="end">169ms</text>
+<text x="772" y="444" text-anchor="end">913ms</text>
+<text x="902" y="444" text-anchor="end">5.39×</text>
+<text x="1052" y="444" text-anchor="end">760 MB</text>
+<text x="1202" y="444" text-anchor="end">720 MB</text>
+<text x="1352" y="444" text-anchor="end">1.1 GB</text>
+<text x="1502" y="444" text-anchor="end">1.1 GB</text>
+<text x="1642" y="444" text-anchor="end">1.00×</text>
+<rect x="0" y="462" width="1654" height="50" fill="#f2f2f2"/>
+<rect x="644" y="462" width="140" height="50" fill="#e4f2e7"/>
+<rect x="1064" y="462" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1364" y="462" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="494">10M branching shuffled Stateful BFS ×512</text>
+<text x="632" y="494" text-anchor="end">103ms</text>
+<text x="772" y="494" text-anchor="end">84.6ms</text>
+<text x="902" y="494" text-anchor="end">0.82×</text>
+<text x="1052" y="494" text-anchor="end">760 MB</text>
+<text x="1202" y="494" text-anchor="end">720 MB</text>
+<text x="1352" y="494" text-anchor="end">1.1 GB</text>
+<text x="1502" y="494" text-anchor="end">1.0 GB</text>
+<text x="1642" y="494" text-anchor="end">0.96×</text>
+<rect x="0" y="512" width="1654" height="50" fill="#f2f2f2"/>
+<rect x="644" y="512" width="140" height="50" fill="#e4f2e7"/>
+<rect x="1064" y="512" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1364" y="512" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="544">10M branching shuffled Stateful DFS ×512</text>
+<text x="632" y="544" text-anchor="end">108ms</text>
+<text x="772" y="544" text-anchor="end">76.4ms</text>
+<text x="902" y="544" text-anchor="end">0.71×</text>
+<text x="1052" y="544" text-anchor="end">760 MB</text>
+<text x="1202" y="544" text-anchor="end">720 MB</text>
+<text x="1352" y="544" text-anchor="end">1.1 GB</text>
+<text x="1502" y="544" text-anchor="end">1.0 GB</text>
+<text x="1642" y="544" text-anchor="end">0.96×</text>
+<rect x="504" y="562" width="140" height="50" fill="#e4f2e7"/>
+<rect x="914" y="562" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1214" y="562" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="594">10M hub sorted BFS</text>
+<text x="632" y="594" text-anchor="end">40.9ms</text>
+<text x="772" y="594" text-anchor="end">58.8ms</text>
+<text x="902" y="594" text-anchor="end">1.44×</text>
+<text x="1052" y="594" text-anchor="end">200 MB</text>
+<text x="1202" y="594" text-anchor="end">400 MB</text>
+<text x="1352" y="594" text-anchor="end">498 MB</text>
+<text x="1502" y="594" text-anchor="end">691 MB</text>
+<text x="1642" y="594" text-anchor="end">1.39×</text>
+<rect x="504" y="612" width="140" height="50" fill="#e4f2e7"/>
+<rect x="914" y="612" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1214" y="612" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="644">10M hub sorted DFS</text>
+<text x="632" y="644" text-anchor="end">38.5ms</text>
+<text x="772" y="644" text-anchor="end">51.6ms</text>
+<text x="902" y="644" text-anchor="end">1.34×</text>
+<text x="1052" y="644" text-anchor="end">200 MB</text>
+<text x="1202" y="644" text-anchor="end">400 MB</text>
+<text x="1352" y="644" text-anchor="end">538 MB</text>
+<text x="1502" y="644" text-anchor="end">690 MB</text>
+<text x="1642" y="644" text-anchor="end">1.28×</text>
+<rect x="504" y="662" width="140" height="50" fill="#e4f2e7"/>
+<rect x="914" y="662" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1214" y="662" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="694">10M hub sorted Shortest</text>
+<text x="632" y="694" text-anchor="end">22.8ms</text>
+<text x="772" y="694" text-anchor="end">23.1ms</text>
+<text x="902" y="694" text-anchor="end">1.01×</text>
+<text x="1052" y="694" text-anchor="end">200 MB</text>
+<text x="1202" y="694" text-anchor="end">400 MB</text>
+<text x="1352" y="694" text-anchor="end">448 MB</text>
+<text x="1502" y="694" text-anchor="end">648 MB</text>
+<text x="1642" y="694" text-anchor="end">1.45×</text>
+<rect x="504" y="712" width="140" height="50" fill="#e4f2e7"/>
+<rect x="1064" y="712" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1364" y="712" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="744">10M hub shuffled BFS</text>
+<text x="632" y="744" text-anchor="end">285ms</text>
+<text x="772" y="744" text-anchor="end">430ms</text>
+<text x="902" y="744" text-anchor="end">1.51×</text>
+<text x="1052" y="744" text-anchor="end">440 MB</text>
+<text x="1202" y="744" text-anchor="end">400 MB</text>
+<text x="1352" y="744" text-anchor="end">698 MB</text>
+<text x="1502" y="744" text-anchor="end">690 MB</text>
+<text x="1642" y="744" text-anchor="end">0.99×</text>
+<rect x="504" y="762" width="140" height="50" fill="#e4f2e7"/>
+<rect x="1064" y="762" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1364" y="762" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="794">10M hub shuffled DFS</text>
+<text x="632" y="794" text-anchor="end">387ms</text>
+<text x="772" y="794" text-anchor="end">465ms</text>
+<text x="902" y="794" text-anchor="end">1.20×</text>
+<text x="1052" y="794" text-anchor="end">440 MB</text>
+<text x="1202" y="794" text-anchor="end">400 MB</text>
+<text x="1352" y="794" text-anchor="end">739 MB</text>
+<text x="1502" y="794" text-anchor="end">692 MB</text>
+<text x="1642" y="794" text-anchor="end">0.94×</text>
+<rect x="504" y="812" width="140" height="50" fill="#e4f2e7"/>
+<rect x="1064" y="812" width="150" height="50" fill="#e4f2e7"/>
+<rect x="1364" y="812" width="150" height="50" fill="#e4f2e7"/>
+<text x="12" y="844">10M hub shuffled Shortest</text>
+<text x="632" y="844" text-anchor="end">31.9ms</text>
+<text x="772" y="844" text-anchor="end">36.4ms</text>
+<text x="902" y="844" text-anchor="end">1.14×</text>
+<text x="1052" y="844" text-anchor="end">440 MB</text>
+<text x="1202" y="844" text-anchor="end">400 MB</text>
+<text x="1352" y="844" text-anchor="end">632 MB</text>
+<text x="1502" y="844" text-anchor="end">632 MB</text>
+<text x="1642" y="844" text-anchor="end">1.00×</text>
+<line x1="0" y1="0" x2="1654" y2="0" stroke="#ddd"/>
+<line x1="0" y1="62" x2="1654" y2="62" stroke="#ddd"/>
+<line x1="0" y1="112" x2="1654" y2="112" stroke="#ddd"/>
+<line x1="0" y1="162" x2="1654" y2="162" stroke="#ddd"/>
+<line x1="0" y1="212" x2="1654" y2="212" stroke="#ddd"/>
+<line x1="0" y1="262" x2="1654" y2="262" stroke="#ddd"/>
+<line x1="0" y1="312" x2="1654" y2="312" stroke="#ddd"/>
+<line x1="0" y1="362" x2="1654" y2="362" stroke="#ddd"/>
+<line x1="0" y1="412" x2="1654" y2="412" stroke="#ddd"/>
+<line x1="0" y1="462" x2="1654" y2="462" stroke="#ddd"/>
+<line x1="0" y1="512" x2="1654" y2="512" stroke="#ddd"/>
+<line x1="0" y1="562" x2="1654" y2="562" stroke="#ddd"/>
+<line x1="0" y1="612" x2="1654" y2="612" stroke="#ddd"/>
+<line x1="0" y1="662" x2="1654" y2="662" stroke="#ddd"/>
+<line x1="0" y1="712" x2="1654" y2="712" stroke="#ddd"/>
+<line x1="0" y1="762" x2="1654" y2="762" stroke="#ddd"/>
+<line x1="0" y1="812" x2="1654" y2="812" stroke="#ddd"/>
+<line x1="0" y1="862" x2="1654" y2="862" stroke="#ddd"/>
+<line x1="0" y1="0" x2="0" y2="862" stroke="#ddd"/>
+<line x1="504" y1="0" x2="504" y2="862" stroke="#ddd"/>
+<line x1="644" y1="0" x2="644" y2="862" stroke="#ddd"/>
+<line x1="784" y1="0" x2="784" y2="862" stroke="#ddd"/>
+<line x1="914" y1="0" x2="914" y2="862" stroke="#ddd"/>
+<line x1="1064" y1="0" x2="1064" y2="862" stroke="#ddd"/>
+<line x1="1214" y1="0" x2="1214" y2="862" stroke="#ddd"/>
+<line x1="1364" y1="0" x2="1364" y2="862" stroke="#ddd"/>
+<line x1="1514" y1="0" x2="1514" y2="862" stroke="#ddd"/>
+<line x1="1654" y1="0" x2="1654" y2="862" stroke="#ddd"/>
+<rect x="1686" width="1654" height="62" fill="#f2f2f2"/>
+<text x="1698" y="38" text-anchor="start" font-weight="600">Build</text>
+<text x="2318" y="38" text-anchor="end" font-weight="600">rxgraph</text>
+<text x="2458" y="38" text-anchor="end" font-weight="600">petgraph</text>
+<text x="2588" y="38" text-anchor="end" font-weight="600">Speedup</text>
+<text x="2738" y="25" text-anchor="end" font-weight="600">rxgraph</text>
+<text x="2738" y="50" text-anchor="end" font-weight="600">RSS Δ</text>
+<text x="2888" y="25" text-anchor="end" font-weight="600">petgraph</text>
+<text x="2888" y="50" text-anchor="end" font-weight="600">RSS Δ</text>
+<text x="3038" y="25" text-anchor="end" font-weight="600">rxgraph</text>
+<text x="3038" y="50" text-anchor="end" font-weight="600">max RSS</text>
+<text x="3188" y="25" text-anchor="end" font-weight="600">petgraph</text>
+<text x="3188" y="50" text-anchor="end" font-weight="600">max RSS</text>
+<text x="3328" y="38" text-anchor="end" font-weight="600">RSS ratio</text>
+<rect x="2330" y="62" width="140" height="50" fill="#e4f2e7"/>
+<rect x="2600" y="62" width="150" height="50" fill="#e4f2e7"/>
+<rect x="2900" y="62" width="150" height="50" fill="#e4f2e7"/>
+<text x="1698" y="94">10M branching sorted</text>
+<text x="2318" y="94" text-anchor="end">132ms</text>
+<text x="2458" y="94" text-anchor="end">80.8ms</text>
+<text x="2588" y="94" text-anchor="end">0.61×</text>
+<text x="2738" y="94" text-anchor="end">360 MB</text>
+<text x="2888" y="94" text-anchor="end">720 MB</text>
+<text x="3038" y="94" text-anchor="end">686 MB</text>
+<text x="3188" y="94" text-anchor="end">1.0 GB</text>
+<text x="3328" y="94" text-anchor="end">1.52×</text>
+<rect x="2330" y="112" width="140" height="50" fill="#e4f2e7"/>
+<rect x="2750" y="112" width="150" height="50" fill="#e4f2e7"/>
+<rect x="3050" y="112" width="150" height="50" fill="#e4f2e7"/>
+<text x="1698" y="144">10M branching shuffled</text>
+<text x="2318" y="144" text-anchor="end">818ms</text>
+<text x="2458" y="144" text-anchor="end">436ms</text>
+<text x="2588" y="144" text-anchor="end">0.53×</text>
+<text x="2738" y="144" text-anchor="end">760 MB</text>
+<text x="2888" y="144" text-anchor="end">720 MB</text>
+<text x="3038" y="144" text-anchor="end">1.1 GB</text>
+<text x="3188" y="144" text-anchor="end">1.0 GB</text>
+<text x="3328" y="144" text-anchor="end">0.96×</text>
+<rect x="2330" y="162" width="140" height="50" fill="#e4f2e7"/>
+<rect x="2600" y="162" width="150" height="50" fill="#e4f2e7"/>
+<rect x="2900" y="162" width="150" height="50" fill="#e4f2e7"/>
+<text x="1698" y="194">10M hub sorted</text>
+<text x="2318" y="194" text-anchor="end">75.5ms</text>
+<text x="2458" y="194" text-anchor="end">45.4ms</text>
+<text x="2588" y="194" text-anchor="end">0.60×</text>
+<text x="2738" y="194" text-anchor="end">200 MB</text>
+<text x="2888" y="194" text-anchor="end">400 MB</text>
+<text x="3038" y="194" text-anchor="end">366 MB</text>
+<text x="3188" y="194" text-anchor="end">566 MB</text>
+<text x="3328" y="194" text-anchor="end">1.55×</text>
+<rect x="2330" y="212" width="140" height="50" fill="#e4f2e7"/>
+<rect x="2750" y="212" width="150" height="50" fill="#e4f2e7"/>
+<rect x="3050" y="212" width="150" height="50" fill="#e4f2e7"/>
+<text x="1698" y="244">10M hub shuffled</text>
+<text x="2318" y="244" text-anchor="end">266ms</text>
+<text x="2458" y="244" text-anchor="end">208ms</text>
+<text x="2588" y="244" text-anchor="end">0.78×</text>
+<text x="2738" y="244" text-anchor="end">440 MB</text>
+<text x="2888" y="244" text-anchor="end">400 MB</text>
+<text x="3038" y="244" text-anchor="end">606 MB</text>
+<text x="3188" y="244" text-anchor="end">566 MB</text>
+<text x="3328" y="244" text-anchor="end">0.93×</text>
+<line x1="1686" y1="0" x2="3340" y2="0" stroke="#ddd"/>
+<line x1="1686" y1="62" x2="3340" y2="62" stroke="#ddd"/>
+<line x1="1686" y1="112" x2="3340" y2="112" stroke="#ddd"/>
+<line x1="1686" y1="162" x2="3340" y2="162" stroke="#ddd"/>
+<line x1="1686" y1="212" x2="3340" y2="212" stroke="#ddd"/>
+<line x1="1686" y1="262" x2="3340" y2="262" stroke="#ddd"/>
+<line x1="1686" y1="0" x2="1686" y2="262" stroke="#ddd"/>
+<line x1="2190" y1="0" x2="2190" y2="262" stroke="#ddd"/>
+<line x1="2330" y1="0" x2="2330" y2="262" stroke="#ddd"/>
+<line x1="2470" y1="0" x2="2470" y2="262" stroke="#ddd"/>
+<line x1="2600" y1="0" x2="2600" y2="262" stroke="#ddd"/>
+<line x1="2750" y1="0" x2="2750" y2="262" stroke="#ddd"/>
+<line x1="2900" y1="0" x2="2900" y2="262" stroke="#ddd"/>
+<line x1="3050" y1="0" x2="3050" y2="262" stroke="#ddd"/>
+<line x1="3200" y1="0" x2="3200" y2="262" stroke="#ddd"/>
+<line x1="3340" y1="0" x2="3340" y2="262" stroke="#ddd"/>
+</svg>

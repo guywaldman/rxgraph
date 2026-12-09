@@ -16,7 +16,7 @@ def plugin():
     return rxg
 
 
-@pytest.mark.parametrize("mode", ["arrow", "eager", "lazy"])
+@pytest.mark.parametrize("mode", ["arrow", "eager"])
 @pytest.mark.parametrize("parallel", [False, True])
 def test_compound_native_state_streams(mode, parallel, tmp_path):
     rxg = plugin()
@@ -84,8 +84,7 @@ def test_plugin_search_timeout(kernel, optimizations):
 
 
 @pytest.mark.parametrize("strategy", ["dfs", "bfs"])
-@pytest.mark.parametrize("evaluation", ["incremental", "lazy"])
-def test_target_optimizations_eager_and_stream(strategy, evaluation):
+def test_target_optimizations_eager_and_stream(strategy):
     graph = target_graph(plugin())
     kwargs = dict(
         start_nodes=[0],
@@ -97,7 +96,7 @@ def test_target_optimizations_eager_and_stream(strategy, evaluation):
     )
     baseline = graph.search(**kwargs)
     assert graph.search(**kwargs, optimizations={}).paths == baseline.paths
-    opts = {"evaluation": evaluation, "reverse": True, "release_expanded": True}
+    opts = {"reverse": True, "release_expanded": True}
     optimized = graph.search(**kwargs, optimizations=opts)
     assert optimized.paths == baseline.paths
     assert optimized.stats.evaluated_edges < baseline.stats.evaluated_edges
@@ -144,8 +143,7 @@ def test_target_optimizations_validate_and_reject_unsupported():
         graph.search(kernel="bench_legacy", optimizations={}, **kwargs)
 
 
-@pytest.mark.parametrize("evaluation", ["incremental", "lazy"])
-def test_memoizable_registered_kernel(evaluation):
+def test_memoizable_registered_kernel():
     graph = target_graph(plugin())
     kwargs = dict(
         start_nodes=[0],
@@ -154,7 +152,7 @@ def test_memoizable_registered_kernel(evaluation):
         parallel=False,
     )
     expected = graph.search(**kwargs).paths
-    opts = {"evaluation": evaluation, "reverse": True, "memo_capacity": 10}
+    opts = {"reverse": True, "memo_capacity": 10}
     assert graph.search(**kwargs, optimizations=opts).paths == expected
     with graph.search_batches(**kwargs, optimizations=opts, batch_size=1) as stream:
         assert [p for batch in stream for p in batch] == expected
@@ -209,10 +207,8 @@ def test_dual_registration_retains_typed_dispatch():
         assert [path for batch in stream for path in batch] == expected
 
 
-@pytest.mark.parametrize("mode", ["eager", "lazy"])
-@pytest.mark.parametrize("evaluation", ["incremental", "lazy"])
 @pytest.mark.parametrize("strategy", ["dfs", "bfs"])
-def test_file_backed_target_optimizations(mode, evaluation, strategy, tmp_path):
+def test_file_backed_target_optimizations(strategy, tmp_path):
     rxg = plugin()
     nodes = pl.DataFrame({"id": [0, 1]}, schema={"id": pl.UInt64})
     edges = pl.DataFrame(
@@ -222,7 +218,7 @@ def test_file_backed_target_optimizations(mode, evaluation, strategy, tmp_path):
     nodes.write_parquet(tmp_path / "nodes.parquet")
     edges.write_parquet(tmp_path / "edges.parquet")
     graph = rxg.Graph.from_parquet(
-        tmp_path / "nodes.parquet", tmp_path / "edges.parquet", payloads=mode
+        tmp_path / "nodes.parquet", tmp_path / "edges.parquet", payloads="eager"
     )
     kwargs = dict(
         start_nodes=[0],
@@ -231,15 +227,14 @@ def test_file_backed_target_optimizations(mode, evaluation, strategy, tmp_path):
         strategy=strategy,
     )
     expected = graph.search(**kwargs).paths
-    options = {"evaluation": evaluation, "reverse": True, "release_expanded": True}
+    options = {"reverse": True, "release_expanded": True}
     assert graph.search(**kwargs, optimizations=options).paths == expected
     with graph.search_batches(**kwargs, optimizations=options, batch_size=1) as stream:
         assert [path for batch in stream for path in batch] == expected
 
 
-@pytest.mark.parametrize("evaluation", ["incremental", "lazy"])
 @pytest.mark.parametrize("strategy", ["dfs", "bfs"])
-def test_typed_target_optimizations_prune(evaluation, strategy):
+def test_typed_target_optimizations_prune(strategy):
     graph = target_graph(plugin())
     kwargs = dict(
         start_nodes=[0],
@@ -249,7 +244,7 @@ def test_typed_target_optimizations_prune(evaluation, strategy):
         parallel=False,
     )
     baseline = graph.search(**kwargs)
-    options = {"evaluation": evaluation, "reverse": True, "release_expanded": True}
+    options = {"reverse": True, "release_expanded": True}
     result = graph.search(**kwargs, optimizations=options)
     assert result.paths == baseline.paths
     assert result.stats.evaluated_edges < baseline.stats.evaluated_edges

@@ -9,8 +9,8 @@ use anyhow::Result as AnyResult;
 use arrow::array::{ArrayRef, RecordBatch, UInt64Array};
 use native_fixture::{Budget, State};
 use rxgraph::{
-    Evaluation, Graph, GraphPath, NodeId, SearchOptions, TargetOptions, Transition,
-    TraversalStrategy, plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
+    Graph, GraphPath, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
 use serde_json::json;
@@ -165,7 +165,6 @@ fn run<const COUNT: bool, const AUDIT: bool>(
         stream.stats().evaluated_edges
     } else {
         let options = TargetOptions {
-            evaluation: Evaluation::Incremental,
             reverse: arm == 2,
             release_expanded: false,
         };

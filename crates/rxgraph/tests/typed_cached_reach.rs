@@ -17,8 +17,8 @@ use arrow::array::{RecordBatch, record_batch};
 use parquet::arrow::ArrowWriter;
 use rxgraph::plugin::TypedSource;
 use rxgraph::{
-    ArrowRow, Evaluation, Graph, NodeId, ReachIndex, ReachSpec, SearchOptions, SearchStats,
-    TargetOptions, Transition, TraversalStrategy, native,
+    ArrowRow, Graph, NodeId, ReachIndex, ReachSpec, SearchOptions, SearchStats, TargetOptions,
+    Transition, TraversalStrategy, native,
     plugin::{
         NativeBatchStream, OwnedGraphPath, ParquetPaths, PayloadField, TypedKernel,
         TypedPayloadCache, boxed_typed_run, build_typed_kernel,
@@ -220,7 +220,7 @@ fn collect_stream(
     Ok((paths, stats))
 }
 
-fn check_graph(graph: Arc<ColumnarGraph>, parquet: Option<ParquetPaths>) -> AnyResult<()> {
+fn check_graph(graph: Arc<ColumnarGraph>, _parquet: Option<ParquetPaths>) -> AnyResult<()> {
     let cache = TypedPayloadCache::default();
     let make = |prune| {
         build_typed_kernel(
@@ -228,11 +228,7 @@ fn check_graph(graph: Arc<ColumnarGraph>, parquet: Option<ParquetPaths>) -> AnyR
             &serde_json::json!({"prune": prune}),
         )
     };
-    let source = || {
-        parquet
-            .as_ref()
-            .map_or(TypedSource::Cached(&cache), TypedSource::Parquet)
-    };
+    let source = || TypedSource::Cached(&cache);
     let options = |optimizations| SearchOptions {
         optimizations,
         ..run()
@@ -253,21 +249,9 @@ fn check_graph(graph: Arc<ColumnarGraph>, parquet: Option<ParquetPaths>) -> AnyR
     let pruned = direct(true, None)?;
     assert_eq!(snapshot(&baseline.paths), snapshot(&pruned.paths));
     assert!(pruned.stats.evaluated_edges < baseline.stats.evaluated_edges);
-    if parquet.is_some() {
-        // Building derived data scans every node in the first lazy search;
-        // a later search reuses the cache instead of repeating that scan.
-        assert_eq!(baseline.stats.materialized_node_payloads, 6);
-        assert!(pruned.stats.materialized_node_payloads < 6);
-    }
     for options in [
         None,
         Some(TargetOptions {
-            evaluation: Evaluation::Incremental,
-            reverse: true,
-            release_expanded: true,
-        }),
-        Some(TargetOptions {
-            evaluation: Evaluation::Lazy,
             reverse: true,
             release_expanded: true,
         }),
@@ -391,7 +375,7 @@ fn registered_typed_kernel_reuses_index_for_eager_and_file_backed_searches() -> 
         paths.edges.clone(),
     )?);
     check_graph(file_eager, None)?;
-    let file_graph = Arc::new(Graph::from_parquet_topology(
+    let file_graph = Arc::new(Graph::from_parquet(
         paths.nodes.clone(),
         paths.edges.clone(),
     )?);

@@ -1,13 +1,13 @@
 use std::marker::PhantomData;
 use std::result::Result;
 
-use anyhow::{Context, Result as AnyResult};
+use anyhow::Result as AnyResult;
 
 use crate::{
     graph::{EdgeIndex, Graph, NodeIndex},
     traversal::{
         EdgeCtx, FirstResult, GraphPath, Kernel, SearchOptions, SearchResult, Transition,
-        engine::{self, Candidate, PathEntry, SearchAdapter},
+        engine::{self, Candidate, SearchAdapter},
         kernel::PayloadCache,
     },
 };
@@ -154,7 +154,7 @@ where
     }
 
     fn out_degree(&self, node: NodeIndex) -> AnyResult<usize> {
-        Ok(self.graph.repo.outgoing_slice(node).0.len())
+        Ok(self.graph.repo.out_degree(node))
     }
 
     fn for_each_range<F>(
@@ -197,32 +197,31 @@ where
 
     fn materialize(
         &self,
-        arena: &[PathEntry<Self::State>],
-        path: usize,
+        path: &super::engine::PathView<Self::State>,
         intermediate_states: bool,
     ) -> AnyResult<Self::Path> {
-        materialize_path(self.graph, arena, path, intermediate_states, &self.project)
+        materialize_path(path, intermediate_states, &self.project)
     }
 }
 
 pub(crate) fn materialize_path<S, O>(
-    graph: &Graph,
-    arena: &[PathEntry<S>],
-    path: usize,
+    path: &super::engine::PathView<S>,
     intermediate_states: bool,
     project: impl Fn(&S) -> AnyResult<O>,
 ) -> AnyResult<GraphPath<O>> {
-    let state = project(arena[path].state())?;
-    let mut states = intermediate_states.then(|| Vec::with_capacity(arena[path].depth + 1));
-    let (nodes, edges) = graph_path_ids(graph, arena, path, |entry| {
-        if let Some(states) = &mut states {
+    let state = project(path.state())?;
+    let (nodes, edges, states) = if intermediate_states {
+        let mut states = Vec::with_capacity(path.depth() + 1);
+        let (nodes, edges) = graph_path_ids(path, |entry| {
             states.push(project(entry.state())?);
-        }
-        Ok(())
-    })?;
-    if let Some(states) = &mut states {
+            Ok(())
+        })?;
         states.reverse();
-    }
+        (nodes, edges, Some(states))
+    } else {
+        let (nodes, edges) = graph_path_ids(path, |_| Ok(()))?;
+        (nodes, edges, None)
+    };
     Ok(GraphPath {
         nodes,
         edges,
@@ -232,25 +231,14 @@ pub(crate) fn materialize_path<S, O>(
 }
 
 pub(super) fn graph_path_ids<S>(
-    graph: &Graph,
-    arena: &[PathEntry<S>],
-    path: usize,
-    mut capture: impl FnMut(&PathEntry<S>) -> AnyResult<()>,
+    path: &super::engine::PathView<S>,
+    mut capture: impl FnMut(&super::engine::PathNodeView<S>) -> AnyResult<()>,
 ) -> AnyResult<(Vec<crate::NodeId>, Vec<crate::NodeId>)> {
-    engine::collect_path(arena, path, |entry| {
-        let node = graph
-            .repo
-            .external_node(entry.node)
-            .context("path references missing node")?;
-        let edge = entry
-            .incoming_edge
-            .map(|edge| {
-                graph
-                    .repo
-                    .external_edge(edge)
-                    .context("path references missing edge")
-            })
-            .transpose()?;
+    engine::collect_path(path, |entry| {
+        // Entries originate from a validated start or the graph's CSR, whose
+        // node and edge IDs are graph-local payload row positions.
+        let node = entry.node.into();
+        let edge = entry.incoming_edge.map(Into::into);
         capture(entry)?;
         Ok((node, edge))
     })
@@ -493,8 +481,6 @@ mod tests {
                 skipped_revisits: 1,
                 stopped_paths: 2,
                 max_depth: 2,
-                materialized_node_payloads: 0,
-                materialized_edge_payloads: 0,
                 ..SearchStats::default()
             }
         );
@@ -749,6 +735,41 @@ mod tests {
         assert_eq!(result.paths.len(), 1);
         assert_eq!(result.paths[0].nodes, vec![NodeId(0), NodeId(1), NodeId(2)]);
         assert_eq!(result.paths[0].edges, vec![NodeId(0), NodeId(1)]);
+    }
+
+    #[test]
+    fn materializes_original_ids_from_reordered_csr() {
+        let graph = graph();
+        for intermediate_states in [false, true] {
+            let result = graph
+                .search_with(
+                    0_u64,
+                    |cx| {
+                        if cx.edge_id() == NodeId(4) {
+                            assert_eq!(cx.src()?.string("kind")?.as_deref(), Some("mid"));
+                            assert_eq!(cx.dest()?.string("kind")?.as_deref(), Some("start"));
+                            assert_eq!(cx.edge()?.bool("ok")?, Some(true));
+                            Ok(Transition::Complete(cx.state() + 1))
+                        } else {
+                            Ok(Transition::Reject)
+                        }
+                    },
+                    SearchOptions {
+                        parallel: false,
+                        intermediate_states,
+                        ..SearchOptions::new([NodeId(1)])
+                    },
+                )
+                .unwrap();
+            let path = &result.paths[0];
+            assert_eq!(path.nodes, vec![NodeId(1), NodeId(0)]);
+            assert_eq!(path.edges, vec![NodeId(4)]);
+            assert_eq!(path.state, 1);
+            assert_eq!(
+                path.intermediate_states,
+                intermediate_states.then_some(vec![0, 1])
+            );
+        }
     }
 
     #[test]

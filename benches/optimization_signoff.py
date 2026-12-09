@@ -18,19 +18,16 @@ ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/release/examples/optimization_signoff"
 OUTPUT = ROOT / "benches/results/optimization-signoff.json"
 CASES = [
-    ("selective", "dfs", (0, 1, 2, 3, 4, 5)),
-    ("selective", "bfs", (0, 1, 2, 3, 4)),
-    ("state_rejection", "dfs", (0, 1, 2, 4, 6)),
+    ("selective", "dfs", (0, 1, 2, 3)),
+    ("selective", "bfs", (0, 1, 2)),
+    ("state_rejection", "dfs", (0, 1, 2, 3)),
     ("unknown", "dfs", (0, 1, 2)),
 ]
 ARMS = {
     0: "baseline",
     1: "refined",
     2: "refined_reverse",
-    3: "lazy",
-    4: "lazy_reverse",
-    5: "refined_reverse_shared_memo",
-    6: "lazy_reverse_shared_memo",
+    3: "refined_reverse_shared_memo",
 }
 
 
@@ -50,7 +47,6 @@ def main():
         "crates/rxgraph/examples/optimization_signoff.rs",
         "crates/rxgraph/src/traversal/kernel.rs",
         "crates/rxgraph/src/traversal/targets.rs",
-        "crates/rxgraph/src/traversal/lazy.rs",
         "crates/rxgraph/src/traversal/memo.rs",
         "crates/rxgraph/src/traversal/engine.rs",
         "crates/rxgraph/src/traversal/engine/cursor.rs",

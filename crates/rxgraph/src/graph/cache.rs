@@ -387,21 +387,4 @@ mod tests {
         );
         Ok(())
     }
-
-    #[test]
-    fn replacing_payloads_preserves_topology_cache() -> AnyResult<()> {
-        let mut graph = graph()?;
-        let cached = graph.cached("data-v1", || Ok(5_u32))?;
-        let invalid_nodes = record_batch!(("value", UInt64, [30]))?;
-        let edges = record_batch!(("cost", UInt64, [1]))?;
-        assert!(graph.set_payloads(invalid_nodes, edges.clone()).is_err());
-        let nodes = record_batch!(("value", UInt64, [30, 40]))?;
-        graph.set_payloads(nodes, edges)?;
-        assert!(Arc::ptr_eq(
-            &cached,
-            &graph.cached("data-v1", || Ok(6_u32))?
-        ));
-        assert_eq!(*graph.cached("data-v2", || Ok(6_u32))?, 6);
-        Ok(())
-    }
 }

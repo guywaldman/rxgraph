@@ -1,7 +1,7 @@
 use crate::{
-    Evaluation, GraphStorage as Graph, NodeId, NodeIndex, SearchOptions, SearchResult, SearchStats,
-    StateRow, TargetOptions, TraversalStrategy, Value,
-    plugin::{OwnedSearchResult, ParquetPaths, TypedPayloadCache, TypedSource},
+    GraphStorage as Graph, NodeId, NodeIndex, SearchOptions, SearchResult, SearchStats, StateRow,
+    TargetOptions, TraversalStrategy, Value,
+    plugin::{OwnedSearchResult, TypedPayloadCache, TypedSource},
     traversal::{try_build_kernel, try_build_typed_kernel},
 };
 use pyo3::{
@@ -9,7 +9,7 @@ use pyo3::{
     conversion::IntoPyObjectExt,
     exceptions::{PyRuntimeError, PyTimeoutError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyDict, PyList, PyString, PyType},
+    types::{PyAny, PyDict, PyInt, PyList, PyString, PyTuple, PyType},
 };
 use pyo3_arrow::{PyRecordBatch, PyTable};
 use rayon::ThreadPoolBuilder;
@@ -33,7 +33,83 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySearchStats>()?;
     m.add_class::<PySearchPath>()?;
     m.add_function(wrap_pyfunction!(rayon_thread_count, m)?)?;
+    m.add_function(wrap_pyfunction!(split_topology_edges, m)?)?;
     Ok(())
+}
+
+type SplitEdges<'py> = (
+    Bound<'py, PyList>,
+    Bound<'py, PyList>,
+    Option<Bound<'py, PyList>>,
+    Option<usize>,
+);
+
+// Plain tuple/int/dict inputs can be split without a Python loop. Other
+// inputs fall back to the Python parser to preserve their behavior.
+#[pyfunction(name = "_split_topology_edges")]
+fn split_topology_edges<'py>(
+    py: Python<'py>,
+    edges: &Bound<'py, PyList>,
+    copy_attrs: &Bound<'py, PyAny>,
+    node_count: Option<usize>,
+) -> PyResult<Option<SplitEdges<'py>>> {
+    let sources = PyList::empty(py);
+    let destinations = PyList::empty(py);
+    let mut payloads: Option<Bound<'py, PyList>> = None;
+    let mut highest = None;
+    for (index, edge) in edges.iter().enumerate() {
+        if !edge.is_exact_instance_of::<PyTuple>() {
+            return Ok(None);
+        }
+        let edge = edge.cast::<PyTuple>()?;
+        if edge.len() != 2 && edge.len() != 3 {
+            return Ok(None);
+        }
+        let attrs = if edge.len() == 3 {
+            let attrs = edge.get_item(2)?;
+            if !attrs.is_exact_instance_of::<PyDict>()
+                || attrs
+                    .cast::<PyDict>()?
+                    .iter()
+                    .any(|(key, _)| !key.is_exact_instance_of::<PyString>())
+            {
+                return Ok(None);
+            }
+            Some(attrs)
+        } else {
+            None
+        };
+        let src = edge.get_item(0)?;
+        let dest = edge.get_item(1)?;
+        if !src.is_exact_instance_of::<PyInt>() || !dest.is_exact_instance_of::<PyInt>() {
+            return Ok(None);
+        }
+        let (Ok(src_id), Ok(dest_id)) = (src.extract::<usize>(), dest.extract::<usize>()) else {
+            return Ok(None);
+        };
+        if node_count.is_some_and(|count| src_id >= count || dest_id >= count) {
+            return Ok(None);
+        }
+        let payload = match attrs {
+            Some(attrs) if attrs.is_truthy()? => Some(copy_attrs.call1((attrs, "edge"))?),
+            _ => None,
+        };
+        if payload.is_some() && payloads.is_none() {
+            let singleton = PyList::new(py, [py.None()])?;
+            payloads = Some(singleton.call_method1("__mul__", (index,))?.cast_into()?);
+        }
+        if let Some(payloads) = &payloads {
+            if let Some(payload) = payload {
+                payloads.append(payload)?;
+            } else {
+                payloads.append(py.None())?;
+            }
+        }
+        highest = Some(highest.map_or(src_id.max(dest_id), |n: usize| n.max(src_id).max(dest_id)));
+        sources.append(src)?;
+        destinations.append(dest)?;
+    }
+    Ok(Some((sources, destinations, payloads, highest)))
 }
 
 /// Declares a Python extension module that exposes one or more native kernels.
@@ -109,7 +185,7 @@ fn rayon_thread_count() -> usize {
 #[pyclass(name = "Graph", unsendable)]
 struct PyGraph {
     inner: Arc<Graph>,
-    parquet: Option<PyParquetPayloads>,
+    parquet: bool,
     typed_cache: TypedPayloadCache,
 }
 
@@ -184,26 +260,9 @@ impl PyEdgeIterator {
     }
 }
 
-#[derive(Clone)]
-struct PyParquetPayloads {
-    paths: ParquetPaths,
-    mode: PayloadMode,
-}
-
-#[derive(Clone, Copy)]
-enum PayloadMode {
-    Eager,
-    Lazy,
-}
-
 impl PyGraph {
     fn typed_source(&self) -> TypedSource<'_> {
-        match &self.parquet {
-            Some(parquet) if matches!(parquet.mode, PayloadMode::Lazy) => {
-                TypedSource::Parquet(&parquet.paths)
-            }
-            _ => TypedSource::Cached(&self.typed_cache),
-        }
+        TypedSource::Cached(&self.typed_cache)
     }
 }
 
@@ -236,7 +295,7 @@ impl PyGraph {
                 Graph::<()>::from_arrow(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
                     .map_err(to_py_value_err)?,
             ),
-            parquet: None,
+            parquet: false,
             typed_cache: TypedPayloadCache::default(),
         })
     }
@@ -249,20 +308,15 @@ impl PyGraph {
         edges: PathBuf,
         payloads: &str,
     ) -> PyResult<Self> {
-        let mode = parse_payload_mode(payloads)?;
-        let paths = ParquetPaths { nodes, edges };
-        let inner = match mode {
-            PayloadMode::Eager => {
-                Graph::<()>::from_parquet(paths.nodes.clone(), paths.edges.clone())
-            }
-            PayloadMode::Lazy => {
-                Graph::<()>::from_parquet_topology(paths.nodes.clone(), paths.edges.clone())
-            }
+        if payloads != "eager" {
+            return Err(PyValueError::new_err(format!(
+                "payloads must be 'eager', got {payloads:?}"
+            )));
         }
-        .map_err(to_py_value_err)?;
+        let inner = Graph::<()>::from_parquet(nodes, edges).map_err(to_py_value_err)?;
         Ok(Self {
             inner: Arc::new(inner),
-            parquet: Some(PyParquetPayloads { paths, mode }),
+            parquet: true,
             typed_cache: TypedPayloadCache::default(),
         })
     }
@@ -320,7 +374,7 @@ impl PyGraph {
                 .map_err(to_py_runtime_err)?;
             return PySearchResult::from_owned_result(py, result);
         }
-        if self.parquet.is_some() {
+        if self.parquet {
             return Err(PyValueError::new_err(format!(
                 "file-backed graph search requires a typed native kernel; {name:?} is not registered as typed"
             )));
@@ -390,7 +444,7 @@ impl PyGraph {
         {
             let run = SearchOptions { optimizations: typed_optimizations(optimizations)?, ..run };
             kernel.stream(graph, self.typed_source(), run)
-        } else if self.parquet.is_some() {
+        } else if self.parquet {
             return Err(PyValueError::new_err(format!(
                 "file-backed graph search requires a typed native kernel; {name:?} is not registered as typed"
             )));
@@ -529,23 +583,6 @@ impl PyGraph {
     fn edge_count(&self) -> usize {
         self.inner.edge_count()
     }
-
-    /// Replaces the payload tables in place, reusing the existing topology.
-    ///
-    /// Used by lazy graphs to have column-projected payload batches before a search.
-    /// This is only used for optimizations, for example in cases where nodes/edges contain many columns
-    /// and we want to lazily pull their payloads to reduce memory strain.
-    /// Each table must have one row per node/edge in internal-ID order.
-    fn set_payloads(&mut self, nodes: PyTable, edges: PyTable) -> PyResult<()> {
-        Arc::get_mut(&mut self.inner)
-            .ok_or_else(|| {
-                PyRuntimeError::new_err("cannot replace payloads while a search stream is open")
-            })?
-            .set_payloads(one_batch(nodes, "nodes")?, one_batch(edges, "edges")?)
-            .map_err(to_py_value_err)?;
-        self.typed_cache = TypedPayloadCache::default();
-        Ok(())
-    }
 }
 
 fn degrees_to_py(py: Python<'_>, graph: &Graph, values: Vec<usize>) -> PyResult<Py<PyAny>> {
@@ -666,18 +703,6 @@ struct PySearchStats {
     stopped_paths: usize,
     #[pyo3(get)]
     max_depth: usize,
-    #[pyo3(get)]
-    materialized_node_payloads: usize,
-    #[pyo3(get)]
-    materialized_edge_payloads: usize,
-    #[pyo3(get)]
-    lazy_payload_read_calls: usize,
-    #[pyo3(get)]
-    lazy_payload_requested_rows: usize,
-    #[pyo3(get)]
-    lazy_payload_selected_rows: usize,
-    #[pyo3(get)]
-    lazy_payload_row_groups: usize,
 }
 
 impl From<SearchStats> for PySearchStats {
@@ -692,12 +717,6 @@ impl From<SearchStats> for PySearchStats {
             skipped_revisits: stats.skipped_revisits,
             stopped_paths: stats.stopped_paths,
             max_depth: stats.max_depth,
-            materialized_node_payloads: stats.materialized_node_payloads,
-            materialized_edge_payloads: stats.materialized_edge_payloads,
-            lazy_payload_read_calls: stats.lazy_payload_read_calls,
-            lazy_payload_requested_rows: stats.lazy_payload_requested_rows,
-            lazy_payload_selected_rows: stats.lazy_payload_selected_rows,
-            lazy_payload_row_groups: stats.lazy_payload_row_groups,
         }
     }
 }
@@ -848,16 +867,6 @@ fn parse_strategy(strategy: &str) -> PyResult<TraversalStrategy> {
     }
 }
 
-fn parse_payload_mode(mode: &str) -> PyResult<PayloadMode> {
-    match mode {
-        "eager" => Ok(PayloadMode::Eager),
-        "lazy" => Ok(PayloadMode::Lazy),
-        other => Err(PyValueError::new_err(format!(
-            "payloads must be 'eager' or 'lazy', got {other:?}"
-        ))),
-    }
-}
-
 /// Converts a Python value (None/bool/int/float/str/list/dict) into a
 /// `serde_json::Value`.
 ///
@@ -961,20 +970,6 @@ fn parse_optimizations(
             .extract()
             .map_err(|_| PyTypeError::new_err("optimization keys must be strings"))?;
         match key.as_str() {
-            "evaluation" => {
-                let value: String = value.extract().map_err(|_| {
-                    PyTypeError::new_err("evaluation must be 'incremental' or 'lazy'")
-                })?;
-                options.evaluation = match value.as_str() {
-                    "incremental" => Evaluation::Incremental,
-                    "lazy" => Evaluation::Lazy,
-                    _ => {
-                        return Err(PyValueError::new_err(
-                            "evaluation must be 'incremental' or 'lazy'",
-                        ));
-                    }
-                };
-            }
             "memo_capacity" => {
                 if value.is_instance_of::<pyo3::types::PyBool>() {
                     return Err(PyTypeError::new_err(

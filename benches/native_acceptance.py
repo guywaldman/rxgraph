@@ -107,8 +107,6 @@ def measure(graph, kwargs, stream, runs):
         result_size=len(expected),
         evaluated_edges=stats.evaluated_edges,
         parallel_edges=stats.parallel_edges,
-        lazy_payload_read_calls=stats.lazy_payload_read_calls,
-        lazy_payload_selected_rows=stats.lazy_payload_selected_rows,
     )
 
 
@@ -128,7 +126,7 @@ def main():
             )
             nodes.write_parquet(node_path)
             edges.write_parquet(edge_path)
-            for mode in ("arrow", "eager", "lazy"):
+            for mode in ("arrow", "eager"):
                 for strategy in ("dfs", "bfs"):
                     graph = (
                         rxg.Graph(nodes, edges)

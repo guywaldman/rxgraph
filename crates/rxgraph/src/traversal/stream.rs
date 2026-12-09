@@ -4,7 +4,7 @@ use super::{
     algo::GraphSearchAdapter,
     engine::{
         RunConfig,
-        cursor::{Cursor, GraphCursor},
+        cursor::{GraphCursor, SerialCursor},
     },
     kernel::{Kernel, PayloadCache},
     native::{self, NativeSearchAdapter},
@@ -156,7 +156,6 @@ where
                 kernel: self.kernel.as_ref()?,
                 materialize: native::materialize_native,
                 materialize_target: native::materialize_native_target,
-                materialize_lazy: native::materialize_native_lazy,
             },
             self.batch_size,
         );
@@ -176,7 +175,6 @@ pub(crate) struct SearchCursor<S, C> {
 enum CursorMode<S, C> {
     Direct(GraphCursor<S, C>),
     Target(GraphCursor<super::targets::TargetState<S>, C>, bool),
-    Lazy(GraphCursor<super::lazy::LazyState<S>, C>, bool, bool),
 }
 
 impl<S: Clone, C> SearchCursor<S, C> {
@@ -184,17 +182,9 @@ impl<S: Clone, C> SearchCursor<S, C> {
         let preparation = options
             .filter(|o| o.reverse && run.max_paths != Some(0))
             .map(|_| run.clone());
-        let retain_history = run.intermediate_states;
         let cursor = match options {
             None => CursorMode::Direct(GraphCursor::new(run)?),
-            Some(options) if matches!(options.evaluation, super::Evaluation::Incremental) => {
-                CursorMode::Target(GraphCursor::new(run)?, options.release_expanded)
-            }
-            Some(options) => CursorMode::Lazy(
-                GraphCursor::new(run)?,
-                retain_history,
-                options.release_expanded,
-            ),
+            Some(options) => CursorMode::Target(GraphCursor::new(run)?, options.release_expanded),
         };
         Ok(Self {
             cursor,
@@ -207,7 +197,6 @@ impl<S: Clone, C> SearchCursor<S, C> {
         match &self.cursor {
             CursorMode::Direct(c) => c.stats(),
             CursorMode::Target(c, _) => c.stats(),
-            CursorMode::Lazy(c, ..) => c.stats(),
         }
     }
 
@@ -215,7 +204,6 @@ impl<S: Clone, C> SearchCursor<S, C> {
         match &mut self.cursor {
             CursorMode::Direct(c) => c.close(),
             CursorMode::Target(c, _) => c.close(),
-            CursorMode::Lazy(c, ..) => c.close(),
         }
         self.reverse = None;
         self.preparation = None;
@@ -250,15 +238,6 @@ impl<S: Clone, C> SearchCursor<S, C> {
                     },
                     size,
                 ),
-                CursorMode::Lazy(c, retain_history, release) => c.next_batch(
-                    &super::lazy::LazyAdapter {
-                        inner: adapter,
-                        reverse: self.reverse.as_ref(),
-                        retain_history: *retain_history,
-                        release_expanded: *release,
-                    },
-                    size,
-                ),
             }
         })();
         if result.is_err() || matches!(result, Ok(None)) {
@@ -281,13 +260,11 @@ pub struct NativeSearchStream<
     preparation: Option<RunConfig>,
     reverse: Option<super::targets::Reverse>,
     options: Option<super::TargetOptions>,
-    retain_history: bool,
 }
 
 enum NativeCursor<S> {
-    Direct(Cursor<S, ()>),
-    Target(Cursor<super::targets::TargetState<S>, ()>),
-    Lazy(Cursor<super::lazy::LazyState<S>, ()>),
+    Direct(SerialCursor<S, ()>),
+    Target(SerialCursor<super::targets::TargetState<S>, ()>),
 }
 impl<'s, K: native::Kernel, G: native::GraphStore<Node = K::Node, Edge = K::Edge>>
     NativeSearchStream<'s, K, G>
@@ -303,11 +280,9 @@ impl<'s, K: native::Kernel, G: native::GraphStore<Node = K::Node, Edge = K::Edge
         }
         let (run, optimizations) = run.start();
         let preparation = optimizations.filter(|o| o.reverse).map(|_| run.clone());
-        let retain_history = run.intermediate_states;
-        let cursor = match optimizations.map(|o| o.evaluation) {
-            None => NativeCursor::Direct(Cursor::new(run)?),
-            Some(super::Evaluation::Incremental) => NativeCursor::Target(Cursor::new(run)?),
-            Some(super::Evaluation::Lazy) => NativeCursor::Lazy(Cursor::new(run)?),
+        let cursor = match optimizations {
+            None => NativeCursor::Direct(SerialCursor::new(run)?),
+            Some(_) => NativeCursor::Target(SerialCursor::new(run)?),
         };
         Ok(Self {
             store,
@@ -317,21 +292,18 @@ impl<'s, K: native::Kernel, G: native::GraphStore<Node = K::Node, Edge = K::Edge
             preparation,
             reverse: None,
             options: optimizations,
-            retain_history,
         })
     }
     pub fn stats(&self) -> SearchStats {
         match &self.cursor {
-            NativeCursor::Direct(c) => c.stats,
-            NativeCursor::Target(c) => c.stats,
-            NativeCursor::Lazy(c) => c.stats,
+            NativeCursor::Direct(c) => c.stats(),
+            NativeCursor::Target(c) => c.stats(),
         }
     }
     pub fn close(&mut self) {
         match &mut self.cursor {
             NativeCursor::Direct(c) => c.close(),
             NativeCursor::Target(c) => c.close(),
-            NativeCursor::Lazy(c) => c.close(),
         }
         self.reverse = None;
         self.preparation = None;
@@ -351,7 +323,6 @@ where
             kernel: &self.kernel,
             materialize: native::materialize_native::<G, K::State>,
             materialize_target: native::materialize_native_target::<G, K::State>,
-            materialize_lazy: native::materialize_native_lazy::<G, K::State>,
         };
         if let Some(run) = self.preparation.take() {
             match super::targets::build_reverse_for(&adapter, &run, true) {
@@ -369,15 +340,6 @@ where
                     inner: adapter,
                     reverse: self.reverse.as_ref(),
                     release: self.options.unwrap().release_expanded,
-                },
-                self.batch_size,
-            ),
-            NativeCursor::Lazy(cursor) => cursor.next_batch(
-                &super::lazy::LazyAdapter {
-                    inner: adapter,
-                    reverse: self.reverse.as_ref(),
-                    retain_history: self.retain_history,
-                    release_expanded: self.options.unwrap().release_expanded,
                 },
                 self.batch_size,
             ),
@@ -462,7 +424,7 @@ where
     }))
 }
 
-// Dropping the concrete session releases graph ownership and lazy caches on close,
+// Dropping the concrete session releases graph ownership and caches on close,
 // exhaustion, or error, even if a Rust caller retains the boxed stream itself.
 pub(crate) fn managed<S: NativeBatchStream + 'static>(stream: S) -> Box<dyn NativeBatchStream> {
     struct Managed<S: NativeBatchStream> {

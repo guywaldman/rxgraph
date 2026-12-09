@@ -135,7 +135,7 @@ def test_removing_node_preserves_existing_stream_snapshot():
     assert graph.search(**options).paths == []
 
 
-@pytest.mark.parametrize("source", ["table", "lazy", "parquet"])
+@pytest.mark.parametrize("source", ["table", "parquet"])
 def test_table_backed_graph_is_not_mutable(source, tmp_path):
     nodes = pl.DataFrame({"id": [0, 1]}, schema={"id": pl.UInt64})
     edges = pl.DataFrame(
@@ -144,8 +144,6 @@ def test_table_backed_graph_is_not_mutable(source, tmp_path):
     )
     if source == "table":
         graph = rxg.Graph(nodes, edges)
-    elif source == "lazy":
-        graph = rxg.Graph.from_lazy(nodes.lazy(), edges.lazy())
     else:
         nodes.write_parquet(tmp_path / "nodes.parquet")
         edges.write_parquet(tmp_path / "edges.parquet")

@@ -37,11 +37,7 @@ fn main() -> Result<()> {
                             TypedSource::Cached(case.cache),
                             case.run.clone(),
                         )?,
-                        _ => case.typed.stream(
-                            Arc::clone(case.graph),
-                            TypedSource::Parquet(case.paths),
-                            case.run.clone(),
-                        )?,
+                        _ => unreachable!(),
                     };
                     while let Some(batch) = stream.next_batch(size)? {
                         if first.is_none() {

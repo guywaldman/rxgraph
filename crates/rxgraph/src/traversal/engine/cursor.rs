@@ -1,67 +1,23 @@
 //! Resumable traversal state. Adapters are borrowed only while advancing a cursor.
 use super::*;
+mod dfs_stack;
+use dfs_stack::DfsStack;
 
 const WORK_QUANTUM: usize = 8192;
 const DFS_SCAN_DEPTH: usize = 24;
 
 pub(crate) struct Cursor<S, C> {
     cfg: RunConfig,
-    arena: Vec<PathEntry<S>>,
+    dfs: DfsStack<S>,
     frames: Vec<DfsFrame>,
     pending_dfs: Option<NodeIndex>,
-    frontier: VecDeque<usize>,
-    bfs_slots: BfsSlots,
-    bfs_edge: usize,
-    bfs_count: Option<usize>,
-    bfs_prefetched: usize,
     progress: Option<Progress>,
     next_start: usize,
-    visits: Option<SparseVisits>,
     cache: Option<C>,
     emitted: usize,
     initialized: bool,
     done: bool,
     pub(crate) stats: SearchStats,
-}
-
-/// The frontier and each child entry hold one reference to a path slot.
-/// Released slots form a freelist through their former parent links.
-#[derive(Default)]
-struct BfsSlots {
-    owners: Vec<usize>,
-    free: Option<usize>,
-}
-
-impl BfsSlots {
-    fn insert<S>(&mut self, arena: &mut Vec<PathEntry<S>>, entry: PathEntry<S>) -> usize {
-        let parent = entry.parent.expect("BFS continuation has a parent");
-        self.owners[parent] += 1;
-        if let Some(slot) = self.free {
-            self.free = arena[slot].parent;
-            arena[slot] = entry;
-            self.owners[slot] = 1;
-            slot
-        } else {
-            let slot = arena.len();
-            arena.push(entry);
-            self.owners.push(1);
-            slot
-        }
-    }
-
-    fn release<S>(&mut self, arena: &mut [PathEntry<S>], mut path: usize) {
-        loop {
-            self.owners[path] -= 1;
-            if self.owners[path] != 0 {
-                break;
-            }
-            arena[path].state = None;
-            let parent = std::mem::replace(&mut arena[path].parent, self.free);
-            self.free = Some(path);
-            let Some(parent) = parent else { break };
-            path = parent;
-        }
-    }
 }
 
 impl<S: Clone, C> Cursor<S, C> {
@@ -72,17 +28,11 @@ impl<S: Clone, C> Cursor<S, C> {
         let progress = Some(Progress::new(run.progress));
         Ok(Self {
             cfg: run,
-            arena: Vec::new(),
+            dfs: DfsStack::default(),
             frames: Vec::new(),
             pending_dfs: None,
-            frontier: VecDeque::new(),
-            bfs_slots: BfsSlots::default(),
-            bfs_edge: 0,
-            bfs_count: None,
-            bfs_prefetched: 0,
             progress,
             next_start: 0,
-            visits: None,
             cache: None,
             emitted: 0,
             initialized: false,
@@ -95,12 +45,9 @@ impl<S: Clone, C> Cursor<S, C> {
             progress.finish(&self.stats);
         }
         self.done = true;
-        self.arena = Vec::new();
+        self.dfs = DfsStack::default();
         self.frames = Vec::new();
         self.pending_dfs = None;
-        self.frontier = VecDeque::new();
-        self.bfs_slots = BfsSlots::default();
-        self.visits = None;
         self.cache = None;
         self.cfg.start_nodes = Vec::new();
     }
@@ -114,13 +61,6 @@ impl<S: Clone, C> Cursor<S, C> {
             self.done = true;
             return Ok(());
         }
-        if matches!(self.cfg.strategy, TraversalStrategy::BreadthFirst) {
-            let (arena, frontier, stats) = initial_arena(adapter, &self.cfg)?;
-            self.bfs_slots.owners = vec![1; arena.len()];
-            self.arena = arena;
-            self.frontier = frontier;
-            self.stats = stats;
-        }
         Ok(())
     }
     fn start<A: SearchAdapter<State = S, Cache = C>>(&mut self, adapter: &A) -> Result<bool> {
@@ -131,14 +71,13 @@ impl<S: Clone, C> Cursor<S, C> {
             .resolve_node(*external)?
             .with_context(|| format!("unknown start node {external}"))?;
         self.next_start += 1;
-        self.arena.push(PathEntry {
-            node,
-            incoming_edge: None,
-            parent: None,
-            depth: 0,
-            state: Some(adapter.initial_state(node)?),
-            visits: VisitFingerprint::for_node(node),
-        });
+        self.dfs.push(
+            DfsStep {
+                node,
+                incoming_edge: None,
+            },
+            adapter.initial_state(node)?,
+        );
         if self.cfg.max_depth > 0 {
             adapter.prefetch_outgoing(&[node])?;
         }
@@ -159,28 +98,17 @@ impl<S: Clone, C> Cursor<S, C> {
         &mut self,
         adapter: &A,
         limit: usize,
-    ) -> Result<Vec<A::Path>> {
+        paths: &mut Vec<A::Path>,
+    ) -> Result<()> {
         let deadline = self.cfg.deadline;
         deadline.check()?;
         self.initialize(adapter)?;
         let limit = self.batch_limit(limit);
-        let paths = if self.done {
-            Vec::new()
-        } else {
-            // Specialize once per work chunk to keep timeout checks out of untimed edge loops.
-            match (self.cfg.strategy, deadline.enabled()) {
-                (TraversalStrategy::DepthFirst, false) => {
-                    self.advance_dfs::<_, false>(adapter, limit)?
-                }
-                (TraversalStrategy::DepthFirst, true) => {
-                    self.advance_dfs::<_, true>(adapter, limit)?
-                }
-                (TraversalStrategy::BreadthFirst, false) => {
-                    self.advance_bfs::<_, false>(adapter, limit, WORK_QUANTUM)?
-                }
-                (TraversalStrategy::BreadthFirst, true) => {
-                    self.advance_bfs::<_, true>(adapter, limit, WORK_QUANTUM)?
-                }
+        if !self.done {
+            if deadline.enabled() {
+                self.advance_dfs::<_, true>(adapter, limit, paths)?;
+            } else {
+                self.advance_dfs::<_, false>(adapter, limit, paths)?;
             }
         };
         deadline.check()?;
@@ -190,7 +118,7 @@ impl<S: Clone, C> Cursor<S, C> {
         if let Some(progress) = &mut self.progress {
             progress.tick(&self.stats);
         }
-        Ok(paths)
+        Ok(())
     }
     fn at_limit(&self) -> bool {
         self.cfg.max_paths.is_some_and(|n| self.emitted >= n)
@@ -200,53 +128,16 @@ impl<S: Clone, C> Cursor<S, C> {
             requested.min(max.saturating_sub(self.emitted))
         })
     }
-    fn accept<A: SearchAdapter<State = S, Cache = C>, const BFS: bool>(
-        &mut self,
-        adapter: &A,
-        parent: usize,
-        edge: EdgeEval<S>,
-        paths: &mut Vec<A::Path>,
-    ) -> Result<Option<usize>> {
-        let depth = self.arena[parent].depth + 1;
-        self.stats.accepted_edges += 1;
-        self.stats.path_entries += 1;
-        self.stats.max_depth = self.stats.max_depth.max(depth);
-        let action = edge.action;
-        let continue_path = action != Action::Complete && depth < self.cfg.max_depth;
-        if !continue_path && !action.emits() {
-            return Ok(None);
-        }
-        let entry = child_entry(&self.arena, parent, edge);
-        let child = if BFS && continue_path {
-            self.bfs_slots.insert(&mut self.arena, entry)
-        } else {
-            let child = self.arena.len();
-            self.arena.push(entry);
-            child
-        };
-        if action.emits() {
-            paths.push(adapter.materialize(&self.arena, child, self.cfg.intermediate_states)?);
-            self.emitted += 1;
-            if action == Action::Complete {
-                self.stats.stopped_paths += 1;
-            }
-        }
-        if continue_path {
-            Ok(Some(child))
-        } else {
-            self.arena.pop();
-            Ok(None)
-        }
-    }
     fn advance_dfs<A: SearchAdapter<State = S, Cache = C>, const TIMED: bool>(
         &mut self,
         adapter: &A,
         limit: usize,
-    ) -> Result<Vec<A::Path>> {
-        let mut paths = Vec::new();
+        paths: &mut Vec<A::Path>,
+    ) -> Result<()> {
+        let end_count = paths.len().saturating_add(limit);
         let mut work = 0;
         let mut checkpoint = if TIMED { 1 } else { WORK_QUANTUM };
-        while work < WORK_QUANTUM && paths.len() < limit {
+        while work < WORK_QUANTUM && paths.len() < end_count {
             if TIMED && work == checkpoint {
                 self.cfg.deadline.check()?;
                 checkpoint = WORK_QUANTUM.min(work + Deadline::POLL_INTERVAL);
@@ -260,93 +151,87 @@ impl<S: Clone, C> Cursor<S, C> {
                 self.frames.last_mut().expect("active frame").edge_count =
                     adapter.out_degree(node)?;
             }
-            let parent = self.arena.len() - 1;
             let frame = self.frames.last().expect("active frame");
             if frame.next_edge == frame.edge_count {
                 self.frames.pop();
-                let entry = self.arena.pop().expect("active entry");
-                if let Some(visits) = &mut self.visits {
-                    visits.decrement(entry.node);
-                    if self.arena.len() <= DFS_SCAN_DEPTH / 2 {
-                        self.visits = None;
-                    }
-                }
+                self.dfs.pop();
                 work += 1;
                 continue;
             }
             let start = frame.next_edge;
             let end = frame.edge_count.min(start + (checkpoint - work));
-            let node = self.arena[parent].node;
+            let node = self.dfs.steps.last().expect("active step").node;
             let mut accepted = None;
             let mut consumed = 0;
             adapter.for_each_range(node, start, end, |edge, dest| {
                 consumed += 1;
-                let can_visit = match &self.visits {
-                    Some(visits) => visits.count(dest) < self.cfg.max_visits_per_node,
-                    None => {
-                        can_visit_arena(&self.arena, parent, dest, self.cfg.max_visits_per_node)
-                    }
-                };
-                if !can_visit
-                    || match self.cfg.max_visits_per_cycle {
-                        Some(limit) => exceeds_cycle_limit(
-                            &self.arena,
-                            parent,
-                            edge,
-                            dest,
-                            limit,
-                            self.cfg.deadline,
-                        )?,
-                        None => false,
-                    }
+                if !self.dfs.can_visit(dest, self.cfg.max_visits_per_node) {
+                    self.stats.skipped_revisits += 1;
+                    return Ok(true);
+                }
+                if let Some(limit) = self.cfg.max_visits_per_cycle
+                    && self.dfs.might_have_visited(dest)
+                    && exceeds_cycle_limit_view(
+                        &PathView::Dfs {
+                            steps: &self.dfs.steps,
+                            states: &self.dfs.states,
+                            terminal: None,
+                        },
+                        edge,
+                        dest,
+                        limit,
+                        self.cfg.deadline,
+                    )?
                 {
                     self.stats.skipped_revisits += 1;
                     return Ok(true);
                 }
                 self.stats.evaluated_edges += 1;
+                let depth = self.dfs.steps.len();
                 let Some((state, action)) = adapter.eval_edge(
                     Candidate {
                         src: node,
                         edge,
                         dest,
-                        depth: self.arena[parent].depth + 1,
+                        depth,
                     },
-                    self.arena[parent].state(),
+                    self.dfs.states.last().expect("active state"),
                     self.cache.as_ref().expect("initialized cache"),
                 )?
                 else {
                     self.stats.rejected_edges += 1;
                     return Ok(true);
                 };
-                accepted = self.accept::<_, false>(
-                    adapter,
-                    parent,
-                    EdgeEval {
-                        edge,
-                        dest,
-                        state,
-                        action,
-                    },
-                    &mut paths,
-                )?;
-                Ok(accepted.is_none() && paths.len() < limit)
+                self.stats.accepted_edges += 1;
+                self.stats.path_entries += 1;
+                self.stats.max_depth = self.stats.max_depth.max(depth);
+                let continue_path = action != Action::Complete && depth < self.cfg.max_depth;
+                let step = DfsStep {
+                    node: dest,
+                    incoming_edge: Some(edge),
+                };
+                if action.emits() {
+                    let view = PathView::Dfs {
+                        steps: &self.dfs.steps,
+                        states: &self.dfs.states,
+                        terminal: Some((&step, &state)),
+                    };
+                    paths.push(adapter.materialize(&view, self.cfg.intermediate_states)?);
+                    self.emitted += 1;
+                    if action == Action::Complete {
+                        self.stats.stopped_paths += 1;
+                    }
+                }
+                if continue_path {
+                    self.dfs.push(step, state);
+                    accepted = Some(dest);
+                }
+                Ok(accepted.is_none() && paths.len() < end_count)
             })?;
             work += consumed;
             self.frames.last_mut().expect("active frame").next_edge += consumed;
-            if let Some(child) = accepted {
-                let dest = self.arena[child].node;
-                if let Some(visits) = &mut self.visits {
-                    visits.increment(dest);
-                } else if self.arena.len() > DFS_SCAN_DEPTH {
-                    // Shallow searches use the path fingerprint and skip the map entirely.
-                    // Track only active ancestors once scanning paths becomes expensive.
-                    let mut visits = SparseVisits::default();
-                    for entry in &self.arena {
-                        visits.increment(entry.node);
-                    }
-                    self.visits = Some(visits);
-                }
-                let edge_count = if paths.len() >= limit {
+            if let Some(dest) = accepted {
+                let edge_count = if paths.len() >= end_count {
                     self.pending_dfs = Some(dest);
                     0
                 } else {
@@ -359,92 +244,64 @@ impl<S: Clone, C> Cursor<S, C> {
                 });
             }
         }
-        Ok(paths)
+        Ok(())
     }
-    fn advance_bfs<A: SearchAdapter<State = S, Cache = C>, const TIMED: bool>(
+}
+
+/// Chooses storage once while keeping native streams independent of Send/Sync.
+pub(crate) enum SerialCursor<S, C> {
+    Bfs(CompactBfs<S, C>),
+    Dfs(Cursor<S, C>),
+}
+impl<S: Clone, C> SerialCursor<S, C> {
+    pub(crate) fn new(run: RunConfig) -> Result<Self> {
+        match run.strategy {
+            TraversalStrategy::BreadthFirst => Ok(Self::Bfs(CompactBfs::new(run)?)),
+            TraversalStrategy::DepthFirst => Ok(Self::Dfs(Cursor::new(run)?)),
+        }
+    }
+    pub(crate) fn stats(&self) -> SearchStats {
+        match self {
+            Self::Bfs(c) => c.stats,
+            Self::Dfs(c) => c.stats,
+        }
+    }
+    pub(crate) fn close(&mut self) {
+        match self {
+            Self::Bfs(c) => c.close(),
+            Self::Dfs(c) => c.close(),
+        }
+    }
+    fn done(&self) -> bool {
+        match self {
+            Self::Bfs(c) => c.done,
+            Self::Dfs(c) => c.done,
+        }
+    }
+    fn advance<A: SearchAdapter<State = S, Cache = C>>(
         &mut self,
         adapter: &A,
-        limit: usize,
-        work_limit: usize,
-    ) -> Result<Vec<A::Path>> {
-        let mut paths = Vec::new();
-        let mut work = 0;
-        let mut checkpoint = if TIMED { 1 } else { work_limit };
-        let prefetches = adapter.prefetches_outgoing();
-        while work < work_limit && paths.len() < limit {
-            if TIMED && work == checkpoint {
-                self.cfg.deadline.check()?;
-                checkpoint = work_limit.min(work + Deadline::POLL_INTERVAL);
-            }
-            let Some(&parent) = self.frontier.front() else {
-                self.done = true;
-                break;
-            };
-            if self.bfs_prefetched == 0 {
-                let depth = self.arena[parent].depth;
-                // A BFS frontier has no shallower entries after this one.
-                if depth >= self.cfg.max_depth {
-                    self.done = true;
-                    break;
-                }
-                if prefetches {
-                    let nodes = self
-                        .frontier
-                        .iter()
-                        .take(work_limit)
-                        .take_while(|&&p| self.arena[p].depth == depth)
-                        .map(|&p| self.arena[p].node)
-                        .collect::<Vec<_>>();
-                    self.bfs_prefetched = nodes.len();
-                    adapter.prefetch_outgoing(&nodes)?;
-                }
-            }
-            let node = self.arena[parent].node;
-            let count = match self.bfs_count {
-                Some(count) => count,
-                None => {
-                    let count = adapter.out_degree(node)?;
-                    self.bfs_count = Some(count);
-                    count
-                }
-            };
-            if self.bfs_edge == count {
-                self.frontier.pop_front();
-                if !self.cfg.intermediate_states && adapter.can_release_expanded_states() {
-                    self.arena[parent].state = None;
-                }
-                self.bfs_slots.release(&mut self.arena, parent);
-                self.bfs_edge = 0;
-                self.bfs_count = None;
-                self.bfs_prefetched -= usize::from(prefetches);
-                work += 1;
-                continue;
-            }
-            let end = count.min(self.bfs_edge + (checkpoint - work));
-            let mut consumed = 0;
-            adapter.for_each_range(node, self.bfs_edge, end, |edge, dest| {
-                consumed += 1;
-                let edge = eval_arena_edge(
-                    adapter,
-                    &self.arena,
-                    parent,
-                    (edge, dest),
-                    &self.cfg,
-                    &mut self.stats,
-                    self.cache.as_ref().expect("initialized cache"),
-                )?;
-                if let Some(edge) = edge
-                    && let Some(child) =
-                        self.accept::<_, true>(adapter, parent, edge, &mut paths)?
-                {
-                    self.frontier.push_back(child);
-                }
-                Ok(paths.len() < limit)
-            })?;
-            work += consumed;
-            self.bfs_edge += consumed;
+        size: usize,
+        paths: &mut Vec<A::Path>,
+    ) -> Result<()> {
+        match self {
+            Self::Bfs(c) => c.advance_chunk(adapter, size, paths),
+            Self::Dfs(c) => c.advance(adapter, size, paths),
         }
-        Ok(paths)
+    }
+    pub(crate) fn drain<A: SearchAdapter<State = S, Cache = C>>(
+        &mut self,
+        adapter: &A,
+        paths: &mut Vec<A::Path>,
+    ) -> Result<()> {
+        let result = (|| {
+            while !self.done() {
+                self.advance(adapter, usize::MAX, paths)?;
+            }
+            Ok(())
+        })();
+        self.close();
+        result
     }
     pub(crate) fn next_batch<A: SearchAdapter<State = S, Cache = C>>(
         &mut self,
@@ -457,21 +314,25 @@ impl<S: Clone, C> Cursor<S, C> {
         }
         let result = (|| {
             loop {
-                if self.done {
+                if self.done() {
                     return Ok(None);
                 }
-                let paths = self.advance(adapter, size)?;
+                let mut paths = Vec::new();
+                self.advance(adapter, size, &mut paths)?;
                 if !paths.is_empty() {
                     return Ok(Some(paths));
                 }
             }
         })();
-        if result.is_err() || self.done {
+        if result.is_err() || self.done() {
             self.close();
         }
         result
     }
 }
 
+mod compact_bfs;
+pub(crate) use compact_bfs::CompactBfs;
+use compact_bfs::{Active, eval_compact_edge};
 mod parallel;
 pub(crate) use parallel::GraphCursor;

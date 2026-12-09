@@ -24,7 +24,7 @@ use rxgraph::plugin::TypedSource;
 use rxgraph::{
     ArrowRow, ArrowStruct, Graph, NodeId, SearchOptions, StateRow, TraversalStrategy, Value,
     native,
-    plugin::{ParquetPaths, PayloadField, TypedKernel},
+    plugin::{PayloadField, TypedKernel},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -508,25 +508,11 @@ fn typed_kernel_decodes_compound_parquet_payloads() -> AnyResult<()> {
         run_opts(),
     )?;
 
-    let lazy_graph = Graph::from_parquet_topology(nodes_path.clone(), edges_path.clone())?;
-    let lazy = rxgraph::plugin::boxed_typed_run(CompoundBudget).run(
-        &lazy_graph,
-        TypedSource::Parquet(&ParquetPaths {
-            nodes: nodes_path.clone(),
-            edges: edges_path.clone(),
-        }),
-        run_opts(),
-    )?;
-
     let _ = std::fs::remove_file(nodes_path);
     let _ = std::fs::remove_file(edges_path);
 
     assert_eq!(eager.paths.len(), 1);
-    assert_eq!(lazy.paths.len(), 1);
-    assert_eq!(eager.paths[0].nodes, lazy.paths[0].nodes);
-    assert_eq!(eager.paths[0].edges, lazy.paths[0].edges);
     assert_eq!(spent(&eager.paths[0].state), 9);
-    assert_eq!(spent(&lazy.paths[0].state), 9);
     Ok(())
 }
 

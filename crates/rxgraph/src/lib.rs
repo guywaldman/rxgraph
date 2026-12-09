@@ -1,7 +1,6 @@
 //! High-performance directed graphs and stateful traversal.
 //!
-//! Build a typed graph with [`Graph::from_parts`] or
-//! [`Graph::from_parquet_lazy`] and search it with a [`Kernel`].
+//! Build a typed graph with [`Graph::from_parts`] and search it with a [`Kernel`].
 //! Columnar graphs support registered and Rust columnar kernels.
 
 mod arrow;
@@ -38,8 +37,8 @@ pub type Graph<N = (), E = ()> =
 pub type ColumnarGraph = GraphStorage<()>;
 pub use traversal::native::{EdgeCtx, ImplicitGraph, Kernel, StartCtx, TargetCtx};
 pub use traversal::{
-    ArrowList, ArrowRow, ArrowStruct, Evaluation, FirstResult, GraphPath, SearchOptions,
-    SearchResult, SearchStats, SearchTimeout, TargetOptions, Transition, TraversalStrategy, native,
+    ArrowList, ArrowRow, ArrowStruct, FirstResult, GraphPath, SearchOptions, SearchResult,
+    SearchStats, SearchTimeout, TargetOptions, Transition, TraversalStrategy, native,
 };
 pub use value::{StateRow, Value};
 

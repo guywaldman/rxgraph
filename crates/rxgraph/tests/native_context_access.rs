@@ -5,7 +5,7 @@ use std::result::Result;
 use anyhow::{Context, Result as AnyResult, ensure};
 use arrow::array::record_batch;
 use rxgraph::{
-    Evaluation, Graph, NodeId, SearchOptions, TargetOptions, Transition, native,
+    Graph, NodeId, SearchOptions, TargetOptions, Transition, native,
     plugin::ColumnarEdgeCtx as EdgeCtx, plugin::ColumnarKernel as Kernel,
     plugin::ColumnarTargetCtx as TargetCtx,
 };
@@ -141,30 +141,27 @@ fn check_native<G: native::GraphStore<Node = u64, Edge = u64>>(
         .flatten()
         .collect::<Vec<_>>();
     assert_eq!(streamed, baseline.paths);
-    for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let options = TargetOptions {
-            evaluation,
-            reverse: true,
-            release_expanded: true,
-        };
-        let actual = native::search(
-            store,
-            kernel.clone(),
-            run.clone().with_optimizations(options),
-        )?;
-        assert_eq!(actual.paths, baseline.paths);
-        let paths = native::search_batches(
-            store,
-            kernel.clone(),
-            run.clone().with_optimizations(options),
-            1,
-        )?
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-        assert_eq!(paths, baseline.paths);
-    }
+    let options = TargetOptions {
+        reverse: true,
+        release_expanded: true,
+    };
+    let actual = native::search(
+        store,
+        kernel.clone(),
+        run.clone().with_optimizations(options),
+    )?;
+    assert_eq!(actual.paths, baseline.paths);
+    let paths = native::search_batches(
+        store,
+        kernel.clone(),
+        run.clone().with_optimizations(options),
+        1,
+    )?
+    .collect::<Result<Vec<_>, _>>()?
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    assert_eq!(paths, baseline.paths);
     Ok(())
 }
 
@@ -251,21 +248,18 @@ fn untyped_kernels_access_arbitrary_rows_in_search_and_stream() -> AnyResult<()>
         .flatten()
         .collect::<Vec<_>>();
     assert_eq!(streamed, baseline.paths);
-    for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let options = TargetOptions {
-            evaluation,
-            reverse: true,
-            release_expanded: true,
-        };
-        let result = graph.search(UntypedAccess, run.clone().with_optimizations(options))?;
-        assert_eq!(result.paths, baseline.paths);
-        let paths = graph
-            .search_batches(UntypedAccess, run.clone().with_optimizations(options), 1)?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        assert_eq!(paths, baseline.paths);
-    }
+    let options = TargetOptions {
+        reverse: true,
+        release_expanded: true,
+    };
+    let result = graph.search(UntypedAccess, run.clone().with_optimizations(options))?;
+    assert_eq!(result.paths, baseline.paths);
+    let paths = graph
+        .search_batches(UntypedAccess, run.clone().with_optimizations(options), 1)?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    assert_eq!(paths, baseline.paths);
     Ok(())
 }

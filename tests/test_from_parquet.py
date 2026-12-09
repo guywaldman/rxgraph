@@ -53,24 +53,9 @@ def test_from_parquet_eager_is_default(tmp_path) -> None:
     ]
 
 
-def test_from_parquet_lazy_matches_eager_and_decodes_touched_rows(tmp_path) -> None:
+def test_lazy_parquet_payloads_are_rejected(tmp_path) -> None:
+    import pytest
+
     nodes, edges = _write_tables(tmp_path)
-    eager = rxg.Graph.from_parquet(nodes, edges, payloads="eager")
-    lazy = rxg.Graph.from_parquet(nodes, edges, payloads="lazy")
-
-    eager_result = _search(eager)
-    lazy_result = _search(lazy)
-
-    assert [p.nodes for p in lazy_result.paths] == [p.nodes for p in eager_result.paths]
-    assert lazy_result.paths[0].state == {"spent": 2}
-    assert lazy_result.stats.materialized_node_payloads < lazy.node_count
-    assert lazy_result.stats.materialized_edge_payloads < lazy.edge_count
-    assert lazy_result.stats.lazy_payload_read_calls > 0
-    assert (
-        lazy_result.stats.lazy_payload_requested_rows
-        >= lazy_result.stats.materialized_edge_payloads
-    )
-    assert (
-        lazy_result.stats.lazy_payload_selected_rows
-        >= lazy_result.stats.lazy_payload_requested_rows
-    )
+    with pytest.raises(ValueError, match="payloads must be 'eager'"):
+        rxg.Graph.from_parquet(nodes, edges, payloads="lazy")

@@ -22,7 +22,7 @@ use crate::{
 
 use super::{
     algo::{GraphSearchAdapter, materialize_path},
-    engine::{self, Action, Candidate, PathEntry, SearchAdapter, cursor::GraphCursor},
+    engine::{self, Action, Candidate, SearchAdapter, cursor::GraphCursor},
     kernel::{EdgeCtx, Kernel, PayloadCache},
 };
 
@@ -371,11 +371,10 @@ where
     }
     fn materialize(
         &self,
-        arena: &[PathEntry<Self::State>],
-        path: usize,
+        path: &super::engine::PathView<Self::State>,
         history: bool,
     ) -> AnyResult<Self::Path> {
-        materialize_path(self.inner.graph, arena, path, history, |state| {
+        materialize_path(path, history, |state| {
             (self.inner.project)(state.as_ref().expect("requested path state is retained"))
         })
     }

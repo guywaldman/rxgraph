@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from os import PathLike
 from typing import Any, Literal, Self
 
-from polars import DataFrame, LazyFrame
+from polars import DataFrame
 
 def rayon_thread_count() -> int:
     """Return the Rayon worker thread count used by rxgraph."""
@@ -62,23 +62,12 @@ class Graph:
         ...
 
     @classmethod
-    def from_lazy(cls, nodes: LazyFrame, edges: LazyFrame) -> Self:
-        """Build a graph from Polars ``LazyFrame``s, deferring payload columns.
-
-        Only identity/topology columns (``id`` for nodes; ``id``/``src``/``dest``
-        for edges, plus optional ``type``) are collected at construction. Payload
-        columns are pulled lazily at :meth:`search` time, projected to only the
-        columns the kernel references, bounding resident payload memory.
-        """
-        ...
-
-    @classmethod
     def from_parquet(
         cls,
         nodes: str | PathLike[str],
         edges: str | PathLike[str],
         *,
-        payloads: Literal["eager", "lazy"] = "eager",
+        payloads: Literal["eager"] = "eager",
     ) -> Self:
         """Build a file-backed graph from Parquet node and edge tables."""
         ...
@@ -94,7 +83,6 @@ class Graph:
         start_nodes: Iterable[int],
         kernel: str,
         params: Mapping[str, Any] | None = None,
-        columns: Iterable[str] | None = None,
         max_depth: int | None = None,
         max_paths: int | None = None,
         strategy: Literal["dfs", "bfs"] = "dfs",
@@ -114,7 +102,6 @@ class Graph:
         start_nodes: Iterable[int],
         kernel: str,
         params: Mapping[str, Any] | None = None,
-        columns: Iterable[str] | None = None,
         max_depth: int | None = None,
         max_paths: int | None = None,
         strategy: Literal["dfs", "bfs"] = "dfs",
@@ -133,7 +120,6 @@ class Graph:
         start_nodes: Iterable[int],
         kernel: str,
         params: Mapping[str, Any] | None = None,
-        columns: Iterable[str] | None = None,
         max_depth: int | None = None,
         intermediate_states: bool = False,
         progress: bool = False,
@@ -216,10 +202,6 @@ class SearchStats:
     def skipped_revisits(self) -> int: ...
     @property
     def max_depth(self) -> int: ...
-    @property
-    def materialized_node_payloads(self) -> int: ...
-    @property
-    def materialized_edge_payloads(self) -> int: ...
 
 @dataclass(slots=True)
 class SearchPath:

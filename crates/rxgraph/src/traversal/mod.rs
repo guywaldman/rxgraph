@@ -6,7 +6,6 @@ mod algo;
 mod config;
 mod engine;
 mod kernel;
-mod lazy;
 mod memo;
 pub mod native;
 mod ownership;
@@ -35,7 +34,7 @@ pub use registry::{
 pub(crate) use registry::{try_build_kernel, try_build_typed_kernel};
 pub(crate) use stream::NativeSearchStream;
 pub use stream::{GraphSearchStream, NativeBatchStream};
-pub use targets::{Evaluation, TargetCtx, TargetOptions};
+pub use targets::{TargetCtx, TargetOptions};
 pub use timeout::SearchTimeout;
 pub use typed::ParquetPaths;
 pub use typed::{
@@ -162,16 +161,4 @@ pub struct SearchStats {
     pub stopped_paths: usize,
     /// Maximum accepted-edge depth reached by any completed path state.
     pub max_depth: usize,
-    /// Native node payload structs materialized by a lazy typed store.
-    pub materialized_node_payloads: usize,
-    /// Native edge payload structs materialized by a lazy typed store.
-    pub materialized_edge_payloads: usize,
-    /// Lazy Parquet payload read calls issued during typed native traversal.
-    pub lazy_payload_read_calls: usize,
-    /// Payload rows requested by lazy typed traversal.
-    pub lazy_payload_requested_rows: usize,
-    /// Physical rows selected from Parquet row groups for lazy payload reads.
-    pub lazy_payload_selected_rows: usize,
-    /// Parquet row groups selected for lazy payload reads.
-    pub lazy_payload_row_groups: usize,
 }

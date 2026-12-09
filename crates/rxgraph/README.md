@@ -114,7 +114,7 @@ let result = graph.search(TripKernel { destination: 1, limit }, options)?;
 ```
 
 `Graph::from_parts` stores the payloads in memory, with type `Graph<Node, Edge>`.
-Topology-only and Arrow-backed graphs use `ColumnarGraph`; lazy Parquet and
+Topology-only and Arrow-backed graphs use `ColumnarGraph`;
 custom-store graphs use their respective storage types. A `Kernel` reads
 payloads through its context. The [parallel BFS example](examples/parallel_bfs.rs)
 uses station and route metadata to track travel time and fare.
@@ -126,12 +126,6 @@ node removal also removes incident edges.
 ```sh
 cargo run -p rxgraph --example parallel_bfs
 ```
-
-`Graph::from_parquet_lazy::<Station, Route>(nodes, edges)` builds the same
-typed graph API from files. It reads IDs and endpoints up front, then batches
-payload reads in serial searches. Payload types implement
-`TryFrom<ArrowRow<'_>>`, and decoded rows stay cached for the graph's
-lifetime. Searches over in-memory rows can run in parallel.
 
 For graphs generated on demand, `ImplicitGraph::new(neighbors)` assigns IDs
 and caches generated nodes and edges. Pass starting node payloads directly to
@@ -167,7 +161,6 @@ along a path, so treat the hook as deterministic and free of side effects.
 
 Use `options.with_optimizations(TargetOptions { ... })` to opt in.
 
-- `evaluation` selects incremental evaluation or lazy replay. Use deterministic transitions with lazy replay.
 - `reverse` builds reverse reachability from known start bounds. Streams prepare it on the first pull.
 - `release_expanded` can reduce peak BFS memory when state history is disabled.
 
@@ -193,5 +186,5 @@ search. To call a Rust kernel from Python, enable the `python` feature and
 register the kernel with `rxgraph::plugin!` or `rxgraph::typed_plugin!`.
 Typed plugins implement `rxgraph::plugin::TypedKernel` and decode payloads
 from `ArrowRow`. Boxed typed runners use `run` and `stream` with a
-`TypedSource` to choose Arrow, cached Arrow, or lazy Parquet. For a full example, see the
+`TypedSource` to choose Arrow or cached Arrow. For a full example, see the
 [Python plugin guide](../../examples/rust-kernel-plugin/README.md).

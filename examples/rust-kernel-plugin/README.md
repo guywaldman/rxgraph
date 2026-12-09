@@ -207,7 +207,7 @@ pl.DataFrame(
     }
 ).write_parquet(edges)
 
-graph = rxg.Graph.from_parquet(nodes, edges, payloads="lazy")
+graph = rxg.Graph.from_parquet(nodes, edges, payloads="eager")
 
 result = graph.search(
     start_nodes=[0],

@@ -224,34 +224,6 @@ impl Repo {
         self.edge_count
     }
 
-    /// Replaces the payload (attribute) tables without rebuilding topology.
-    ///
-    /// Used by lazy graphs to swap in column-projected payload batches for a single search.
-    /// The new batches must keep the original row order and count: column reads index
-    /// payload arrays by internal node/edge ID, which equals the Arrow row position.
-    /// Identity (`id`/`src`/`dest`) is resolved from the precomputed mapping, not these
-    /// batches, so topology columns are discarded if callers include them.
-    #[cfg(any(feature = "python", test))]
-    pub(crate) fn set_payloads(&mut self, nodes: RecordBatch, edges: RecordBatch) -> Result<()> {
-        if nodes.num_rows() != self.node_count {
-            bail!(
-                "projected nodes table has {} rows but topology expects {}",
-                nodes.num_rows(),
-                self.node_count
-            );
-        }
-        if edges.num_rows() != self.edge_count {
-            bail!(
-                "projected edges table has {} rows but topology expects {}",
-                edges.num_rows(),
-                self.edge_count
-            );
-        }
-        self.nodes = strip_topology_columns(nodes, NODE_TOPOLOGY_COLS)?;
-        self.edges = strip_topology_columns(edges, EDGE_TOPOLOGY_COLS)?;
-        Ok(())
-    }
-
     /// Node payload batch (topology columns stripped). Row index equals internal node ID.
     pub(crate) fn node_batch(&self) -> &RecordBatch {
         &self.nodes
@@ -866,61 +838,5 @@ mod tests {
                 .to_string()
                 .contains("missing dest")
         );
-    }
-
-    #[test]
-    fn set_payloads_swaps_columns_and_keeps_topology() {
-        let nodes = record_batch!((ID_COL, UInt64, [0, 1, 2])).unwrap();
-        let edges = record_batch!(
-            (ID_COL, UInt64, [0, 1]),
-            (EDGE_SRC_COL, UInt64, [0, 1]),
-            (EDGE_DEST_COL, UInt64, [1, 2])
-        )
-        .unwrap();
-        let mut repo = Repo::from_tables(nodes, edges).unwrap();
-
-        // Project to a different set of payload columns (same row counts).
-        let new_nodes =
-            record_batch!((ID_COL, UInt64, [0, 1, 2]), ("score", Int64, [10, 20, 30])).unwrap();
-        let new_edges = record_batch!(
-            (ID_COL, UInt64, [0, 1]),
-            (EDGE_SRC_COL, UInt64, [0, 1]),
-            (EDGE_DEST_COL, UInt64, [1, 2])
-        )
-        .unwrap();
-        repo.set_payloads(new_nodes, new_edges).unwrap();
-
-        // Topology is unchanged after the swap.
-        assert_eq!(outgoing_for(&repo, NodeId(0)), vec![NodeId(1)]);
-        assert!(repo.nodes.column_by_name(ID_COL).is_none());
-        assert!(repo.edges.column_by_name(ID_COL).is_none());
-        assert!(repo.edges.column_by_name(EDGE_SRC_COL).is_none());
-        assert!(repo.edges.column_by_name(EDGE_DEST_COL).is_none());
-        assert!(repo.nodes.column_by_name("score").is_some());
-    }
-
-    #[test]
-    fn set_payloads_rejects_row_count_mismatch() {
-        let nodes = record_batch!((ID_COL, UInt64, [0, 1, 2])).unwrap();
-        let edges = record_batch!(
-            (ID_COL, UInt64, [0]),
-            (EDGE_SRC_COL, UInt64, [0]),
-            (EDGE_DEST_COL, UInt64, [1])
-        )
-        .unwrap();
-        let mut repo = Repo::from_tables(nodes, edges).unwrap();
-
-        let bad_nodes = record_batch!((ID_COL, UInt64, [0, 1])).unwrap();
-        let same_edges = record_batch!(
-            (ID_COL, UInt64, [0]),
-            (EDGE_SRC_COL, UInt64, [0]),
-            (EDGE_DEST_COL, UInt64, [1])
-        )
-        .unwrap();
-        let err = repo
-            .set_payloads(bad_nodes, same_edges)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("projected nodes table has 2 rows"));
     }
 }

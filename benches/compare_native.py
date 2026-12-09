@@ -80,7 +80,7 @@ def python_comparison(
         )
         nodes.write_parquet(nodes_path)
         edges.write_parquet(edges_path)
-        for mode in ("arrow",) if parallel else ("arrow", "eager", "lazy"):
+        for mode in ("arrow",) if parallel else ("arrow", "eager"):
             for strategy in ("dfs", "bfs"):
                 run = dict(kwargs, strategy=strategy, parallel=parallel)
                 if compound:

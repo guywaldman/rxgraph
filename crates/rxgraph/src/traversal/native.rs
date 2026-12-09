@@ -3,11 +3,16 @@
 //! A custom [`GraphStore`] can provide adjacency as well as payloads.
 
 use std::result::Result;
+mod columns;
 mod implicit;
 mod payload;
 
+pub use columns::{
+    ArrowColumn, ArrowColumns, ArrowString, ArrowValue, Column, ColumnPayloads, ColumnRef,
+    ColumnRow, ColumnRows, ColumnStore, NativeColumn, NativeColumns,
+};
+
 pub use super::stream::{NativeSearchStream, TypedSearchStream};
-pub use super::typed::ParquetPayloads;
 pub use implicit::ImplicitGraph;
 pub use payload::{InMemoryPayloads, Native};
 use std::borrow::Cow;
@@ -18,7 +23,7 @@ use crate::{
     graph::{Edge, EdgeId, EdgeIndex, Graph, Node, NodeId, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, Transition,
-        engine::{self, Candidate, PathEntry, SearchAdapter},
+        engine::{self, Candidate, SearchAdapter},
     },
 };
 
@@ -211,6 +216,10 @@ pub struct OutgoingEdge {
 }
 
 /// Context passed to [`Kernel::initial_state`].
+///
+/// Bound node fields must come from the node columns for this graph. Column
+/// provenance and the node/edge domain are not checked: [`NodeId`] and
+/// [`EdgeId`] are aliases of the same type.
 pub struct StartCtx<'a, N, E> {
     store: StoreRef<'a, N, E>,
     node: NodeIndex,
@@ -231,7 +240,7 @@ impl<'a, N, E> StartCtx<'a, N, E> {
         self.store.graph()
     }
 
-    /// Read any node payload by graph-local ID. Lazy stores load it on demand.
+    /// Read any node payload by graph-local ID.
     pub fn node_at(&self, node: impl Into<NodeId>) -> Result<&'a N, crate::GraphError> {
         let node = node.into();
         let index = resolve_store_node(self.store, node)?
@@ -239,12 +248,27 @@ impl<'a, N, E> StartCtx<'a, N, E> {
         self.store.node(index.into())
     }
 
-    /// Read any edge payload by graph-local ID. Lazy stores load it on demand.
+    /// Read any edge payload by graph-local ID.
     pub fn edge_at(&self, edge: impl Into<EdgeId>) -> Result<&'a E, crate::GraphError> {
         let edge = edge.into();
         let index = resolve_store_edge(self.store, edge)
             .ok_or_else(|| crate::GraphError::message(format!("unknown edge {edge}")))?;
         self.store.edge(index.into())
+    }
+
+    /// Read a bound field for the starting node. Bind the column before searching.
+    #[inline]
+    pub fn node_field<T>(&self, column: &impl Column<T>) -> Result<Option<T>, crate::GraphError> {
+        column.get(usize::from(self.node))
+    }
+
+    /// Borrow a bound field for the starting node.
+    #[inline]
+    pub fn node_field_ref<'c, T: ?Sized>(
+        &self,
+        column: &'c impl ColumnRef<T>,
+    ) -> Result<Option<&'c T>, crate::GraphError> {
+        column.get_ref(usize::from(self.node))
     }
 
     /// Native node payload.
@@ -281,6 +305,10 @@ impl<'a, N, E> StartCtx<'a, N, E> {
 }
 
 /// Per-edge context passed to a native [`Kernel`].
+///
+/// Bound fields must come from this graph's matching node or edge columns.
+/// Column provenance and the node/edge domain are not checked: [`NodeId`] and
+/// [`EdgeId`] are aliases of the same type.
 pub struct EdgeCtx<'store, 'state, N, E, S> {
     store: StoreRef<'store, N, E>,
     src: NodeIndex,
@@ -322,7 +350,7 @@ impl<'store, 'state, N, E, S> EdgeCtx<'store, 'state, N, E, S> {
         self.store.graph()
     }
 
-    /// Read any node payload by graph-local ID. Lazy stores load it on demand.
+    /// Read any node payload by graph-local ID.
     pub fn node_at(&self, node: impl Into<NodeId>) -> Result<&'store N, crate::GraphError> {
         let node = node.into();
         let index = resolve_store_node(self.store, node)?
@@ -330,12 +358,57 @@ impl<'store, 'state, N, E, S> EdgeCtx<'store, 'state, N, E, S> {
         self.store.node(index.into())
     }
 
-    /// Read any edge payload by graph-local ID. Lazy stores load it on demand.
+    /// Read any edge payload by graph-local ID.
     pub fn edge_at(&self, edge: impl Into<EdgeId>) -> Result<&'store E, crate::GraphError> {
         let edge = edge.into();
         let index = resolve_store_edge(self.store, edge)
             .ok_or_else(|| crate::GraphError::message(format!("unknown edge {edge}")))?;
         self.store.edge(index.into())
+    }
+
+    /// Read a bound source-node field.
+    #[inline]
+    pub fn src_field<T>(&self, column: &impl Column<T>) -> Result<Option<T>, crate::GraphError> {
+        column.get(usize::from(self.src))
+    }
+
+    /// Read a bound destination-node field.
+    #[inline]
+    pub fn dest_field<T>(&self, column: &impl Column<T>) -> Result<Option<T>, crate::GraphError> {
+        column.get(usize::from(self.dest))
+    }
+
+    /// Read a bound edge field.
+    #[inline]
+    pub fn edge_field<T>(&self, column: &impl Column<T>) -> Result<Option<T>, crate::GraphError> {
+        column.get(usize::from(self.edge))
+    }
+
+    /// Borrow a bound source-node field.
+    #[inline]
+    pub fn src_field_ref<'c, T: ?Sized>(
+        &self,
+        column: &'c impl ColumnRef<T>,
+    ) -> Result<Option<&'c T>, crate::GraphError> {
+        column.get_ref(usize::from(self.src))
+    }
+
+    /// Borrow a bound destination-node field.
+    #[inline]
+    pub fn dest_field_ref<'c, T: ?Sized>(
+        &self,
+        column: &'c impl ColumnRef<T>,
+    ) -> Result<Option<&'c T>, crate::GraphError> {
+        column.get_ref(usize::from(self.dest))
+    }
+
+    /// Borrow a bound edge field.
+    #[inline]
+    pub fn edge_field_ref<'c, T: ?Sized>(
+        &self,
+        column: &'c impl ColumnRef<T>,
+    ) -> Result<Option<&'c T>, crate::GraphError> {
+        column.get_ref(usize::from(self.edge))
     }
 
     /// Native source node payload.
@@ -477,7 +550,7 @@ pub struct FirstResult<'a, N, E, S> {
     pub stats: SearchStats,
 }
 
-/// Runs a serial native row-lazy traversal over `store`.
+/// Runs a serial native traversal over `store`.
 #[allow(clippy::type_complexity)]
 pub fn search<'a, K, G>(
     store: &'a G,
@@ -505,30 +578,18 @@ where
         kernel: &kernel,
         materialize: materialize_native::<G, K::State>,
         materialize_target: materialize_native_target::<G, K::State>,
-        materialize_lazy: materialize_native_lazy::<G, K::State>,
     };
     let (run, optimizations) = run.start();
     let result = if let Some(options) = optimizations {
         let reverse = super::targets::build_reverse_for(&adapter, &run, options.reverse)?;
-        match options.evaluation {
-            super::Evaluation::Incremental => engine::search_serial(
-                &super::targets::TargetAdapter {
-                    inner: adapter,
-                    reverse: reverse.as_ref(),
-                    release: options.release_expanded,
-                },
-                run,
-            )?,
-            super::Evaluation::Lazy => engine::search_serial(
-                &super::lazy::LazyAdapter {
-                    inner: adapter,
-                    reverse: reverse.as_ref(),
-                    retain_history: run.intermediate_states,
-                    release_expanded: options.release_expanded,
-                },
-                run,
-            )?,
-        }
+        engine::search_serial(
+            &super::targets::TargetAdapter {
+                inner: adapter,
+                reverse: reverse.as_ref(),
+                release: options.release_expanded,
+            },
+            run,
+        )?
     } else {
         engine::search_serial(&adapter, run)?
     };
@@ -571,16 +632,13 @@ where
 }
 
 type TargetMaterializer<'store, G, S, P> =
-    fn(&'store G, &[PathEntry<super::targets::TargetState<S>>], usize, bool) -> AnyResult<P>;
-type LazyMaterializer<'store, G, S, P> =
-    fn(&'store G, &[PathEntry<super::lazy::LazyState<S>>], usize, bool) -> AnyResult<P>;
+    fn(&'store G, &super::engine::PathView<super::targets::TargetState<S>>, bool) -> AnyResult<P>;
 
 pub(crate) struct NativeSearchAdapter<'store, 'kernel, G, K: Kernel, F, P> {
     pub(crate) store: &'store G,
     pub(crate) kernel: &'kernel K,
     pub(crate) materialize: F,
     pub(crate) materialize_target: TargetMaterializer<'store, G, K::State, P>,
-    pub(crate) materialize_lazy: LazyMaterializer<'store, G, K::State, P>,
 }
 
 impl<'store, 'kernel, G, K, F, P> SearchAdapter for NativeSearchAdapter<'store, 'kernel, G, K, F, P>
@@ -589,7 +647,7 @@ where
     G: GraphStore<Node = K::Node, Edge = K::Edge>,
     K::Node: 'store,
     K::Edge: 'store,
-    F: Fn(&'store G, &[PathEntry<K::State>], usize, bool) -> AnyResult<P>,
+    F: Fn(&'store G, &super::engine::PathView<K::State>, bool) -> AnyResult<P>,
 {
     type State = K::State;
     type Path = P;
@@ -648,6 +706,7 @@ where
         Ok(self.store.outgoing(node.into())?.len())
     }
 
+    #[inline(always)]
     fn for_each_range<V>(
         &self,
         node: NodeIndex,
@@ -732,11 +791,10 @@ where
 
     fn materialize(
         &self,
-        arena: &[PathEntry<Self::State>],
-        path: usize,
+        path: &super::engine::PathView<Self::State>,
         intermediate_states: bool,
     ) -> AnyResult<Self::Path> {
-        (self.materialize)(self.store, arena, path, intermediate_states)
+        (self.materialize)(self.store, path, intermediate_states)
     }
 }
 
@@ -747,7 +805,7 @@ where
     G: GraphStore<Node = K::Node, Edge = K::Edge>,
     K::Node: 'store,
     K::Edge: 'store,
-    F: Fn(&'store G, &[PathEntry<K::State>], usize, bool) -> AnyResult<P>,
+    F: Fn(&'store G, &super::engine::PathView<K::State>, bool) -> AnyResult<P>,
 {
     fn possible_start(
         &self,
@@ -794,114 +852,145 @@ where
     }
     fn materialize_target(
         &self,
-        arena: &[PathEntry<super::targets::TargetState<Self::State>>],
-        path: usize,
+        path: &super::engine::PathView<super::targets::TargetState<Self::State>>,
         history: bool,
     ) -> AnyResult<Self::Path> {
-        (self.materialize_target)(self.store, arena, path, history)
-    }
-    fn materialize_lazy(
-        &self,
-        arena: &[PathEntry<super::lazy::LazyState<Self::State>>],
-        path: usize,
-        history: bool,
-    ) -> AnyResult<Self::Path> {
-        (self.materialize_lazy)(self.store, arena, path, history)
+        (self.materialize_target)(self.store, path, history)
     }
 }
 
 pub(crate) fn materialize_native<'store, G: GraphStore, S: Clone>(
     store: &'store G,
-    arena: &[PathEntry<S>],
-    path: usize,
+    path: &super::engine::PathView<S>,
     intermediate_states: bool,
 ) -> AnyResult<Path<'store, G::Node, G::Edge, S>> {
-    materialize_native_projected(store, arena, path, intermediate_states, |s| s)
+    materialize_native_projected(store, path, intermediate_states, |s| s)
 }
 
 pub(crate) fn materialize_native_target<'store, G: GraphStore, S: Clone>(
     store: &'store G,
-    arena: &[PathEntry<super::targets::TargetState<S>>],
-    path: usize,
+    path: &super::engine::PathView<super::targets::TargetState<S>>,
     intermediate_states: bool,
 ) -> AnyResult<Path<'store, G::Node, G::Edge, S>> {
-    materialize_native_projected(store, arena, path, intermediate_states, |s| {
+    materialize_native_projected(store, path, intermediate_states, |s| {
         s.state.as_ref().expect("requested state retained")
     })
 }
 
-pub(crate) fn materialize_native_lazy<'store, G: GraphStore, S: Clone>(
-    store: &'store G,
-    arena: &[PathEntry<super::lazy::LazyState<S>>],
-    path: usize,
-    intermediate_states: bool,
-) -> AnyResult<Path<'store, G::Node, G::Edge, S>> {
-    let completed = arena[path].state();
-    let state = completed
-        .final_state
-        .as_ref()
-        .expect("completed path has state")
-        .clone();
-    let history = intermediate_states.then(|| {
-        completed
-            .history
-            .as_ref()
-            .expect("history retained")
-            .clone()
-    });
-    let ids = engine::collect_path(arena, path, |entry| Ok((entry.node, entry.incoming_edge)))?;
-    bind_path_payloads(store, ids, state, history)
-}
-
 fn materialize_native_projected<'store, G: GraphStore, S: Clone, T>(
     store: &'store G,
-    arena: &[PathEntry<T>],
-    path: usize,
+    path: &super::engine::PathView<T>,
     intermediate_states: bool,
     project: impl Fn(&T) -> &S,
 ) -> AnyResult<Path<'store, G::Node, G::Edge, S>> {
-    let state = project(arena[path].state()).clone();
-    let mut history = intermediate_states.then(|| Vec::with_capacity(arena[path].depth + 1));
-    let ids = engine::collect_path(arena, path, |entry| {
-        if let Some(history) = &mut history {
-            history.push(project(entry.state()).clone());
+    let state = project(path.state()).clone();
+    if !intermediate_states {
+        if let super::engine::PathView::Bfs {
+            steps, leaf, depth, ..
+        } = path
+        {
+            return with_bfs_entries(steps, leaf, *depth, |entries| {
+                bind_path_payloads(
+                    store,
+                    entries,
+                    state,
+                    None,
+                    |e| e.node,
+                    |e| (e.parent != u32::MAX).then_some(e.edge),
+                )
+            });
         }
-        Ok((entry.node, entry.incoming_edge))
-    })?;
-    if let Some(history) = &mut history {
-        history.reverse();
     }
-    bind_path_payloads(store, ids, state, history)
+    with_path_entries(path, |entries| {
+        let mut history = intermediate_states.then(|| Vec::with_capacity(path.depth() + 1));
+        if let Some(history) = &mut history {
+            for entry in entries.iter() {
+                history.push(project(entry.state()).clone());
+            }
+            history.reverse();
+        }
+        bind_path_payloads(
+            store,
+            entries,
+            state,
+            history,
+            |e| e.node,
+            |e| e.incoming_edge,
+        )
+    })
 }
 
-fn bind_path_payloads<G: GraphStore, S>(
-    store: &G,
-    (nodes, edges): (Vec<NodeIndex>, Vec<EdgeIndex>),
+fn with_bfs_entries<'a, R>(
+    steps: &'a [super::engine::BfsStep],
+    leaf: &'a super::engine::BfsStep,
+    depth: usize,
+    bind: impl FnOnce(&[&'a super::engine::BfsStep]) -> R,
+) -> R {
+    let mut short = [leaf; 16];
+    let mut long;
+    let entries = if depth < short.len() {
+        &mut short[..=depth]
+    } else {
+        long = vec![leaf; depth + 1];
+        &mut long[..]
+    };
+    let mut step = leaf;
+    for slot in entries.iter_mut() {
+        *slot = step;
+        if step.parent != u32::MAX {
+            step = &steps[step.parent as usize];
+        }
+    }
+    bind(entries)
+}
+
+fn with_path_entries<'a, T, R>(
+    path: &super::engine::PathView<'a, T>,
+    bind: impl FnOnce(&[super::engine::PathNodeView<'a, T>]) -> R,
+) -> R {
+    let mut iter = path.entries();
+    let first = iter.next().expect("path has a leaf");
+    let mut short = [first; 16];
+    let mut long;
+    let entries = if path.depth() < short.len() {
+        &mut short[..=path.depth()]
+    } else {
+        long = vec![first; path.depth() + 1];
+        &mut long[..]
+    };
+    for (slot, entry) in entries.iter_mut().skip(1).zip(iter) {
+        *slot = entry;
+    }
+    bind(entries)
+}
+
+fn bind_path_payloads<'store, G: GraphStore, S, T>(
+    store: &'store G,
+    entries: &[T],
     state: S,
     history: Option<Vec<S>>,
-) -> AnyResult<Path<'_, G::Node, G::Edge, S>> {
+    node: impl Fn(&T) -> NodeIndex,
+    edge: impl Fn(&T) -> Option<EdgeIndex>,
+) -> AnyResult<Path<'store, G::Node, G::Edge, S>> {
     let mut history = history.map(Vec::into_iter);
-    let nodes = nodes
-        .into_iter()
-        .map(|id| {
-            Ok(PathNode {
-                id: id.into(),
-                payload: store.node(id.into())?,
-                state: history
-                    .as_mut()
-                    .map(|states| states.next().expect("history matches path")),
-            })
-        })
-        .collect::<AnyResult<Vec<_>>>()?;
-    let edges = edges
-        .into_iter()
-        .map(|id| {
-            Ok(PathEdge {
-                id: id.into(),
-                payload: store.edge(id.into())?,
-            })
-        })
-        .collect::<AnyResult<Vec<_>>>()?;
+    let mut nodes = Vec::with_capacity(entries.len());
+    for entry in entries.iter().rev() {
+        let id = node(entry);
+        nodes.push(PathNode {
+            id: id.into(),
+            payload: store.node(id.into())?,
+            state: history
+                .as_mut()
+                .map(|states| states.next().expect("history matches path")),
+        });
+    }
+    let mut edges = Vec::with_capacity(entries.len().saturating_sub(1));
+    for id in entries.iter().rev().filter_map(edge) {
+        edges.push(PathEdge {
+            id: id.into(),
+            payload: store.edge(id.into())?,
+        });
+    }
     Ok(Path {
         nodes,
         edges,
@@ -923,6 +1012,233 @@ mod tests {
     use crate::TraversalStrategy;
 
     use super::*;
+
+    #[derive(Debug)]
+    struct TracedState {
+        value: u32,
+        events: std::rc::Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Clone for TracedState {
+        fn clone(&self) -> Self {
+            self.events
+                .borrow_mut()
+                .push(format!("clone {}", self.value));
+            Self {
+                value: self.value,
+                events: self.events.clone(),
+            }
+        }
+    }
+
+    struct TracedStore {
+        events: std::rc::Rc<RefCell<Vec<String>>>,
+        fail: Option<String>,
+        nodes: [u32; 3],
+        edges: [u32; 2],
+    }
+
+    impl TracedStore {
+        fn record(&self, event: String) -> Result<(), crate::GraphError> {
+            self.events.borrow_mut().push(event.clone());
+            if self.fail.as_deref() == Some(&event) {
+                return Err(crate::GraphError::message(event));
+            }
+            Ok(())
+        }
+    }
+
+    impl GraphStore for TracedStore {
+        type Node = u32;
+        type Edge = u32;
+        fn node(&self, id: NodeId) -> Result<&u32, crate::GraphError> {
+            self.record(format!("node {}", id.0))?;
+            Ok(&self.nodes[id.0])
+        }
+        fn edge(&self, id: EdgeId) -> Result<&u32, crate::GraphError> {
+            self.record(format!("edge {}", id.0))?;
+            Ok(&self.edges[id.0])
+        }
+    }
+
+    enum TestPath<S> {
+        Bfs {
+            steps: Vec<engine::BfsStep>,
+            states: Vec<Option<S>>,
+        },
+        Dfs {
+            steps: Vec<engine::DfsStep>,
+            states: Vec<S>,
+        },
+    }
+
+    impl<S> TestPath<S> {
+        fn new(states: Vec<S>, bfs: bool) -> Self {
+            if bfs {
+                let steps = (0..states.len())
+                    .map(|i| engine::BfsStep {
+                        node: NodeIndex(i as u32),
+                        edge: EdgeIndex((i as u32).saturating_sub(1)),
+                        parent: if i == 0 { u32::MAX } else { (i - 1) as u32 },
+                    })
+                    .collect();
+                Self::Bfs {
+                    steps,
+                    states: states.into_iter().map(Some).collect(),
+                }
+            } else {
+                let steps = (0..states.len())
+                    .map(|i| engine::DfsStep {
+                        node: NodeIndex(i as u32),
+                        incoming_edge: (i > 0).then(|| EdgeIndex((i - 1) as u32)),
+                    })
+                    .collect();
+                Self::Dfs { steps, states }
+            }
+        }
+
+        fn view(&self) -> engine::PathView<'_, S> {
+            match self {
+                Self::Bfs { steps, states } => engine::PathView::Bfs {
+                    steps,
+                    states,
+                    leaf: steps.last().unwrap(),
+                    leaf_state: states.last().unwrap().as_ref().unwrap(),
+                    depth: steps.len() - 1,
+                },
+                Self::Dfs { steps, states } => engine::PathView::Dfs {
+                    steps,
+                    states,
+                    terminal: None,
+                },
+            }
+        }
+    }
+
+    #[test]
+    fn native_materialization_preserves_clone_read_and_failure_order() {
+        for bfs in [false, true] {
+            let events = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let state = |value| TracedState {
+                value,
+                events: events.clone(),
+            };
+            let arena = TestPath::new(vec![state(0), state(1), state(2)], bfs);
+            let mut store = TracedStore {
+                events: events.clone(),
+                fail: None,
+                nodes: [10, 11, 12],
+                edges: [20, 21],
+            };
+            let path = materialize_native(&store, &arena.view(), true).unwrap();
+            assert_eq!(
+                path.nodes
+                    .iter()
+                    .map(|n| (n.id.0, *n.payload, n.state.as_ref().unwrap().value))
+                    .collect::<Vec<_>>(),
+                vec![(0, 10, 0), (1, 11, 1), (2, 12, 2)]
+            );
+            assert_eq!(
+                path.edges
+                    .iter()
+                    .map(|e| (e.id.0, *e.payload))
+                    .collect::<Vec<_>>(),
+                vec![(0, 20), (1, 21)]
+            );
+            assert_eq!(path.state.value, 2);
+            let expected = [
+                "clone 2", "clone 2", "clone 1", "clone 0", "node 0", "node 1", "node 2", "edge 0",
+                "edge 1",
+            ];
+            assert_eq!(*events.borrow(), expected);
+            for failure in ["node 1", "edge 0", "edge 1"] {
+                events.borrow_mut().clear();
+                store.fail = Some(failure.to_string());
+                assert_eq!(
+                    materialize_native(&store, &arena.view(), true)
+                        .unwrap_err()
+                        .to_string(),
+                    failure
+                );
+                let end = expected.iter().position(|event| *event == failure).unwrap();
+                assert_eq!(*events.borrow(), expected[..=end]);
+            }
+            store.fail = None;
+            events.borrow_mut().clear();
+            let path = materialize_native(&store, &arena.view(), false).unwrap();
+            assert!(path.nodes.iter().all(|n| n.state.is_none()));
+            assert_eq!(
+                *events.borrow(),
+                ["clone 2", "node 0", "node 1", "node 2", "edge 0", "edge 1"]
+            );
+        }
+    }
+
+    #[test]
+    fn native_target_materialization_preserves_history_and_read_order() {
+        for bfs in [false, true] {
+            let events = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let target = |value| super::super::targets::TargetState {
+                state: Some(TracedState {
+                    value,
+                    events: events.clone(),
+                }),
+                targets: None,
+            };
+            let arena = TestPath::new(vec![target(0), target(1), target(2)], bfs);
+            let store = TracedStore {
+                events: events.clone(),
+                fail: None,
+                nodes: [10, 11, 12],
+                edges: [20, 21],
+            };
+            let path = materialize_native_target(&store, &arena.view(), true).unwrap();
+            assert_eq!(
+                path.nodes
+                    .iter()
+                    .map(|n| n.state.as_ref().unwrap().value)
+                    .collect::<Vec<_>>(),
+                vec![0, 1, 2]
+            );
+            assert_eq!(
+                *events.borrow(),
+                [
+                    "clone 2", "clone 2", "clone 1", "clone 0", "node 0", "node 1", "node 2",
+                    "edge 0", "edge 1"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn native_materialization_handles_long_paths() {
+        for bfs in [false, true] {
+            struct Store(Vec<usize>);
+            impl GraphStore for Store {
+                type Node = usize;
+                type Edge = usize;
+                fn node(&self, id: NodeId) -> Result<&usize, crate::GraphError> {
+                    Ok(&self.0[id.0])
+                }
+                fn edge(&self, id: EdgeId) -> Result<&usize, crate::GraphError> {
+                    Ok(&self.0[id.0])
+                }
+            }
+            for depth in [0, 15, 16, 1024] {
+                let store = Store((0..=depth).collect());
+                let arena = TestPath::new((0..=depth).collect(), bfs);
+                let path = materialize_native(&store, &arena.view(), true).unwrap();
+                assert_eq!(path.nodes.len(), depth + 1);
+                assert_eq!(path.edges.len(), depth);
+                for (i, node) in path.nodes.iter().enumerate() {
+                    assert_eq!((node.id.0, *node.payload, node.state), (i, i, Some(i)));
+                }
+                for (i, edge) in path.edges.iter().enumerate() {
+                    assert_eq!((edge.id.0, *edge.payload), (i, i));
+                }
+            }
+        }
+    }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Account {

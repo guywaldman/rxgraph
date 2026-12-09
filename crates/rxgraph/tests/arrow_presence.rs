@@ -209,7 +209,7 @@ impl native::Kernel for ProjectionKernel {
 }
 
 #[test]
-fn typed_eager_and_lazy_decoders_see_projected_aliases() -> AnyResult<()> {
+fn typed_arrow_and_parquet_decoders_see_projected_aliases() -> AnyResult<()> {
     let nodes = record_batch!(("id", UInt64, [0, 1]), ("original", Utf8, ["a", "dest"]))?;
     let edges = record_batch!(
         ("id", UInt64, [0]),
@@ -234,7 +234,7 @@ fn typed_eager_and_lazy_decoders_see_projected_aliases() -> AnyResult<()> {
         writer.close()?;
     }
     let graph = Arc::new(Graph::from_arrow(nodes, edges)?);
-    let file_graph = Arc::new(Graph::from_parquet_topology(
+    let file_graph = Arc::new(Graph::from_parquet(
         paths.nodes.clone(),
         paths.edges.clone(),
     )?);
@@ -247,7 +247,7 @@ fn typed_eager_and_lazy_decoders_see_projected_aliases() -> AnyResult<()> {
     for include_alias in [false, true] {
         let runner = boxed_typed_run(ProjectionKernel { include_alias });
         let eager = runner.run(&graph, TypedSource::Cached(&cache), run.clone())?;
-        let lazy = runner.run(&file_graph, TypedSource::Parquet(&paths), run.clone())?;
+        let file_result = runner.run(&file_graph, TypedSource::Arrow, run.clone())?;
         let expected = vec![
             ("present".to_string(), Value::Bool(include_alias)),
             (
@@ -257,20 +257,17 @@ fn typed_eager_and_lazy_decoders_see_projected_aliases() -> AnyResult<()> {
         ];
         assert_eq!(eager.paths.len(), 1);
         assert_eq!(eager.paths[0].state, expected);
-        assert_eq!(lazy.paths[0].state, expected);
+        assert_eq!(file_result.paths[0].state, expected);
 
         let mut eager_stream =
             runner.stream(Arc::clone(&graph), TypedSource::Cached(&cache), run.clone())?;
-        let mut lazy_stream = runner.stream(
-            Arc::clone(&file_graph),
-            TypedSource::Parquet(&paths),
-            run.clone(),
-        )?;
+        let mut file_stream =
+            runner.stream(Arc::clone(&file_graph), TypedSource::Arrow, run.clone())?;
         assert_eq!(
             eager_stream.next_batch(1)?.unwrap().paths[0].state,
             expected
         );
-        assert_eq!(lazy_stream.next_batch(1)?.unwrap().paths[0].state, expected);
+        assert_eq!(file_stream.next_batch(1)?.unwrap().paths[0].state, expected);
     }
     std::fs::remove_file(paths.nodes)?;
     std::fs::remove_file(paths.edges)?;

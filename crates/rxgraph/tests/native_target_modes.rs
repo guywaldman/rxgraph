@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::Result as AnyResult;
 use rxgraph::{
-    Evaluation, NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
+    NodeId, SearchOptions, TargetOptions, Transition, TraversalStrategy,
     native::{self, GraphStore, OutgoingEdge},
 };
 
@@ -164,9 +164,8 @@ fn run() -> SearchOptions {
         ..Default::default()
     }
 }
-fn opts(evaluation: Evaluation, reverse: bool) -> TargetOptions {
+fn opts(reverse: bool) -> TargetOptions {
     TargetOptions {
-        evaluation,
         reverse,
         release_expanded: true,
     }
@@ -176,33 +175,27 @@ fn opts(evaluation: Evaluation, reverse: bool) -> TargetOptions {
 fn native_target_modes_match_search_and_stream() -> AnyResult<()> {
     let store = Store::new(true);
     let post = Arc::new(AtomicUsize::new(0));
-    for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        for reverse in [false, true] {
-            let kernel = Machine {
-                targets: vec![NodeId(3)],
-                stateful: true,
-                post: post.clone(),
-            };
-            let baseline = native::search(&store, kernel.clone(), run())?;
-            let optimized = native::search(
-                &store,
-                kernel.clone(),
-                run().with_optimizations(opts(evaluation, reverse)),
-            )?;
-            assert_eq!(baseline.paths, optimized.paths);
-            let stream = native::search_batches(
-                &store,
-                kernel,
-                run().with_optimizations(opts(evaluation, reverse)),
-                1,
-            )?;
-            let paths = stream
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>();
-            assert_eq!(baseline.paths, paths);
-        }
+    for reverse in [false, true] {
+        let kernel = Machine {
+            targets: vec![NodeId(3)],
+            stateful: true,
+            post: post.clone(),
+        };
+        let baseline = native::search(&store, kernel.clone(), run())?;
+        let optimized = native::search(
+            &store,
+            kernel.clone(),
+            run().with_optimizations(opts(reverse)),
+        )?;
+        assert_eq!(baseline.paths, optimized.paths);
+        let stream =
+            native::search_batches(&store, kernel, run().with_optimizations(opts(reverse)), 1)?;
+        let paths = stream
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(baseline.paths, paths);
     }
     assert!(post.load(Ordering::Relaxed) > 0);
     Ok(())
@@ -217,7 +210,7 @@ fn native_timeout_covers_reverse_preparation_and_fuses_the_stream() -> AnyResult
         timeout: Some(std::time::Duration::ZERO),
         ..run()
     }
-    .with_optimizations(opts(Evaluation::Lazy, true));
+    .with_optimizations(opts(true));
     let err = native::search(&store, kernel, run.clone()).unwrap_err();
     assert!(
         matches!(err, rxgraph::SearchError::Graph(ref e) if e.is_timeout() && e.kind() == rxgraph::GraphErrorKind::Timeout)
@@ -240,11 +233,7 @@ fn native_post_transition_hook_is_optional() -> AnyResult<()> {
             stateful,
             post: post.clone(),
         };
-        let result = native::search(
-            &store,
-            kernel,
-            run().with_optimizations(opts(Evaluation::Incremental, false)),
-        )?;
+        let result = native::search(&store, kernel, run().with_optimizations(opts(false)))?;
         assert_eq!(result.paths.len(), 1);
         assert_eq!(post.load(Ordering::Relaxed) > 0, stateful);
     }
@@ -262,7 +251,7 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()>
     let err = native::search(
         &Store::new(true),
         unknown,
-        run().with_optimizations(opts(Evaluation::Incremental, false)),
+        run().with_optimizations(opts(false)),
     )
     .unwrap_err();
     assert!(err.to_string().contains("unknown target node"));
@@ -275,14 +264,14 @@ fn native_validates_target_ids_and_dense_reverse_requirements() -> AnyResult<()>
         native::search(
             &Store::new(false),
             kernel.clone(),
-            run().with_optimizations(opts(Evaluation::Incremental, false))
+            run().with_optimizations(opts(false))
         )
         .is_ok()
     );
     let err = native::search(
         &Store::new(false),
         kernel,
-        run().with_optimizations(opts(Evaluation::Incremental, true)),
+        run().with_optimizations(opts(true)),
     )
     .unwrap_err();
     assert!(format!("{err:#}").contains("dense, enumerable topology"));
@@ -298,14 +287,12 @@ fn native_unknown_bounds_preserve_paths() -> AnyResult<()> {
         post: Arc::new(AtomicUsize::new(0)),
     };
     let expected = native::search(&store, Unbounded(kernel.clone()), run())?;
-    for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let actual = native::search(
-            &store,
-            Unbounded(kernel.clone()),
-            run().with_optimizations(opts(evaluation, true)),
-        )?;
-        assert_eq!(expected.paths, actual.paths);
-    }
+    let actual = native::search(
+        &store,
+        Unbounded(kernel.clone()),
+        run().with_optimizations(opts(true)),
+    )?;
+    assert_eq!(expected.paths, actual.paths);
     Ok(())
 }
 
@@ -313,13 +300,7 @@ fn native_unknown_bounds_preserve_paths() -> AnyResult<()> {
 fn child_state_refinement_preserves_native_results() -> AnyResult<()> {
     let store = Store::new(true);
     let expected = native::search(&store, StateRefines, run())?;
-    for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let actual = native::search(
-            &store,
-            StateRefines,
-            run().with_optimizations(opts(evaluation, false)),
-        )?;
-        assert_eq!(expected.paths, actual.paths);
-    }
+    let actual = native::search(&store, StateRefines, run().with_optimizations(opts(false)))?;
+    assert_eq!(expected.paths, actual.paths);
     Ok(())
 }

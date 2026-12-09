@@ -40,7 +40,7 @@ def test_from_edges_and_bidirectional_ids():
     assert graph.edge_count == 0
 
 
-def test_eager_and_lazy_tables_use_row_ids():
+def test_tables_use_row_ids():
     nodes = pl.DataFrame(
         {"id": pl.Series([0, 1, 2], dtype=pl.UInt64), "name": ["a", "b", "c"]}
     )
@@ -51,13 +51,10 @@ def test_eager_and_lazy_tables_use_row_ids():
             "dest": pl.Series([1, 2], dtype=pl.UInt64),
         }
     )
-    for graph in (
-        rx.Graph(nodes, edges),
-        rx.Graph.from_lazy(nodes.lazy(), edges.lazy()),
-    ):
-        assert graph.bfs(0) == [0, 1, 2]
-        assert [node.id for node in graph.nodes()] == [0, 1, 2]
-        assert [edge.id for edge in graph.edges()] == [0, 1]
-        assert graph.out_degrees() == {0: 1, 1: 1, 2: 0}
+    graph = rx.Graph(nodes, edges)
+    assert graph.bfs(0) == [0, 1, 2]
+    assert [node.id for node in graph.nodes()] == [0, 1, 2]
+    assert [edge.id for edge in graph.edges()] == [0, 1]
+    assert graph.out_degrees() == {0: 1, 1: 1, 2: 0}
     with pytest.raises(ValueError):
         rx.Graph(nodes.with_columns(pl.Series("id", [0, 2, 3], dtype=pl.UInt64)), edges)

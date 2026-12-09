@@ -44,21 +44,20 @@ def run(profile: Profile) -> dict[str, Any]:
             warmups=profile.warmups,
             runs=profile.runs,
         )
-        for mode in ("eager", "lazy")
+        for mode in ("eager",)
     }
     graphs = {
         mode: rxg.Graph.from_parquet(data.node_path, data.edge_path, payloads=mode)
-        for mode in ("eager", "lazy")
+        for mode in ("eager",)
     }
 
     first = {}
     repeated = {}
     for mode, graph in graphs.items():
         started = time.perf_counter()
-        first_result = graph.search(**kwargs, parallel=False)
+        _first_result = graph.search(**kwargs, parallel=False)
         first[mode] = {
             "seconds": time.perf_counter() - started,
-            "lazy_io": lazy_io(first_result),
         }
         measurements = measure_cases(
             [
@@ -100,16 +99,6 @@ def run(profile: Profile) -> dict[str, Any]:
         },
         "first_search": first,
         "repeated_search": repeated,
-    }
-
-
-def lazy_io(result: rxg.SearchResult) -> dict[str, int]:
-    stats = result.stats
-    return {
-        "read_calls": stats.lazy_payload_read_calls,
-        "requested_rows": stats.lazy_payload_requested_rows,
-        "selected_rows": stats.lazy_payload_selected_rows,
-        "row_groups": stats.lazy_payload_row_groups,
     }
 
 

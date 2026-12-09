@@ -2,7 +2,7 @@ use rxgraph::ColumnarGraph;
 use std::{collections::HashSet, result::Result};
 
 use rxgraph::{
-    EdgeCtx, Evaluation, Graph, GraphError, ImplicitGraph, Kernel, NodeId, SearchOptions, StartCtx,
+    EdgeCtx, Graph, GraphError, ImplicitGraph, Kernel, NodeId, SearchOptions, StartCtx,
     TargetOptions, Transition, TraversalStrategy,
     plugin::{ColumnarEdgeCtx, ColumnarKernel, MemoizableKernel},
 };
@@ -212,16 +212,13 @@ fn target_optimizations_and_memoization_preserve_cycle_limits()
             .len(),
         2
     );
-    for evaluation in [Evaluation::Incremental, Evaluation::Lazy] {
-        let run = run.clone().with_optimizations(TargetOptions {
-            evaluation,
-            ..Default::default()
-        });
-        assert_eq!(graph.search(ColumnarGoal, run.clone())?.paths.len(), 2);
-        let paths = graph
-            .search_batches(ColumnarGoal, run, 1)?
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(paths.into_iter().flatten().count(), 2);
-    }
+    let run = run.clone().with_optimizations(TargetOptions {
+        ..Default::default()
+    });
+    assert_eq!(graph.search(ColumnarGoal, run.clone())?.paths.len(), 2);
+    let paths = graph
+        .search_batches(ColumnarGoal, run, 1)?
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(paths.into_iter().flatten().count(), 2);
     Ok(())
 }
