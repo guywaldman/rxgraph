@@ -217,3 +217,102 @@ fn callback_stops_bfs_and_dfs_after_including_the_matching_node() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn find_visits_start_and_stops_in_traversal_order() -> Result<(), GraphError> {
+    let graph = Graph::from_parts(
+        [0_u8, 1, 2, 3, 4],
+        [
+            (0_usize, 1_usize, ()),
+            (0, 2, ()),
+            (1, 3, ()),
+            (3, 4, ()),
+            (4, 0, ()),
+        ],
+    )?;
+    let mut visited = Vec::new();
+    assert_eq!(
+        graph.bfs_find(0_usize, None, |node| {
+            visited.push(*node);
+            *node == 2 || *node == 3
+        })?,
+        Some(NodeId(2))
+    );
+    assert_eq!(visited, [0, 1, 2]);
+    visited.clear();
+    assert_eq!(
+        graph.dfs_find(0_usize, None, |node| {
+            visited.push(*node);
+            *node == 2 || *node == 3
+        })?,
+        Some(NodeId(3))
+    );
+    assert_eq!(visited, [0, 1, 3]);
+    assert_eq!(
+        graph.bfs_find(0_usize, Some(0), |node| *node == 0)?,
+        Some(NodeId(0))
+    );
+    assert_eq!(graph.dfs_find(0_usize, Some(1), |node| *node == 4)?, None);
+    assert_eq!(graph.bfs_find(0_usize, None, |node| *node == 99)?, None);
+    assert!(
+        graph
+            .dfs_find(99_usize, None, |_| panic!("invalid start"))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn find_works_on_columnar_graphs() -> Result<(), GraphError> {
+    use arrow::array::record_batch;
+    let nodes = record_batch![
+        ("id", UInt64, vec![0, 1, 2]),
+        ("value", UInt64, vec![10, 20, 30])
+    ]
+    .unwrap();
+    let edges = record_batch![
+        ("id", UInt64, vec![0, 1]),
+        ("src", UInt64, vec![0, 1]),
+        ("dest", UInt64, vec![1, 2])
+    ]
+    .unwrap();
+    let graph = rxgraph::ColumnarGraph::from_arrow(nodes, edges)?;
+    assert_eq!(
+        graph.bfs_find(0_usize, None, |row| row.u64("value").unwrap() == Some(30))?,
+        Some(NodeId(2))
+    );
+    assert_eq!(
+        graph.dfs_find(0_usize, Some(1), |row| row.u64("value").unwrap()
+            == Some(30))?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn find_propagates_store_errors() -> Result<(), GraphError> {
+    struct Store;
+    impl rxgraph::native::GraphStore for Store {
+        type Node = ();
+        type Edge = ();
+        fn node(&self, id: NodeId) -> Result<&(), GraphError> {
+            if id == NodeId(1) {
+                Err(GraphError::new(std::io::Error::other("node failed")))
+            } else {
+                Ok(&())
+            }
+        }
+        fn edge(&self, _: rxgraph::EdgeId) -> Result<&(), GraphError> {
+            Ok(&())
+        }
+    }
+    let topology = rxgraph::ColumnarGraph::from_parts([(), ()], [(0_usize, 1_usize)])?;
+    let graph = topology.with_store(Store)?;
+    for result in [
+        graph.bfs_find(0_usize, None, |_| false),
+        graph.dfs_find(0_usize, None, |_| false),
+    ] {
+        assert!(result.unwrap_err().to_string().contains("node failed"));
+    }
+    Ok(())
+}

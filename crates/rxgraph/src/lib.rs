@@ -15,10 +15,13 @@ mod value;
 pub use error::{GraphError, GraphErrorKind, SearchError};
 #[doc(hidden)]
 pub use graph::Graph as GraphStorage;
+#[cfg(feature = "algorithms")]
+pub use graph::ShortestPathIndex;
 pub use graph::{
-    BuildOptions, Dot, Edge, EdgeId, GraphRows, Node, NodeId, ReachIndex, ReachSpec,
-    ShortestPathIndex,
+    BuildOptions, Edge, EdgeId, GraphRows, Neighbor, Node, NodeId, ReachIndex, ReachSpec,
 };
+#[cfg(feature = "display")]
+pub use graph::{Dot, Mermaid};
 /// An owned graph whose `N` and `E` types are node and edge payloads.
 ///
 /// ```

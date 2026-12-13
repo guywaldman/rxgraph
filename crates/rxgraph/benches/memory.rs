@@ -4,7 +4,7 @@
 //! report allocation deltas at each stage. Run with:
 //!
 //! ```sh
-//! cargo bench -p rxgraph --bench memory
+//! cargo bench -p rxgraph --features algorithms --bench memory
 //! ```
 //!
 //! It builds a large, sparse graph where only a small subset is reachable from the source,

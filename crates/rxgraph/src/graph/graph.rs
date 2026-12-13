@@ -9,10 +9,15 @@
 //! enumeration lives in [`Graph::search`](Self::search), implemented by the
 //! traversal module.
 
+#[cfg(feature = "algorithms")]
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::{fmt, result::Result};
 use std::{path::PathBuf, sync::Arc};
 
-#[cfg(any(feature = "python", test))]
+#[cfg(all(feature = "algorithms", any(feature = "python", test)))]
 use anyhow::Context;
 use anyhow::anyhow;
 use arrow::record_batch::RecordBatch;
@@ -27,15 +32,27 @@ pub struct Graph<T = ()> {
     pub(crate) data: T,
 }
 
-#[derive(Default)]
-struct ShortestScratch {
+#[cfg(feature = "algorithms")]
+#[derive(Debug, Default)]
+pub(super) struct ShortestScratch {
     parents: Vec<NodeIndex>,
     frontier: Vec<NodeIndex>,
 }
 
+#[cfg(feature = "algorithms")]
+pub(super) const SHORTEST_SHARDS: usize = 16;
+#[cfg(feature = "algorithms")]
+static NEXT_SHORTEST_SHARD: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "algorithms")]
 thread_local! {
-    static SHORTEST_SCRATCH: std::cell::RefCell<ShortestScratch> = Default::default();
+    static SHORTEST_SHARD: usize = NEXT_SHORTEST_SHARD.fetch_add(1, Ordering::Relaxed) % SHORTEST_SHARDS;
 }
+
+// Independent shards avoid contention and cache-line sharing between workers.
+#[cfg(feature = "algorithms")]
+#[derive(Debug, Default)]
+#[repr(align(64))]
+pub(super) struct ShortestPool(pub(super) Mutex<Vec<ShortestScratch>>);
 
 /// A node and its payload, returned by [`Graph::nodes`].
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +76,15 @@ pub struct Edge<P> {
     pub payload: P,
 }
 
+/// A neighboring node and the edge connecting it to the queried node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Neighbor<N, E> {
+    /// Destination for outgoing edges, or source for incoming edges.
+    pub node: Node<N>,
+    /// The directed edge connecting the two nodes.
+    pub edge: Edge<E>,
+}
+
 impl<P: fmt::Debug> fmt::Display for Node<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Node(id={}, payload={:?})", self.id, self.payload)
@@ -75,87 +101,12 @@ impl<P: fmt::Debug> fmt::Display for Edge<P> {
     }
 }
 
-/// A Graphviz DOT representation of a graph.
-pub struct Dot(String);
-
-impl fmt::Display for Dot {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl fmt::Debug for Dot {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
-
 impl<T> fmt::Debug for Graph<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Graph")
             .field("node_count", &self.node_count())
             .field("edge_count", &self.edge_count())
             .finish()
-    }
-}
-
-fn dot_label(id: usize, payload: Option<String>) -> String {
-    let label = match payload {
-        Some(payload) => format!("{id}: {payload}"),
-        None => id.to_string(),
-    };
-    let mut escaped = String::with_capacity(label.len());
-    for ch in label.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '"' => escaped.push_str("\\\""),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            ch => escaped.push(ch),
-        }
-    }
-    escaped
-}
-
-pub(crate) fn render_dot<N, E>(
-    nodes: impl Iterator<Item = Result<Node<N>, crate::GraphError>>,
-    edges: impl Iterator<Item = Result<Edge<E>, crate::GraphError>>,
-    node_payload: impl Fn(&N) -> Option<String>,
-    edge_payload: impl Fn(&E) -> Option<String>,
-) -> Result<Dot, crate::GraphError> {
-    use std::fmt::Write;
-
-    let mut output = String::from("digraph {\n");
-    for node in nodes {
-        let node = node?;
-        let label = dot_label(node.id.0, node_payload(&node.payload));
-        writeln!(output, "    n{} [label=\"{label}\"];", node.id.0).unwrap();
-    }
-    for edge in edges {
-        let edge = edge?;
-        let label = dot_label(edge.id.0, edge_payload(&edge.payload));
-        writeln!(
-            output,
-            "    n{} -> n{} [label=\"{label}\"];",
-            edge.source.0, edge.destination.0
-        )
-        .unwrap();
-    }
-    output.push_str("}\n");
-    Ok(Dot(output))
-}
-
-impl Graph {
-    /// Render DOT labels with IDs and Arrow payloads.
-    ///
-    /// Returns an error if a payload cannot be read.
-    pub fn dot(&self) -> Result<Dot, crate::GraphError> {
-        render_dot(
-            self.nodes().map(Ok),
-            self.edges().map(Ok),
-            |row| (!row.schema().fields().is_empty()).then(|| format!("{row:?}")),
-            |row| (!row.schema().fields().is_empty()).then(|| format!("{row:?}")),
-        )
     }
 }
 
@@ -281,6 +232,7 @@ impl Graph {
     /// ```
     /// use rxgraph::{Graph, NodeId};
     /// let topology = Graph::from_parts([(), ()], [(NodeId(0), NodeId(1))])?;
+    /// # #[cfg(feature = "algorithms")]
     /// assert_eq!(topology.shortest_path(NodeId(0), NodeId(1))?, Some(vec![NodeId(0), NodeId(1)]));
     /// let typed = Graph::from_parts([10, 20], [(NodeId(0), NodeId(1), 5)])?;
     /// assert_eq!(*typed.nodes().next().unwrap().payload, 10);
@@ -412,6 +364,7 @@ impl<T> Graph<T> {
     }
 
     /// Topology-only breadth-first traversal from a node ID.
+    #[cfg(feature = "algorithms")]
     pub fn bfs(
         &self,
         start: impl Into<NodeId>,
@@ -427,7 +380,18 @@ impl<T> Graph<T> {
     /// Breadth-first traversal, calling `visit` for each newly discovered node.
     /// The callback receives the edge's graph-local IDs and destination depth.
     /// Nodes are visited once globally; the starting node has no incoming callback.
+    #[cfg(feature = "algorithms")]
     pub(crate) fn bfs_observe(
+        &self,
+        start: impl Into<NodeId>,
+        max_depth: Option<usize>,
+        visit: impl FnMut(crate::traversal::Candidate) -> bool,
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
+        self.bfs_observe_inner::<true>(start, max_depth, visit)
+    }
+
+    #[cfg(feature = "algorithms")]
+    fn bfs_observe_inner<const COLLECT: bool>(
         &self,
         start: impl Into<NodeId>,
         max_depth: Option<usize>,
@@ -460,10 +424,49 @@ impl<T> Graph<T> {
                 }
             }
         }
-        Ok(queue
-            .into_iter()
-            .map(|(node, _)| self.external_node(node))
-            .collect())
+        if COLLECT {
+            Ok(queue
+                .into_iter()
+                .map(|(node, _)| self.external_node(node))
+                .collect())
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    #[cfg(feature = "algorithms")]
+    pub(crate) fn find_observe(
+        &self,
+        start: NodeId,
+        max_depth: Option<usize>,
+        depth_first: bool,
+        mut matches: impl FnMut(NodeId) -> Result<bool, crate::GraphError>,
+    ) -> Result<Option<NodeId>, crate::GraphError> {
+        self.required_internal_node(start)?;
+        if matches(start)? {
+            return Ok(Some(start));
+        }
+        let mut found = None;
+        let mut visit = |candidate: crate::traversal::Candidate| {
+            let node = self.external_node(candidate.dest);
+            match matches(node) {
+                Ok(false) => false,
+                Ok(true) => {
+                    found = Some(Ok(node));
+                    true
+                }
+                Err(error) => {
+                    found = Some(Err(error));
+                    true
+                }
+            }
+        };
+        if depth_first {
+            self.dfs_observe_inner::<false>(start, max_depth, &mut visit)?;
+        } else {
+            self.bfs_observe_inner::<false>(start, max_depth, &mut visit)?;
+        }
+        found.transpose()
     }
 
     /// Fast breadth-first traversal for integer-ID graphs.
@@ -482,6 +485,7 @@ impl<T> Graph<T> {
     }
 
     /// Topology-only depth-first traversal from a node ID.
+    #[cfg(feature = "algorithms")]
     pub fn dfs(
         &self,
         start: impl Into<NodeId>,
@@ -497,7 +501,18 @@ impl<T> Graph<T> {
     /// Depth-first traversal, calling `visit` for each newly discovered node.
     /// The callback receives the edge's graph-local IDs and destination depth.
     /// Nodes are visited once globally; the starting node has no incoming callback.
+    #[cfg(feature = "algorithms")]
     pub(crate) fn dfs_observe(
+        &self,
+        start: impl Into<NodeId>,
+        max_depth: Option<usize>,
+        visit: impl FnMut(crate::traversal::Candidate) -> bool,
+    ) -> Result<Vec<NodeId>, crate::GraphError> {
+        self.dfs_observe_inner::<true>(start, max_depth, visit)
+    }
+
+    #[cfg(feature = "algorithms")]
+    fn dfs_observe_inner<const COLLECT: bool>(
         &self,
         start: impl Into<NodeId>,
         max_depth: Option<usize>,
@@ -523,7 +538,9 @@ impl<T> Graph<T> {
             } else {
                 false
             };
-            order.push(self.external_node(node));
+            if COLLECT {
+                order.push(self.external_node(node));
+            }
             if stop {
                 break;
             }
@@ -560,6 +577,7 @@ impl<T> Graph<T> {
     /// Targets are excluded, even when reachable through a cycle. Duplicate
     /// targets are ignored; missing targets return an error. Uses the cached
     /// incoming CSR without constructing a reversed graph.
+    #[cfg(feature = "algorithms")]
     pub fn ancestors_many<I: Clone + Into<NodeId>>(
         &self,
         targets: &[I],
@@ -579,6 +597,7 @@ impl<T> Graph<T> {
     ///
     /// Returns `Ok(None)` for string-ID graphs or if any target is missing.
     #[cfg(any(feature = "python", test))]
+    #[cfg(feature = "algorithms")]
     pub(crate) fn ancestors_many_u64(
         &self,
         targets: &[u64],
@@ -600,6 +619,7 @@ impl<T> Graph<T> {
     ///
     /// Sources are excluded, even when reachable through a cycle. Duplicate
     /// sources are ignored; missing sources return an error. Uses outgoing CSR.
+    #[cfg(feature = "algorithms")]
     pub fn descendants_many<I: Clone + Into<NodeId>>(
         &self,
         sources: &[I],
@@ -619,6 +639,7 @@ impl<T> Graph<T> {
     ///
     /// Returns `Ok(None)` for string-ID graphs or if any source is missing.
     #[cfg(any(feature = "python", test))]
+    #[cfg(feature = "algorithms")]
     pub(crate) fn descendants_many_u64(
         &self,
         sources: &[u64],
@@ -637,6 +658,7 @@ impl<T> Graph<T> {
     }
 
     /// Shortest unweighted directed path between two node IDs.
+    #[cfg(feature = "algorithms")]
     pub fn shortest_path(
         &self,
         source: impl Into<NodeId>,
@@ -722,54 +744,66 @@ impl<T> Graph<T> {
         ))
     }
 
+    #[cfg(feature = "algorithms")]
     fn shortest_with_scratch(
         &self,
         source: NodeIndex,
         target: NodeIndex,
     ) -> Option<Vec<NodeIndex>> {
-        SHORTEST_SCRATCH.with_borrow_mut(|scratch| {
-            scratch.parents.resize(self.node_count(), NodeIndex::MAX);
-            scratch.frontier.clear();
-            scratch.frontier.push(source);
-            scratch.parents[usize::from(source)] = source;
-            let mut head = 0;
-            let mut result = None;
-            while let Some(&node) = scratch.frontier.get(head) {
-                head += 1;
-                for &dest in self.repo.outgoing_dests(node) {
-                    let index = usize::from(dest);
-                    if scratch.parents[index] != NodeIndex::MAX {
-                        continue;
-                    }
-                    scratch.parents[index] = node;
-                    scratch.frontier.push(dest);
-                    if dest == target {
-                        let mut path = vec![dest];
-                        let mut current = dest;
-                        while current != source {
-                            current = scratch.parents[usize::from(current)];
-                            path.push(current);
-                        }
-                        path.reverse();
-                        result = Some(path);
-                        break;
-                    }
+        let pools = self
+            .repo
+            .shortest_scratch
+            .get_or_init(|| Box::new(std::array::from_fn(|_| ShortestPool::default())));
+        let shard = SHORTEST_SHARD.with(|&shard| shard);
+        let pool = &pools[shard].0;
+        let mut scratch = pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+            .unwrap_or_default();
+        scratch.parents.resize(self.node_count(), NodeIndex::MAX);
+        scratch.frontier.clear();
+        scratch.frontier.push(source);
+        scratch.parents[usize::from(source)] = source;
+        let mut head = 0;
+        let mut result = None;
+        while let Some(&node) = scratch.frontier.get(head) {
+            head += 1;
+            for &dest in self.repo.outgoing_dests(node) {
+                let index = usize::from(dest);
+                if scratch.parents[index] != NodeIndex::MAX {
+                    continue;
                 }
-                if result.is_some() {
+                scratch.parents[index] = node;
+                scratch.frontier.push(dest);
+                if dest == target {
+                    let mut path = vec![dest];
+                    let mut current = dest;
+                    while current != source {
+                        current = scratch.parents[usize::from(current)];
+                        path.push(current);
+                    }
+                    path.reverse();
+                    result = Some(path);
                     break;
                 }
             }
-            for index in 0..scratch.frontier.len() {
-                let node = scratch.frontier[index];
-                scratch.parents[usize::from(node)] = NodeIndex::MAX;
+            if result.is_some() {
+                break;
             }
-            result
-        })
+        }
+        for index in 0..scratch.frontier.len() {
+            let node = scratch.frontier[index];
+            scratch.parents[usize::from(node)] = NodeIndex::MAX;
+        }
+        pool.lock().unwrap_or_else(|e| e.into_inner()).push(scratch);
+        result
     }
 
     // Probe bounded work before allocating graph-sized BFS arrays. A direct
     // edge always takes precedence over a two-hop path, even with self loops
     // or duplicate neighbors. `source` denotes a direct edge.
+    #[cfg(feature = "algorithms")]
     fn short_path_via(
         &self,
         source: NodeIndex,
@@ -829,6 +863,7 @@ impl<T> Graph<T> {
     }
 
     /// Weakly connected components, materialized as graph-local node IDs.
+    #[cfg(feature = "algorithms")]
     pub fn weakly_connected_components(&self) -> Vec<Vec<NodeId>> {
         let mut visited = vec![0u8; self.node_count()];
         let mut components = Vec::new();
@@ -930,7 +965,10 @@ impl<T> Graph<T> {
         self.repo.internal_edge(edge)
     }
 
-    fn required_internal_node(&self, node: NodeId) -> Result<NodeIndex, crate::GraphError> {
+    pub(crate) fn required_internal_node(
+        &self,
+        node: NodeId,
+    ) -> Result<NodeIndex, crate::GraphError> {
         self.resolve_node(node)
             .ok_or_else(|| anyhow!("node id {node} is not present in the graph").into())
     }
@@ -942,6 +980,7 @@ impl<T> Graph<T> {
     }
 
     #[cfg(any(feature = "python", test))]
+    #[cfg(feature = "algorithms")]
     fn materialize_nodes_u64(
         &self,
         nodes: Vec<NodeIndex>,
@@ -950,6 +989,7 @@ impl<T> Graph<T> {
     }
 
     #[cfg(any(feature = "python", test))]
+    #[cfg(feature = "algorithms")]
     fn materialize_nodes_u64_slice(
         &self,
         nodes: &[NodeIndex],
@@ -961,6 +1001,7 @@ impl<T> Graph<T> {
     }
 
     #[cfg(any(feature = "python", test))]
+    #[cfg(feature = "algorithms")]
     fn node_to_u64(&self, node: NodeIndex) -> Result<u64, crate::GraphError> {
         if self.repo.is_contiguous_u64() {
             return Ok(u64::from(node));
@@ -971,6 +1012,7 @@ impl<T> Graph<T> {
             .map_err(Into::into)
     }
 
+    #[cfg(feature = "algorithms")]
     fn walk_breadth_first(&self, start: NodeIndex, max_depth: Option<usize>) -> Vec<NodeIndex> {
         if max_depth.is_none() {
             return self.walk_breadth_first_unbounded(start);
@@ -1000,6 +1042,7 @@ impl<T> Graph<T> {
         order
     }
 
+    #[cfg(feature = "algorithms")]
     fn walk_breadth_first_unbounded(&self, start: NodeIndex) -> Vec<NodeIndex> {
         if let Some((offsets, destinations, pending)) = self.repo.incremental_topology() {
             let mut visited = vec![0u8; self.node_count()];
@@ -1051,6 +1094,7 @@ impl<T> Graph<T> {
         frontier
     }
 
+    #[cfg(feature = "algorithms")]
     fn walk_many(&self, seeds: Vec<NodeIndex>, incoming: bool) -> Vec<NodeIndex> {
         if seeds.is_empty() {
             return Vec::new();
@@ -1087,6 +1131,7 @@ impl<T> Graph<T> {
         frontier
     }
 
+    #[cfg(feature = "algorithms")]
     fn walk_depth_first(&self, start: NodeIndex, max_depth: Option<usize>) -> Vec<NodeIndex> {
         if max_depth.is_none() {
             let (offsets, destinations) = self.repo.topology();
@@ -1137,11 +1182,63 @@ impl<T> Graph<T> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "algorithms"))]
 mod tests {
     use super::*;
     use crate::graph::repo::{EDGE_DEST_COL, EDGE_SRC_COL, ID_COL};
     use arrow::array::record_batch;
+
+    #[test]
+    fn shortest_scratch_is_reused_and_released_with_the_graph() {
+        use std::sync::{Arc, Barrier};
+
+        let graph = Arc::new(
+            Graph::<()>::from_parts([(); 6], [(0_usize, 1_usize), (1, 2), (2, 3), (3, 4)]).unwrap(),
+        );
+        assert!(graph.shortest_path(0_usize, 1_usize).unwrap().is_some());
+        assert!(graph.repo.shortest_scratch.get().is_none());
+
+        const WORKERS: usize = 20;
+        let done = Arc::new(Barrier::new(WORKERS + 1));
+        let release = Arc::new(Barrier::new(WORKERS + 1));
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|_| {
+                let graph = Arc::clone(&graph);
+                let done = Arc::clone(&done);
+                let release = Arc::clone(&release);
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        assert_eq!(
+                            graph.shortest_path(0_usize, 4_usize).unwrap().unwrap(),
+                            vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3), NodeId(4)]
+                        );
+                        assert_eq!(graph.shortest_path(0_usize, 5_usize).unwrap(), None);
+                    }
+                    drop(graph);
+                    done.wait();
+                    release.wait();
+                })
+            })
+            .collect();
+        done.wait();
+        {
+            let pools = graph.repo.shortest_scratch.get().unwrap();
+            let mut count = 0;
+            for pool in pools.iter() {
+                let pool = pool.0.lock().unwrap();
+                count += pool.len();
+                assert!(pool.iter().all(|scratch| scratch.parents.len() == 6));
+            }
+            assert!(count > 0);
+        }
+        let repo = Arc::downgrade(&graph.repo);
+        drop(graph);
+        assert!(repo.upgrade().is_none());
+        release.wait();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    }
 
     #[test]
     fn multi_source_reachability_uses_bfs_and_excludes_seeds() {

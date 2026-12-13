@@ -1,4 +1,7 @@
-"""Isolated native optimization benchmark; build the release example first."""
+"""Isolated native optimization benchmark.
+
+Build first with: cargo build --release -p rxgraph --features algorithms --example optimization_signoff
+"""
 
 import hashlib
 import json

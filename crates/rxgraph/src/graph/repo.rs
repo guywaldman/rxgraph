@@ -2,12 +2,14 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     fmt,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
 };
 
 use anyhow::{Context, Result, bail};
 use arrow::array::{Array, RecordBatch, UInt64Array};
 use arrow_schema::{DataType, FieldRef, Schema};
+#[cfg(feature = "algorithms")]
+use std::sync::Mutex;
 
 use crate::{
     arrow::validate_field_exists,
@@ -171,6 +173,10 @@ pub(crate) struct Repo {
     /// Stable identity of this topology, even if the Graph value is moved.
     pub(crate) topology_identity: Arc<()>,
     pub(crate) derived_cache: super::cache::DerivedCache,
+    // Reuse shortest-path buffers while this topology is alive.
+    #[cfg(feature = "algorithms")]
+    pub(super) shortest_scratch:
+        OnceLock<Box<[super::graph::ShortestPool; super::graph::SHORTEST_SHARDS]>>,
     csr_offsets: Vec<Offset>,
     csr_dests: Vec<NodeIndex>,
     edge_ids: Vec<EdgeIndex>,
@@ -188,6 +194,7 @@ pub(crate) struct Repo {
     incoming: OnceLock<IncomingCsr>,
 
     /// Bounded cache for repeated direct-edge queries from a high-degree node.
+    #[cfg(feature = "algorithms")]
     hub: Mutex<Option<HubIndex>>,
 
     /// Degree vectors, only used when whole-graph degree query and cached after.
@@ -198,6 +205,7 @@ pub(crate) struct Repo {
     degrees: OnceLock<Vec<usize>>,
 }
 
+#[cfg(feature = "algorithms")]
 #[derive(Debug)]
 struct HubIndex {
     source: NodeIndex,
@@ -220,11 +228,13 @@ struct IncomingCsr {
 }
 
 impl Repo {
+    #[cfg(feature = "algorithms")]
     pub(crate) fn has_uncompacted_rows(&self) -> bool {
         (!self.pending_edges.is_empty() || self.csr_offsets.len() != self.node_count + 1)
             && self.pending_csr.get().is_none()
     }
 
+    #[cfg(feature = "algorithms")]
     pub(crate) fn incremental_topology(&self) -> Option<(&[Offset], &[NodeIndex], &[u64])> {
         self.has_uncompacted_rows().then_some((
             &self.csr_offsets,
@@ -397,13 +407,17 @@ impl Repo {
         self.topology_identity = Arc::new(());
         self.derived_cache = super::cache::DerivedCache::default();
         self.incoming = OnceLock::new();
-        self.hub = std::sync::Mutex::new(None);
+        #[cfg(feature = "algorithms")]
+        {
+            self.hub = std::sync::Mutex::new(None);
+        }
         self.out_degrees = OnceLock::new();
         self.in_degrees = OnceLock::new();
         self.degrees = OnceLock::new();
         Ok(())
     }
 
+    #[cfg(feature = "algorithms")]
     pub(crate) fn contains_direct_edge(
         &self,
         source: NodeIndex,
@@ -443,17 +457,18 @@ impl Repo {
             neighbors.contains(&target)
         }
     }
-    #[cfg(any(feature = "python", test))]
+    #[cfg(any(feature = "python", all(test, feature = "algorithms")))]
     pub(crate) fn is_contiguous_u64(&self) -> bool {
         true
     }
-    #[cfg(any(feature = "python", test))]
+    #[cfg(any(feature = "python", all(test, feature = "algorithms")))]
     pub(crate) fn has_u64_ids(&self) -> bool {
         true
     }
     pub(crate) fn internal_edge(&self, id: EdgeId) -> Option<EdgeIndex> {
         (id.0 < self.edge_count).then_some(EdgeIndex(id.0 as u32))
     }
+    #[cfg(feature = "algorithms")]
     pub(crate) fn external_nodes(&self, nodes: Vec<NodeIndex>) -> Vec<NodeId> {
         nodes
             .into_iter()
@@ -479,12 +494,12 @@ impl Repo {
         &self.edges
     }
 
-    #[cfg(any(feature = "python", test))]
+    #[cfg(any(feature = "python", all(test, feature = "algorithms")))]
     pub(crate) fn internal_node_u64(&self, external: u64) -> Option<NodeIndex> {
         (external < self.node_count as u64).then_some(NodeIndex(external as u32))
     }
 
-    #[cfg(any(feature = "python", test))]
+    #[cfg(any(feature = "python", all(test, feature = "algorithms")))]
     pub(crate) fn external_node_u64(&self, internal: NodeIndex) -> Option<u64> {
         (usize::from(internal) < self.node_count).then_some(u64::from(internal))
     }
@@ -544,6 +559,7 @@ impl Repo {
         (edges, dests)
     }
 
+    #[cfg(feature = "algorithms")]
     pub(crate) fn outgoing_dests(&self, node: NodeIndex) -> &[NodeIndex] {
         if self.pending_edges.is_empty() && self.csr_offsets.len() == self.node_count + 1 {
             let i = usize::from(node);
@@ -791,6 +807,8 @@ impl Repo {
         Ok(Self {
             topology_identity: Arc::new(()),
             derived_cache: super::cache::DerivedCache::default(),
+            #[cfg(feature = "algorithms")]
+            shortest_scratch: OnceLock::new(),
             nodes,
             edges,
             node_count,
@@ -803,6 +821,7 @@ impl Repo {
             pending_sources: Vec::new(),
             pending_csr: OnceLock::new(),
             incoming: OnceLock::new(),
+            #[cfg(feature = "algorithms")]
             hub: Mutex::new(None),
             out_degrees: OnceLock::new(),
             in_degrees: OnceLock::new(),
@@ -1124,6 +1143,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "algorithms")]
     #[test]
     fn ordinary_searches_use_delta_rows_until_dfs_compacts() -> Result<()> {
         let mut graph =

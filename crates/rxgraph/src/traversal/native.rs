@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use anyhow::{Context, Result as AnyResult};
 
 use crate::{
-    graph::{Edge, EdgeId, EdgeIndex, Graph, Node, NodeId, NodeIndex},
+    graph::{Edge, EdgeId, EdgeIndex, Graph, Neighbor, Node, NodeId, NodeIndex},
     traversal::{
         SearchOptions, SearchStats, Transition,
         engine::{self, Candidate, SearchAdapter},
@@ -52,6 +52,59 @@ impl Graph {
         })
     }
 
+    /// Iterate over outgoing edges and their destination payloads.
+    /// An unknown node ID returns an error.
+    pub fn outgoing(
+        &self,
+        source: impl Into<NodeId>,
+    ) -> Result<
+        impl Iterator<Item = Neighbor<super::ArrowRow<'_>, super::ArrowRow<'_>>> + '_,
+        crate::GraphError,
+    > {
+        let source = source.into();
+        let index = self.required_internal_node(source)?;
+        Ok(self.repo.outgoing(index).map(move |(edge, dest)| Neighbor {
+            node: Node {
+                id: dest.into(),
+                payload: super::ArrowRow::new(self.node_payloads(), usize::from(dest)),
+            },
+            edge: Edge {
+                id: edge.into(),
+                source,
+                destination: dest.into(),
+                payload: super::ArrowRow::new(self.edge_payloads(), usize::from(edge)),
+            },
+        }))
+    }
+
+    /// Iterate over incoming edges and their source payloads.
+    /// The reverse adjacency index is built on first use.
+    pub fn incoming(
+        &self,
+        destination: impl Into<NodeId>,
+    ) -> Result<
+        impl Iterator<Item = Neighbor<super::ArrowRow<'_>, super::ArrowRow<'_>>> + '_,
+        crate::GraphError,
+    > {
+        let destination = destination.into();
+        let index = self.required_internal_node(destination)?;
+        Ok(self
+            .repo
+            .incoming_edges(index)
+            .map(move |(edge, source)| Neighbor {
+                node: Node {
+                    id: source.into(),
+                    payload: super::ArrowRow::new(self.node_payloads(), usize::from(source)),
+                },
+                edge: Edge {
+                    id: edge.into(),
+                    source: source.into(),
+                    destination,
+                    payload: super::ArrowRow::new(self.edge_payloads(), usize::from(edge)),
+                },
+            }))
+    }
+
     /// Read an in-memory node payload by graph-local ID.
     pub fn node_at(
         &self,
@@ -65,6 +118,32 @@ impl Graph {
             self.node_payloads(),
             usize::from(index),
         ))
+    }
+
+    /// Find the first matching node in breadth-first order, including `start`.
+    #[cfg(feature = "algorithms")]
+    pub fn bfs_find(
+        &self,
+        start: impl Into<NodeId>,
+        max_depth: Option<usize>,
+        mut matches: impl FnMut(super::ArrowRow<'_>) -> bool,
+    ) -> Result<Option<NodeId>, crate::GraphError> {
+        self.find_observe(start.into(), max_depth, false, |id| {
+            Ok(matches(self.node_at(id)?))
+        })
+    }
+
+    /// Find the first matching node in depth-first order, including `start`.
+    #[cfg(feature = "algorithms")]
+    pub fn dfs_find(
+        &self,
+        start: impl Into<NodeId>,
+        max_depth: Option<usize>,
+        mut matches: impl FnMut(super::ArrowRow<'_>) -> bool,
+    ) -> Result<Option<NodeId>, crate::GraphError> {
+        self.find_observe(start.into(), max_depth, true, |id| {
+            Ok(matches(self.node_at(id)?))
+        })
     }
 
     /// Read an in-memory edge payload by graph-local ID.
