@@ -30,6 +30,8 @@ def build() -> str:
             "--message-format=json",
             "-p",
             "rxgraph",
+            "--features",
+            "algorithms",
             "--bench",
             "petgraph_memory",
         ],

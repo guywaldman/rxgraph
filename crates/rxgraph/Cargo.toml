@@ -35,10 +35,12 @@ serde.workspace = true
 serde_json.workspace = true
 
 [features]
+display = []
+algorithms = []
 # Exposes the PyO3 binding layer (`register`, the `plugin!` macro, and pyclasses)
 # so downstream consumers can build native kernel plugins against the published
 # crate without an unpublished path-dependency.
-python = ["dep:pyo3", "dep:pyo3-arrow"]
+python = ["dep:pyo3", "dep:pyo3-arrow", "algorithms"]
 
 [dev-dependencies]
 criterion.workspace = true
@@ -61,6 +63,7 @@ harness = false
 [[bench]]
 name = "memory"
 harness = false
+required-features = ["algorithms"]
 
 [[bench]]
 name = "native_acceptance"
@@ -77,10 +80,12 @@ harness = false
 [[bench]]
 name = "petgraph_comparison"
 harness = false
+required-features = ["algorithms"]
 
 [[bench]]
 name = "petgraph_memory"
 harness = false
+required-features = ["algorithms"]
 
 [[bench]]
 name = "batch_mutation"
@@ -89,3 +94,47 @@ harness = false
 [[bench]]
 name = "adversarial_build"
 harness = false
+
+[[example]]
+name = "optimization_signoff"
+required-features = ["algorithms"]
+
+[[test]]
+name = "shortest_path_short"
+required-features = ["algorithms"]
+
+[[test]]
+name = "mutation_delta_randomized"
+required-features = ["algorithms"]
+
+[[test]]
+name = "id_references"
+required-features = ["algorithms"]
+
+[[test]]
+name = "typed_graph_type"
+required-features = ["algorithms"]
+
+[[test]]
+name = "build_options"
+required-features = ["algorithms"]
+
+[[test]]
+name = "rust_api"
+required-features = ["algorithms"]
+
+[[test]]
+name = "shortest_index"
+required-features = ["algorithms"]
+
+[[test]]
+name = "traversal_callbacks"
+required-features = ["algorithms"]
+
+[[test]]
+name = "mutation_ids"
+required-features = ["algorithms"]
+
+[[test]]
+name = "graph_local_migration"
+required-features = ["algorithms"]

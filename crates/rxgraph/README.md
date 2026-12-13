@@ -2,6 +2,28 @@
 
 Fast graph algorithms and stateful path search for Rust and Python.
 
+## Rust features
+
+Graph search is available by default. Enable `algorithms` for BFS, DFS,
+shortest paths, and connected components; enable `display` for DOT and Mermaid.
+
+```sh
+cargo add rxgraph --features algorithms,display
+```
+
+With `display`, customize labels using node and edge payloads:
+
+```rust,ignore
+let dot = graph.dot_with(
+    |node| format!("{}: {:?}", node.id, node.payload),
+    |edge| format!("{}: {:?}", edge.id, edge.payload),
+)?;
+let mermaid = graph.mermaid_with(
+    |node| format!("{:?}", node.payload),
+    |edge| format!("{:?}", edge.payload),
+)?;
+```
+
 ## Rust quickstart
 
 ```rust
@@ -54,6 +76,13 @@ graph.bfs_with(NodeId(0), None, |cx| {
     println!("Reached {:?} at depth {}", cx.dest_id(), cx.depth());
     false
 })?;
+```
+
+To find the first matching node, including the starting node, use `bfs_find`
+or `dfs_find`. The predicate receives the node payload and the result is its ID:
+
+```rust,ignore
+let found = graph.bfs_find(NodeId(0), None, |node| node.name == "Airport")?;
 ```
 
 For a path search with a closure, typed graphs also offer `search_with`:
@@ -118,6 +147,18 @@ Topology-only and Arrow-backed graphs use `ColumnarGraph`;
 custom-store graphs use their respective storage types. A `Kernel` reads
 payloads through its context. The [parallel BFS example](examples/parallel_bfs.rs)
 uses station and route metadata to track travel time and fare.
+Use `outgoing(id)` and `incoming(id)` to iterate over neighboring nodes and
+edges with their payloads. Incoming adjacency is indexed on first use:
+
+```rust,ignore
+for neighbor in graph.outgoing(node_id)? {
+    println!("{:?} via {:?}", neighbor.node.payload, neighbor.edge.payload);
+}
+```
+
+For fallible custom stores, `try_outgoing` and `try_incoming` return payload
+errors from the iterator.
+
 Use `Graph::<Node, Edge>::new()` to start with an empty typed graph. The
 resulting graph supports `add_node`, `add_edge`, `replace_node`, `replace_edge`,
 `remove_node`, and `remove_edge`. Node removal also removes incident edges.

@@ -17,6 +17,7 @@ impl Graph {
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
     /// Return `true` to stop after including the discovered node, or `false` to continue.
+    #[cfg(feature = "algorithms")]
     pub fn bfs_with(
         &self,
         start: impl Into<crate::NodeId>,
@@ -33,6 +34,7 @@ impl Graph {
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
     /// Return `true` to stop after including the discovered node, or `false` to continue.
+    #[cfg(feature = "algorithms")]
     pub fn dfs_with(
         &self,
         start: impl Into<crate::NodeId>,

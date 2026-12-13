@@ -23,6 +23,7 @@ use crate::{
 };
 
 pub use config::{SearchOptions, TraversalStrategy};
+#[cfg(feature = "algorithms")]
 pub(crate) use engine::Candidate;
 pub use kernel::{EdgeCtx, EdgeField, FieldValue, Kernel, NodeField};
 pub use memo::{MemoOptions, MemoizableKernel, MemoizedGraphSearchStream, MemoizedKernel};

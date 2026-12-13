@@ -34,12 +34,13 @@ fmt-check: setup
     {{ruff}} format --check {{py_sources}}
 
 lint: setup
-    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
     {{ruff}} check {{py_sources}}
 
 test-rust:
-    cargo test --workspace --locked
-    cargo test -p rxgraph --example native_row_lazy --locked
+    cargo test --workspace --all-features --locked
+    cargo test -p rxgraph --no-default-features --locked
+    cargo test -p rxgraph --all-features --example native_row_lazy --locked
 
 test-python *args: build-maturin
     {{python}} -m pytest {{args}}
@@ -78,7 +79,7 @@ bench-clean:
     {{python}} -m benches.data --clear
 
 bench-memory-rust *args: build-maturin
-    cargo bench -p rxgraph --bench memory
+    cargo bench -p rxgraph --features algorithms --bench memory
 
 profile script: setup
     @command -v flamegraph >/dev/null || { echo "Install cargo-flamegraph first: cargo install flamegraph"; exit 1; }

@@ -13,7 +13,7 @@ use anyhow::{Context, Result as AnyResult};
 
 use super::{EdgeCtx, FirstResult, GraphStore, Kernel, OutgoingEdge, SearchResult, StartCtx};
 use crate::{
-    Edge, EdgeId, GraphStorage as Graph, Node, NodeId, NodeIndex, SearchOptions,
+    Edge, EdgeId, GraphStorage as Graph, Neighbor, Node, NodeId, NodeIndex, SearchOptions,
     traversal::{ownership::Owner, stream::TypedSearchStream},
 };
 
@@ -88,18 +88,105 @@ impl<P> Graph<Native<'_, P>> {
 
 impl<P: GraphStore> Graph<Native<'_, P>> {
     /// Render DOT labels with IDs and `Debug` payloads, loading rows as needed.
-    /// Returns an error if a payload cannot be read.
+    #[cfg(feature = "display")]
     pub fn dot(&self) -> Result<crate::Dot, crate::GraphError>
     where
         P::Node: std::fmt::Debug,
         P::Edge: std::fmt::Debug,
     {
-        crate::graph::render_dot(
-            self.try_nodes(),
-            self.try_edges(),
-            |payload| Some(format!("{payload:?}")),
-            |payload| Some(format!("{payload:?}")),
+        self.dot_with(
+            |node| crate::graph::default_label(node.id.0, Some(format!("{:?}", node.payload))),
+            |edge| crate::graph::default_label(edge.id.0, Some(format!("{:?}", edge.payload))),
         )
+    }
+
+    /// Render DOT using caller-provided node and edge labels.
+    #[cfg(feature = "display")]
+    pub fn dot_with(
+        &self,
+        node_label: impl FnMut(&Node<&P::Node>) -> String,
+        edge_label: impl FnMut(&Edge<&P::Edge>) -> String,
+    ) -> Result<crate::Dot, crate::GraphError> {
+        crate::graph::render_dot(self.try_nodes(), self.try_edges(), node_label, edge_label)
+    }
+
+    /// Render a Mermaid flowchart with IDs and `Debug` payloads.
+    #[cfg(feature = "display")]
+    pub fn mermaid(&self) -> Result<crate::Mermaid, crate::GraphError>
+    where
+        P::Node: std::fmt::Debug,
+        P::Edge: std::fmt::Debug,
+    {
+        self.mermaid_with(
+            |node| crate::graph::default_label(node.id.0, Some(format!("{:?}", node.payload))),
+            |edge| crate::graph::default_label(edge.id.0, Some(format!("{:?}", edge.payload))),
+        )
+    }
+
+    /// Render a Mermaid flowchart using caller-provided node and edge labels.
+    #[cfg(feature = "display")]
+    pub fn mermaid_with(
+        &self,
+        node_label: impl FnMut(&Node<&P::Node>) -> String,
+        edge_label: impl FnMut(&Edge<&P::Edge>) -> String,
+    ) -> Result<crate::Mermaid, crate::GraphError> {
+        crate::graph::render_mermaid(self.try_nodes(), self.try_edges(), node_label, edge_label)
+    }
+
+    /// Iterate over outgoing edges and destination payloads from a custom store.
+    /// Store errors are returned by the iterator as payloads are loaded.
+    #[allow(clippy::type_complexity)]
+    pub fn try_outgoing(
+        &self,
+        source: impl Into<NodeId>,
+    ) -> Result<
+        impl Iterator<Item = Result<Neighbor<&P::Node, &P::Edge>, crate::GraphError>> + '_,
+        crate::GraphError,
+    > {
+        let source = source.into();
+        let index = self.required_internal_node(source)?;
+        Ok(self.repo.outgoing(index).map(move |(edge, dest)| {
+            Ok(Neighbor {
+                node: Node {
+                    id: dest.into(),
+                    payload: self.data.payloads.node(dest.into())?,
+                },
+                edge: Edge {
+                    id: edge.into(),
+                    source,
+                    destination: dest.into(),
+                    payload: self.data.payloads.edge(edge.into())?,
+                },
+            })
+        }))
+    }
+
+    /// Iterate over incoming edges and source payloads from a custom store.
+    /// The reverse adjacency index is built on first use.
+    #[allow(clippy::type_complexity)]
+    pub fn try_incoming(
+        &self,
+        destination: impl Into<NodeId>,
+    ) -> Result<
+        impl Iterator<Item = Result<Neighbor<&P::Node, &P::Edge>, crate::GraphError>> + '_,
+        crate::GraphError,
+    > {
+        let destination = destination.into();
+        let index = self.required_internal_node(destination)?;
+        Ok(self.repo.incoming_edges(index).map(move |(edge, source)| {
+            Ok(Neighbor {
+                node: Node {
+                    id: source.into(),
+                    payload: self.data.payloads.node(source.into())?,
+                },
+                edge: Edge {
+                    id: edge.into(),
+                    source: source.into(),
+                    destination,
+                    payload: self.data.payloads.edge(edge.into())?,
+                },
+            })
+        }))
     }
 
     /// Read a node payload by graph-local ID.
@@ -109,6 +196,32 @@ impl<P: GraphStore> Graph<Native<'_, P>> {
             .resolve_node(node)
             .ok_or_else(|| crate::GraphError::message(format!("unknown node {node}")))?;
         self.data.payloads.node(index.into())
+    }
+
+    /// Find the first matching node in breadth-first order, including `start`.
+    #[cfg(feature = "algorithms")]
+    pub fn bfs_find(
+        &self,
+        start: impl Into<NodeId>,
+        max_depth: Option<usize>,
+        mut matches: impl FnMut(&P::Node) -> bool,
+    ) -> Result<Option<NodeId>, crate::GraphError> {
+        self.find_observe(start.into(), max_depth, false, |id| {
+            Ok(matches(self.node_at(id)?))
+        })
+    }
+
+    /// Find the first matching node in depth-first order, including `start`.
+    #[cfg(feature = "algorithms")]
+    pub fn dfs_find(
+        &self,
+        start: impl Into<NodeId>,
+        max_depth: Option<usize>,
+        mut matches: impl FnMut(&P::Node) -> bool,
+    ) -> Result<Option<NodeId>, crate::GraphError> {
+        self.find_observe(start.into(), max_depth, true, |id| {
+            Ok(matches(self.node_at(id)?))
+        })
     }
 
     /// Read an edge payload by graph-local ID.
@@ -254,6 +367,53 @@ impl<N, E> Default for Graph<Native<'static, InMemoryPayloads<N, E>>> {
 }
 
 impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
+    /// Iterate over outgoing edges and their destination payloads.
+    /// An unknown node ID returns an error.
+    pub fn outgoing(
+        &self,
+        source: impl Into<NodeId>,
+    ) -> Result<impl Iterator<Item = Neighbor<&N, &E>> + '_, crate::GraphError> {
+        let source = source.into();
+        let index = self.required_internal_node(source)?;
+        Ok(self.repo.outgoing(index).map(move |(edge, dest)| Neighbor {
+            node: Node {
+                id: dest.into(),
+                payload: &self.data.payloads.nodes[usize::from(dest)],
+            },
+            edge: Edge {
+                id: edge.into(),
+                source,
+                destination: dest.into(),
+                payload: &self.data.payloads.edges[usize::from(edge)],
+            },
+        }))
+    }
+
+    /// Iterate over incoming edges and their source payloads.
+    /// The reverse adjacency index is built on first use.
+    pub fn incoming(
+        &self,
+        destination: impl Into<NodeId>,
+    ) -> Result<impl Iterator<Item = Neighbor<&N, &E>> + '_, crate::GraphError> {
+        let destination = destination.into();
+        let index = self.required_internal_node(destination)?;
+        Ok(self
+            .repo
+            .incoming_edges(index)
+            .map(move |(edge, source)| Neighbor {
+                node: Node {
+                    id: source.into(),
+                    payload: &self.data.payloads.nodes[usize::from(source)],
+                },
+                edge: Edge {
+                    id: edge.into(),
+                    source: source.into(),
+                    destination,
+                    payload: &self.data.payloads.edges[usize::from(edge)],
+                },
+            }))
+    }
+
     /// Iterate over node IDs and payloads in input order.
     pub fn nodes(&self) -> impl ExactSizeIterator<Item = Node<&N>> + '_ {
         self.data
@@ -589,6 +749,7 @@ where
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
     /// Return `true` to stop after including the discovered node, or `false` to continue.
+    #[cfg(feature = "algorithms")]
     pub fn bfs_with(
         &self,
         start: impl Into<crate::NodeId>,
@@ -604,6 +765,7 @@ where
     /// The context is the same as in `search_with`, with unit state. Nodes are
     /// visited once globally; the starting node has no incoming callback.
     /// Return `true` to stop after including the discovered node, or `false` to continue.
+    #[cfg(feature = "algorithms")]
     pub fn dfs_with(
         &self,
         start: impl Into<crate::NodeId>,

@@ -1,5 +1,6 @@
 use rxgraph::{Graph, NodeId};
 
+#[cfg(feature = "display")]
 #[test]
 fn dot_preserves_topology_and_ids() {
     let graph = Graph::from_parts([(), (), ()], [(0_usize, 1_usize), (0, 1), (1, 1)]).unwrap();
@@ -24,6 +25,7 @@ fn dot_preserves_topology_and_ids() {
     );
 }
 
+#[cfg(feature = "display")]
 #[test]
 fn dot_works_for_native_typed_graphs() {
     let graph = Graph::from_parts(["payload"], [(0_usize, 0_usize, ())]).unwrap();
@@ -73,6 +75,7 @@ fn arrow_nodes_and_edges_can_be_formatted() {
     assert!(format!("{edge:?}").contains("cost"));
 }
 
+#[cfg(feature = "display")]
 #[test]
 fn dot_includes_arrow_payloads() {
     use arrow::array::record_batch;
@@ -92,6 +95,7 @@ fn dot_includes_arrow_payloads() {
     assert!(dot.contains(r#"n0 -> n1 [label="0: {\"fare\": \"12\"}"]"#));
 }
 
+#[cfg(feature = "display")]
 #[test]
 fn dot_returns_store_errors() {
     use rxgraph::{EdgeId, GraphError, native::GraphStore};
@@ -136,6 +140,7 @@ fn dot_returns_store_errors() {
     assert_eq!(edge_store.dot().unwrap_err().to_string(), "edge failed");
 }
 
+#[cfg(feature = "display")]
 #[test]
 fn dot_escapes_payload_quotes_and_backslashes() {
     let graph = Graph::from_parts(["a\"b\\c\nd"], [] as [(usize, usize, u8); 0]).unwrap();
