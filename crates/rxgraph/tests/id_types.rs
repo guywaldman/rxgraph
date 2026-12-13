@@ -28,7 +28,7 @@ fn ids_are_interchangeable_and_unsigned_conversions_are_checked() {
 
 #[test]
 fn node_and_edge_apis_accept_both_names() -> Result<(), rxgraph::GraphError> {
-    let mut graph = Graph::<&str, ()>::new()?;
+    let mut graph = Graph::<&str, ()>::new();
     let start: NodeId = graph.add_node("start");
     let end = graph.add_node("end");
     let edge: EdgeId = graph.add_edge(start, end, ())?;

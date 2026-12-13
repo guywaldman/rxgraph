@@ -7,7 +7,7 @@ struct Network {
 #[test]
 fn typed_graphs_can_be_stored_directly() -> Result<(), GraphError> {
     let mut network = Network {
-        graph: Graph::new()?,
+        graph: Graph::new(),
     };
     let home = network.graph.add_node("Home".to_owned());
     let airport = network.graph.add_node("Airport".to_owned());
@@ -27,7 +27,7 @@ fn typed_graphs_can_be_stored_directly() -> Result<(), GraphError> {
     let graph =
         Graph::<String, u32>::from_parts(["Home".to_owned()], [] as [(usize, usize, u32); 0])?;
     assert_eq!(graph.node_count(), 1);
-    let graph = Graph::<(), ()>::new()?;
+    let graph = Graph::<(), ()>::new();
     assert_eq!(graph.node_count(), 0);
 
     let topology: ColumnarGraph = Graph::from_parts([(), ()], [(0_usize, 1_usize)])?;

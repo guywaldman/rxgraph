@@ -6,7 +6,7 @@ use petgraph::{
     visit::{Bfs, Dfs, EdgeRef},
 };
 use rayon::prelude::*;
-use rxgraph::{Graph, GraphPath, NodeId, TraversalStrategy};
+use rxgraph::{BuildOptions, Graph, GraphPath, NodeId, TraversalStrategy};
 use std::{env, hint::black_box, time::Instant};
 
 mod memory_snapshot;
@@ -269,7 +269,6 @@ fn validate_outcomes(
 fn validate_rx_edges(graph: &rxgraph::ColumnarGraph, scenario: &Scenario) -> Result<()> {
     let mut seen = vec![false; scenario.edges.len()];
     for edge in graph.edges() {
-        let edge = edge?;
         let id = edge.id.0;
         ensure!(id < seen.len() && !seen[id], "invalid edge id");
         seen[id] = true;
@@ -306,6 +305,7 @@ fn main() -> Result<()> {
     let scenario = Scenario::from_env()?;
     let n = scenario.n;
     let operation = scenario.operation.as_str();
+    let low_memory = env::var("RXGRAPH_BENCH_LOW_MEMORY").as_deref() == Ok("1");
     let threads: usize = env::var("RXGRAPH_BENCH_THREADS")
         .unwrap_or_else(|_| "1".into())
         .parse()?;
@@ -323,12 +323,13 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let (build, prep, ready_memory, outcomes, elapsed, measured_memory, prep_digest) =
         if library == "rxgraph" {
-            let graph = Graph::from_parts(
+            let graph = Graph::from_parts_with_options(
                 std::iter::repeat_n((), n),
                 scenario
                     .edges
                     .iter()
                     .map(|&(u, v)| (u as usize, v as usize)),
+                BuildOptions { low_memory },
             )?;
             let build = start.elapsed().as_secs_f64();
             ensure!(

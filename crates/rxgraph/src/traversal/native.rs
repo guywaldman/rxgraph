@@ -31,37 +31,23 @@ type StoreRef<'a, N, E> = &'a dyn GraphStore<Node = N, Edge = E>;
 
 impl Graph {
     /// Iterate over node IDs and payloads in input order.
-    pub fn nodes(
-        &self,
-    ) -> impl Iterator<Item = Result<Node<super::ArrowRow<'_>>, crate::GraphError>> + '_ {
-        (0..self.node_count()).map(|id| {
-            Ok(Node {
-                id: self
-                    .repo
-                    .external_node(NodeIndex(id as u32))
-                    .expect("valid node ID"),
-                payload: self.node_at(NodeIndex(id as u32))?,
-            })
+    pub fn nodes(&self) -> impl ExactSizeIterator<Item = Node<super::ArrowRow<'_>>> + '_ {
+        (0..self.node_count()).map(|id| Node {
+            id: NodeId(id),
+            payload: super::ArrowRow::new(self.node_payloads(), id),
         })
     }
 
     /// Iterate over edge IDs, endpoints and payloads, grouped by source node.
-    pub fn edges(
-        &self,
-    ) -> impl Iterator<Item = Result<Edge<super::ArrowRow<'_>>, crate::GraphError>> + '_ {
+    pub fn edges(&self) -> impl Iterator<Item = Edge<super::ArrowRow<'_>>> + '_ {
         (0..self.node_count()).flat_map(move |src| {
             self.repo
                 .outgoing(NodeIndex(src as u32))
-                .map(move |(edge, dest)| {
-                    Ok(Edge {
-                        id: self.repo.external_edge(edge).expect("valid edge ID"),
-                        source: self
-                            .repo
-                            .external_node(NodeIndex(src as u32))
-                            .expect("valid source ID"),
-                        destination: self.repo.external_node(dest).expect("valid destination ID"),
-                        payload: self.edge_at(edge)?,
-                    })
+                .map(move |(edge, dest)| Edge {
+                    id: edge.into(),
+                    source: NodeId(src),
+                    destination: dest.into(),
+                    payload: super::ArrowRow::new(self.edge_payloads(), usize::from(edge)),
                 })
         })
     }
@@ -653,6 +639,15 @@ where
     type Path = P;
     type Cache = ();
 
+    fn prepare(&self, deadline: super::timeout::Deadline) -> AnyResult<()> {
+        if let Some(graph) = self.store.graph() {
+            graph
+                .repo
+                .try_prepare_csr(|index| deadline.check_every(index))?;
+        }
+        Ok(())
+    }
+
     fn node_index(&self, external: NodeId) -> AnyResult<Option<NodeIndex>> {
         resolve_store_node(self.store, external).map_err(Into::into)
     }
@@ -718,13 +713,7 @@ where
         V: FnMut(EdgeIndex, NodeIndex) -> AnyResult<bool>,
     {
         if let Some(graph) = self.store.graph() {
-            let (edges, dests) = graph.repo.outgoing_slice(node);
-            for (&edge, &dest) in edges[start..end].iter().zip(&dests[start..end]) {
-                if !visit(edge, dest)? {
-                    break;
-                }
-            }
-            return Ok(());
+            return graph.repo.visit_outgoing_range(node, start, end, visit);
         }
         let mut visit_ids = |edge: EdgeId, dest: NodeId| -> AnyResult<bool> {
             let edge = EdgeIndex::try_from(edge.0)

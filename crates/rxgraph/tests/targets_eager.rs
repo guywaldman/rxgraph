@@ -17,6 +17,65 @@ fn optimized(run: SearchOptions, options: TargetOptions) -> SearchOptions {
     run.with_optimizations(options)
 }
 
+struct DepthTarget(Arc<AtomicUsize>);
+impl Kernel for DepthTarget {
+    type State = ();
+    fn initial_state(&self, _: &ColumnarGraph, _: NodeId) -> Result<(), rxgraph::GraphError> {
+        Ok(())
+    }
+    fn transition(&self, cx: &EdgeCtx<'_, ()>) -> Result<Transition<()>, rxgraph::GraphError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(if cx.dest_id() == NodeId(5) {
+            Transition::Complete(())
+        } else {
+            Transition::Continue(())
+        })
+    }
+    fn possible_targets<'a>(
+        &'a self,
+        _: &TargetCtx<'_, ()>,
+    ) -> Result<Option<Cow<'a, [NodeId]>>, rxgraph::GraphError> {
+        Ok(Some(Cow::Owned(vec![NodeId(5)])))
+    }
+}
+
+#[test]
+fn reverse_distance_prunes_paths_that_cannot_finish_within_depth() -> AnyResult<()> {
+    let graph = Graph::from_arrow(
+        record_batch!(("id", UInt64, [0, 1, 2, 3, 4, 5]))?,
+        record_batch!(
+            ("id", UInt64, [0, 1, 2, 3, 4, 5]),
+            ("src", UInt64, [0, 0, 1, 2, 3, 4]),
+            ("dest", UInt64, [1, 2, 5, 3, 4, 5])
+        )?,
+    )?;
+    for strategy in [
+        TraversalStrategy::BreadthFirst,
+        TraversalStrategy::DepthFirst,
+    ] {
+        let run = SearchOptions {
+            start_nodes: vec![NodeId(0)],
+            max_depth: Some(3),
+            strategy,
+            ..Default::default()
+        };
+        let baseline_calls = Arc::new(AtomicUsize::new(0));
+        let optimized_calls = Arc::new(AtomicUsize::new(0));
+        let baseline = graph.search(DepthTarget(baseline_calls.clone()), run.clone())?;
+        let optimized = graph.search(
+            DepthTarget(optimized_calls.clone()),
+            run.with_optimizations(TargetOptions {
+                reverse: true,
+                release_expanded: false,
+            }),
+        )?;
+        assert_eq!(baseline.paths, optimized.paths);
+        assert_eq!(baseline.paths.len(), 1);
+        assert!(optimized_calls.load(Ordering::Relaxed) < baseline_calls.load(Ordering::Relaxed));
+    }
+    Ok(())
+}
+
 struct HookSpy(Arc<AtomicUsize>);
 impl Kernel for HookSpy {
     type State = ();

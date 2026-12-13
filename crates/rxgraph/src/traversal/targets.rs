@@ -152,16 +152,35 @@ pub(crate) enum Reverse {
     PerTarget {
         ids: Vec<NodeIndex>,
         masks: Vec<u64>,
+        distances: Vec<u32>,
+        max_depth: usize,
     },
-    Coarse(Vec<bool>),
+    Coarse {
+        distances: Vec<u32>,
+        max_depth: usize,
+    },
 }
 
 impl Reverse {
-    pub(crate) fn reachable(&self, node: NodeIndex, targets: &TargetBound) -> bool {
+    pub(crate) fn reachable(&self, node: NodeIndex, targets: &TargetBound, depth: usize) -> bool {
+        let (distance, max_depth) = match self {
+            Self::Coarse {
+                distances,
+                max_depth,
+            }
+            | Self::PerTarget {
+                distances,
+                max_depth,
+                ..
+            } => (distances[usize::from(node)], *max_depth),
+        };
+        if distance == u32::MAX || (distance as usize) > max_depth.saturating_sub(depth) {
+            return false;
+        }
         match (self, targets) {
             (_, Some(ids)) if ids.is_empty() => false,
-            (Self::Coarse(keep), _) => keep[usize::from(node)],
-            (Self::PerTarget { ids, masks }, bound) => {
+            (Self::Coarse { .. }, _) => true,
+            (Self::PerTarget { ids, masks, .. }, bound) => {
                 let Some(bound) = bound else {
                     return masks[usize::from(node)] != 0;
                 };
@@ -188,6 +207,9 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
     }
     let deadline = run.deadline;
     deadline.check()?;
+    if deadline.enabled() {
+        adapter.prepare(deadline)?;
+    }
     let mut targets = Vec::new();
     for (index, external) in run.start_nodes.iter().enumerate() {
         deadline.check_every(index)?;
@@ -237,12 +259,14 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
     };
     if targets.len() <= 8 && count.saturating_mul(8) <= 128 * 1024 * 1024 {
         let mut masks = vec![0u64; count];
+        let mut distances = vec![u32::MAX; count];
         for (index, &target) in targets.iter().enumerate() {
             let bit = 1u64 << index;
-            let mut queue = vec![target];
+            let mut queue = vec![(target, 0_u32)];
+            distances[usize::from(target)] = 0;
             masks[usize::from(target)] |= bit;
             let mut head = 0;
-            while let Some(&node) = queue.get(head) {
+            while let Some(&(node, depth)) = queue.get(head) {
                 deadline.check_every(head)?;
                 head += 1;
                 for (index, source) in adapter
@@ -260,7 +284,10 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
                     deadline.check_every(index + 1)?;
                     if masks[usize::from(source)] & bit == 0 {
                         masks[usize::from(source)] |= bit;
-                        queue.push(source);
+                        let next_depth = depth + 1;
+                        distances[usize::from(source)] =
+                            distances[usize::from(source)].min(next_depth);
+                        queue.push((source, next_depth));
                     }
                 }
             }
@@ -268,14 +295,16 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
         Ok(Some(Reverse::PerTarget {
             ids: targets,
             masks,
+            distances,
+            max_depth: run.max_depth,
         }))
     } else {
-        let mut keep = vec![false; count];
+        let mut distances = vec![u32::MAX; count];
         let mut queue = Vec::new();
         for (index, target) in targets.into_iter().enumerate() {
             deadline.check_every(index)?;
-            if !keep[usize::from(target)] {
-                keep[usize::from(target)] = true;
+            if distances[usize::from(target)] == u32::MAX {
+                distances[usize::from(target)] = 0;
                 queue.push(target);
             }
         }
@@ -296,13 +325,16 @@ pub(crate) fn build_reverse_for<A: TargetBackend>(
                 .enumerate()
             {
                 deadline.check_every(index + 1)?;
-                if !keep[usize::from(source)] {
-                    keep[usize::from(source)] = true;
+                if distances[usize::from(source)] == u32::MAX {
+                    distances[usize::from(source)] = distances[usize::from(node)] + 1;
                     queue.push(source);
                 }
             }
         }
-        Ok(Some(Reverse::Coarse(keep)))
+        Ok(Some(Reverse::Coarse {
+            distances,
+            max_depth: run.max_depth,
+        }))
     }
 }
 
@@ -373,6 +405,9 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
     type State = TargetState<A::State>;
     type Path = A::Path;
     type Cache = A::Cache;
+    fn prepare(&self, deadline: super::timeout::Deadline) -> Result<()> {
+        self.inner.prepare(deadline)
+    }
     fn node_index(&self, id: NodeId) -> Result<Option<NodeIndex>> {
         self.inner.node_index(id)
     }
@@ -439,7 +474,7 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
             .is_some_and(|nodes| nodes.is_empty())
             || self
                 .reverse
-                .is_some_and(|r| !r.reachable(dest, bound.as_ref()))
+                .is_some_and(|r| !r.reachable(dest, bound.as_ref(), candidate.depth))
         {
             return Ok(None);
         }
@@ -468,7 +503,9 @@ impl<A: TargetBackend> SearchAdapter for TargetAdapter<'_, A> {
             bail!("possible_targets excluded a completed path ending");
         }
         if bound.as_ref().is_some_and(|nodes| nodes.is_empty())
-            || self.reverse.is_some_and(|r| !r.reachable(dest, &bound))
+            || self
+                .reverse
+                .is_some_and(|r| !r.reachable(dest, &bound, candidate.depth))
         {
             return Ok(None);
         }

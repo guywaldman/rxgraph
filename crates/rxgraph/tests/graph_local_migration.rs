@@ -17,7 +17,7 @@ fn topology_ids_are_rows_and_validate_endpoints() -> Result<(), rxgraph::GraphEr
         graph.shortest_path(NodeId(2), NodeId(3))?,
         Some(vec![NodeId(2), NodeId(3)])
     );
-    let edges = graph.edges().collect::<Result<Vec<_>, _>>()?;
+    let edges = graph.edges().collect::<Vec<_>>();
     assert_eq!(
         edges
             .iter()
@@ -47,16 +47,16 @@ fn mutation_reindexes_and_invalid_extend_is_atomic() -> Result<(), rxgraph::Grap
     )?;
     assert!(graph.extend(["d"], [(NodeId(3), NodeId(7), 40)]).is_err());
     assert_eq!((graph.node_count(), graph.edge_count()), (3, 3));
-    assert_eq!(graph.remove_node(NodeId(1))?, Some("b"));
+    assert_eq!(graph.remove_node(NodeId(1)), Some("b"));
     assert_eq!((graph.node_count(), graph.edge_count()), (2, 1));
     assert_eq!(graph.node_at(NodeId(1))?, &"c");
     assert_eq!(graph.edge_at(NodeId(0))?, &30);
     assert_eq!(graph.bfs(NodeId(0), None)?, [NodeId(0), NodeId(1)]);
     assert_eq!(graph.add_node("d"), NodeId(2));
     assert_eq!(graph.add_edge(NodeId(1), NodeId(2), 40)?, NodeId(1));
-    assert_eq!(graph.remove_edge(NodeId(0))?, Some(30));
+    assert_eq!(graph.remove_edge(NodeId(0)), Some(30));
     assert_eq!(graph.edge_at(NodeId(0))?, &40);
-    assert_eq!(graph.remove_edge(NodeId(50))?, None);
+    assert_eq!(graph.remove_edge(NodeId(50)), None);
     assert_eq!(graph.replace_node(NodeId(1), "updated"), Some("c"));
     assert_eq!(graph.node_at(NodeId(1))?, &"updated");
     assert_eq!(graph.replace_node(NodeId(50), "missing"), None);

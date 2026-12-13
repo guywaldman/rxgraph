@@ -118,10 +118,9 @@ Topology-only and Arrow-backed graphs use `ColumnarGraph`;
 custom-store graphs use their respective storage types. A `Kernel` reads
 payloads through its context. The [parallel BFS example](examples/parallel_bfs.rs)
 uses station and route metadata to track travel time and fare.
-Use `Graph::<Node, Edge>::new()?` to start with an empty typed graph. The
+Use `Graph::<Node, Edge>::new()` to start with an empty typed graph. The
 resulting graph supports `add_node`, `add_edge`, `replace_node`, `replace_edge`,
-`remove_node`, and `remove_edge`. Topology edits rebuild the compact graph, and
-node removal also removes incident edges.
+`remove_node`, and `remove_edge`. Node removal also removes incident edges.
 
 ```sh
 cargo run -p rxgraph --example parallel_bfs

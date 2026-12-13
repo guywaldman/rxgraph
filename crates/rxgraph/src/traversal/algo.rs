@@ -139,6 +139,12 @@ where
     type Path = GraphPath<O>;
     type Cache = PayloadCache;
 
+    fn prepare(&self, deadline: super::timeout::Deadline) -> AnyResult<()> {
+        self.graph
+            .repo
+            .try_prepare_csr(|index| deadline.check_every(index))
+    }
+
     fn node_index(&self, external: crate::NodeId) -> AnyResult<Option<NodeIndex>> {
         Ok(self.graph.repo.internal_node(external))
     }
@@ -162,18 +168,14 @@ where
         node: NodeIndex,
         start: usize,
         end: usize,
-        mut visit: F,
+        visit: F,
     ) -> AnyResult<()>
     where
         F: FnMut(EdgeIndex, NodeIndex) -> AnyResult<bool>,
     {
-        let (edges, dests) = self.graph.repo.outgoing_slice(node);
-        for (&edge, &dest) in edges[start..end].iter().zip(&dests[start..end]) {
-            if !visit(edge, dest)? {
-                break;
-            }
-        }
-        Ok(())
+        self.graph
+            .repo
+            .visit_outgoing_range(node, start, end, visit)
     }
 
     fn make_cache(&self) -> Self::Cache {

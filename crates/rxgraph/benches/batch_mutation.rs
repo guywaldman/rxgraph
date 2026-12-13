@@ -13,7 +13,7 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let count = match mode.as_str() {
         "batch" => {
-            let mut graph = Graph::<u64, u64>::new()?;
+            let mut graph = Graph::<u64, u64>::new();
             graph.extend(
                 0..n,
                 (0..n - 1).map(|id| (NodeId(id as usize), NodeId(id as usize + 1), id)),
@@ -21,7 +21,7 @@ fn main() -> Result<()> {
             black_box(graph.node_count())
         }
         "single" => {
-            let mut graph = Graph::<u64, u64>::new()?;
+            let mut graph = Graph::<u64, u64>::new();
             for id in 0..n {
                 graph.add_node(id);
             }

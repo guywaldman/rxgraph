@@ -234,6 +234,9 @@ impl<S: Clone, C> CompactBfs<S, C> {
             self.done = true;
             return Ok(());
         }
+        if self.cfg.deadline.enabled() && self.cfg.max_depth > 0 {
+            adapter.prepare(self.cfg.deadline)?;
+        }
         self.arena.retain_states =
             self.cfg.intermediate_states || !adapter.can_release_expanded_states();
         for (i, external) in self.cfg.start_nodes.iter().enumerate() {

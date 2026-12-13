@@ -671,6 +671,8 @@ where
     let payloads = Arc::new(InMemoryPayloads {
         nodes: decode_all::<K::Node>(&node_batch, deadline, parallel)?,
         edges: decode_all::<K::Edge>(&edge_batch, deadline, parallel)?,
+        node_index: None,
+        edge_index: None,
     });
     Ok(Arc::clone(slot.get_or_init(|| payloads)))
 }
