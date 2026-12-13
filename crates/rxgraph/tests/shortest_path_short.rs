@@ -74,6 +74,26 @@ fn bounded_probe_falls_back_without_changing_results() {
 }
 
 #[test]
+fn repeated_high_degree_queries_preserve_paths_and_graph_isolation() {
+    let mut edges: Vec<_> = (1..5000).map(|node| (0usize, node)).collect();
+    edges.push((1, 5000));
+    let graph = Graph::from_parts([(); 5002], edges).unwrap();
+    let other = Graph::from_parts([(); 5002], (2..5000).map(|node| (0usize, node))).unwrap();
+    for _ in 0..16 {
+        assert_eq!(
+            graph.shortest_path(0usize, 4999usize).unwrap(),
+            Some(vec![NodeId(0), NodeId(4999)])
+        );
+        assert_eq!(
+            graph.shortest_path(0usize, 5000usize).unwrap(),
+            Some(vec![NodeId(0), NodeId(1), NodeId(5000)])
+        );
+        assert_eq!(graph.shortest_path(0usize, 5001usize).unwrap(), None);
+        assert_eq!(other.shortest_path(0usize, 1usize).unwrap(), None);
+    }
+}
+
+#[test]
 fn short_path_probes_match_reference_bfs_on_cyclic_multigraphs() {
     for n in [2, 7, 17, 30] {
         for seed in 0..8_u64 {

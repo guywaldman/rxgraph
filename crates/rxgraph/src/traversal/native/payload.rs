@@ -52,7 +52,7 @@ where
 
 #[doc(hidden)]
 pub struct Native<'a, P> {
-    graph: Owner<'a, Graph>,
+    graph: Option<Owner<'a, Graph>>,
     payloads: P,
     pub(super) outgoing: OutgoingRows,
     parallel: bool,
@@ -67,7 +67,7 @@ impl<P> Graph<Native<'_, P>> {
         Graph {
             repo: Arc::clone(&graph.repo),
             data: Native {
-                graph,
+                graph: Some(graph),
                 payloads,
                 outgoing: OnceLock::new(),
                 parallel: true,
@@ -163,13 +163,21 @@ impl Graph {
         nodes: impl IntoIterator<Item = N>,
         edges: impl IntoIterator<Item = (I, I, E)>,
     ) -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>, crate::GraphError> {
+        Self::from_parts_typed_with_options(nodes, edges, crate::BuildOptions::default())
+    }
+
+    pub(crate) fn from_parts_typed_with_options<I: Into<NodeId>, N, E>(
+        nodes: impl IntoIterator<Item = N>,
+        edges: impl IntoIterator<Item = (I, I, E)>,
+        options: crate::BuildOptions,
+    ) -> Result<Graph<Native<'static, InMemoryPayloads<N, E>>>, crate::GraphError> {
         let nodes = nodes.into_iter();
         let edges = edges.into_iter();
         let mut payloads = InMemoryPayloads {
             nodes: Vec::with_capacity(nodes.size_hint().0),
             edges: Vec::with_capacity(edges.size_hint().0),
         };
-        let graph = Graph::from_topology_internal(
+        let graph = Graph::from_topology_with_options(
             nodes.enumerate().map(|(id, payload)| {
                 payloads.nodes.push(payload);
                 NodeId(id)
@@ -178,6 +186,7 @@ impl Graph {
                 payloads.edges.push(payload);
                 (NodeId(id), src.into(), dest.into())
             }),
+            options,
         )?;
         Ok(Graph::with_native(Owner::Shared(Arc::new(graph)), payloads))
     }
@@ -199,6 +208,15 @@ impl Graph<Native<'static, InMemoryPayloads<(), ()>>> {
         edges: arrow::record_batch::RecordBatch,
     ) -> Result<Graph, crate::GraphError> {
         Graph::<()>::from_arrow(nodes, edges)
+    }
+
+    /// Build an Arrow-backed graph with explicit construction options.
+    pub fn from_arrow_with_options(
+        nodes: arrow::record_batch::RecordBatch,
+        edges: arrow::record_batch::RecordBatch,
+        options: crate::BuildOptions,
+    ) -> Result<Graph, crate::GraphError> {
+        Graph::<()>::from_arrow_with_options(nodes, edges, options)
     }
 
     /// Load a columnar graph from Parquet files.
@@ -230,6 +248,18 @@ impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
         Graph::<()>::from_parts(nodes, edges)
     }
 
+    /// Build a topology-only or typed graph with explicit construction options.
+    pub fn from_parts_with_options<NR, ER>(
+        nodes: impl IntoIterator<Item = NR>,
+        edges: impl IntoIterator<Item = ER>,
+        options: crate::BuildOptions,
+    ) -> Result<NR::Output, crate::GraphError>
+    where
+        NR: crate::GraphRows<ER, Node = N, Edge = E>,
+    {
+        Graph::<()>::from_parts_with_options(nodes, edges, options)
+    }
+
     /// Create an empty graph with typed payloads.
     pub fn new() -> Result<Self, crate::GraphError> {
         Graph::<()>::new::<N, E>()
@@ -247,6 +277,29 @@ impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
             .node_count()
             .checked_add(nodes.len())
             .ok_or_else(|| crate::GraphError::message("too many nodes"))?;
+        let endpoints: Vec<_> = edges.iter().map(|(src, dest, _)| (*src, *dest)).collect();
+        // Release the private topology handle so a uniquely owned repo can be
+        // extended without copying its existing CSR.
+        drop(self.data.graph.take());
+        if let Some(repo) = Arc::get_mut(&mut self.repo) {
+            let result = repo.append_topology(node_count, &endpoints);
+            self.data.graph = Some(Owner::Shared(Arc::new(Graph {
+                repo: Arc::clone(&self.repo),
+                data: (),
+            })));
+            result?;
+            self.data.payloads.nodes.extend(nodes);
+            self.data
+                .payloads
+                .edges
+                .extend(edges.into_iter().map(|(_, _, payload)| payload));
+            self.data.outgoing = OnceLock::new();
+            return Ok(());
+        }
+        self.data.graph = Some(Owner::Shared(Arc::new(Graph {
+            repo: Arc::clone(&self.repo),
+            data: (),
+        })));
         let (_, mut edge_rows) = self.identities();
         for (source, dest, _) in &edges {
             edge_rows.push((crate::EdgeId(edge_rows.len()), *source, *dest));
@@ -378,7 +431,7 @@ impl<N, E> Graph<Native<'static, InMemoryPayloads<N, E>>> {
 
     fn replace_topology(&mut self, graph: Graph) {
         self.repo = Arc::clone(&graph.repo);
-        self.data.graph = Owner::Shared(Arc::new(graph));
+        self.data.graph = Some(Owner::Shared(Arc::new(graph)));
         self.data.outgoing = OnceLock::new();
     }
 }
@@ -516,7 +569,7 @@ impl<P: GraphStore> GraphStore for Graph<Native<'_, P>> {
     }
 
     fn graph(&self) -> Option<&Graph> {
-        Some(&self.data.graph)
+        Some(self.data.graph.as_ref().expect("topology is present"))
     }
 
     fn outgoing(&self, src: NodeId) -> Result<&[OutgoingEdge], crate::GraphError> {
@@ -547,9 +600,10 @@ impl<P: GraphStore> GraphStore for Graph<Native<'_, P>> {
                     "prefetch source node is out of range",
                 ));
             }
-            self.data
-                .payloads
-                .prefetch_payloads(&self.data.graph, sources)?;
+            self.data.payloads.prefetch_payloads(
+                self.data.graph.as_ref().expect("topology is present"),
+                sources,
+            )?;
         }
         Ok(())
     }

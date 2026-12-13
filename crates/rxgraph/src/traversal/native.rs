@@ -653,6 +653,15 @@ where
     type Path = P;
     type Cache = ();
 
+    fn prepare(&self, deadline: super::timeout::Deadline) -> AnyResult<()> {
+        if let Some(graph) = self.store.graph() {
+            graph
+                .repo
+                .try_prepare_csr(|index| deadline.check_every(index))?;
+        }
+        Ok(())
+    }
+
     fn node_index(&self, external: NodeId) -> AnyResult<Option<NodeIndex>> {
         resolve_store_node(self.store, external).map_err(Into::into)
     }
@@ -718,13 +727,7 @@ where
         V: FnMut(EdgeIndex, NodeIndex) -> AnyResult<bool>,
     {
         if let Some(graph) = self.store.graph() {
-            let (edges, dests) = graph.repo.outgoing_slice(node);
-            for (&edge, &dest) in edges[start..end].iter().zip(&dests[start..end]) {
-                if !visit(edge, dest)? {
-                    break;
-                }
-            }
-            return Ok(());
+            return graph.repo.visit_outgoing_range(node, start, end, visit);
         }
         let mut visit_ids = |edge: EdgeId, dest: NodeId| -> AnyResult<bool> {
             let edge = EdgeIndex::try_from(edge.0)

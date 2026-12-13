@@ -61,6 +61,9 @@ impl<S: Clone, C> Cursor<S, C> {
             self.done = true;
             return Ok(());
         }
+        if self.cfg.deadline.enabled() && self.cfg.max_depth > 0 {
+            adapter.prepare(self.cfg.deadline)?;
+        }
         Ok(())
     }
     fn start<A: SearchAdapter<State = S, Cache = C>>(&mut self, adapter: &A) -> Result<bool> {

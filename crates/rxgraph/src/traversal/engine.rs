@@ -27,6 +27,9 @@ pub(crate) trait SearchAdapter {
     type Path;
     type Cache;
 
+    fn prepare(&self, _deadline: Deadline) -> Result<()> {
+        Ok(())
+    }
     fn node_index(&self, external: NodeId) -> Result<Option<NodeIndex>>;
     fn resolve_node(&self, node: crate::NodeId) -> Result<Option<NodeIndex>> {
         self.node_index(node)
@@ -290,7 +293,7 @@ fn visit_hashes(node: NodeIndex) -> [usize; 2] {
 #[derive(Debug, Clone)]
 pub(crate) struct RunConfig {
     pub(super) start_nodes: Vec<crate::NodeId>,
-    max_depth: usize,
+    pub(super) max_depth: usize,
     pub(super) max_paths: Option<usize>,
     pub(super) deadline: Deadline,
     strategy: TraversalStrategy,

@@ -133,3 +133,46 @@ fn batch_updates_are_atomic_and_append_rows() -> Result<(), GraphError> {
     assert_eq!(*graph.node_at(NodeId(3))?, 31);
     Ok(())
 }
+
+#[test]
+fn incremental_appends_preserve_order_and_invalidate_indexes() -> Result<(), GraphError> {
+    let mut graph = Graph::<usize, usize>::new()?;
+    for id in 0..8 {
+        assert_eq!(graph.add_node(id), NodeId(id));
+    }
+    for (source, destination) in [(2, 4), (0, 2), (2, 3), (0, 1), (2, 4)] {
+        graph.add_edge(
+            NodeId(source),
+            NodeId(destination),
+            source * 10 + destination,
+        )?;
+    }
+    assert_eq!(
+        graph.bfs(NodeId(0), None)?,
+        [NodeId(0), NodeId(2), NodeId(1), NodeId(4), NodeId(3)]
+    );
+    assert_eq!(
+        graph.in_degrees().map(|(_, d)| d).collect::<Vec<_>>(),
+        [0, 1, 1, 1, 2, 0, 0, 0]
+    );
+    // These appends follow reads that materialized the old CSR and its indexes.
+    let node = graph.add_node(8);
+    graph.add_edge(NodeId(2), node, 28)?;
+    graph.add_edge(node, NodeId(0), 80)?;
+    assert_eq!(
+        graph.bfs(NodeId(0), None)?,
+        [NodeId(0), NodeId(2), NodeId(1), NodeId(4), NodeId(3), node]
+    );
+    assert_eq!(
+        graph.in_degrees().map(|(_, d)| d).collect::<Vec<_>>(),
+        [1, 1, 1, 1, 2, 0, 0, 0, 1]
+    );
+    assert_eq!(
+        graph
+            .edges()
+            .map(|edge| edge.map(|edge| edge.id.0))
+            .collect::<Result<Vec<_>, _>>()?,
+        [1, 3, 0, 2, 4, 5, 6]
+    );
+    Ok(())
+}

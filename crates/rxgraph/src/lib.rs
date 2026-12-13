@@ -15,7 +15,10 @@ mod value;
 pub use error::{GraphError, GraphErrorKind, SearchError};
 #[doc(hidden)]
 pub use graph::Graph as GraphStorage;
-pub use graph::{Dot, Edge, EdgeId, GraphRows, Node, NodeId, ReachIndex, ReachSpec};
+pub use graph::{
+    BuildOptions, Dot, Edge, EdgeId, GraphRows, Node, NodeId, ReachIndex, ReachSpec,
+    ShortestPathIndex,
+};
 /// An owned graph whose `N` and `E` types are node and edge payloads.
 ///
 /// ```
