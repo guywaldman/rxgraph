@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0](https://github.com/guywaldman/rxgraph/compare/v0.21.0...v0.22.0) (2026-12-13)
+
+
+### Features
+
+* improve graph performance and simplify Rust APIs ([#60](https://github.com/guywaldman/rxgraph/issues/60)) ([c44970f](https://github.com/guywaldman/rxgraph/commit/c44970f91c8943e0554c5405d79b761d276fc672))
+
 ## [0.21.0](https://github.com/guywaldman/rxgraph/compare/v0.20.0...v0.21.0) (2026-12-09)
 
 
