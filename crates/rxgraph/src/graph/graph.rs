@@ -151,8 +151,8 @@ impl Graph {
     /// Returns an error if a payload cannot be read.
     pub fn dot(&self) -> Result<Dot, crate::GraphError> {
         render_dot(
-            self.nodes(),
-            self.edges(),
+            self.nodes().map(Ok),
+            self.edges().map(Ok),
             |row| (!row.schema().fields().is_empty()).then(|| format!("{row:?}")),
             |row| (!row.schema().fields().is_empty()).then(|| format!("{row:?}")),
         )
@@ -283,7 +283,7 @@ impl Graph {
     /// let topology = Graph::from_parts([(), ()], [(NodeId(0), NodeId(1))])?;
     /// assert_eq!(topology.shortest_path(NodeId(0), NodeId(1))?, Some(vec![NodeId(0), NodeId(1)]));
     /// let typed = Graph::from_parts([10, 20], [(NodeId(0), NodeId(1), 5)])?;
-    /// assert_eq!(*typed.nodes().next().unwrap()?.payload, 10);
+    /// assert_eq!(*typed.nodes().next().unwrap().payload, 10);
     /// # Ok::<(), rxgraph::GraphError>(())
     /// ```
     pub fn from_parts<N, E>(

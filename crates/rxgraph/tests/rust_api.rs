@@ -154,12 +154,12 @@ fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> AnyResult<()> {
     )?;
     let added = graph.add_node(());
     graph.add_edge(NodeId(1), added, Weight(12))?;
-    assert_eq!(graph.remove_edge(NodeId(0))?.unwrap().0, 5);
+    assert_eq!(graph.remove_edge(NodeId(0)).unwrap().0, 5);
     assert_eq!(
         graph.search(Cost, SearchOptions::new([NodeId(1)]))?.paths[0].state,
         12
     );
-    graph.remove_node(NodeId(0))?;
+    assert_eq!(graph.remove_node(NodeId(0)), Some(()));
     assert_eq!(
         graph.search(Cost, SearchOptions::new([NodeId(0)]))?.paths[0].state,
         12
@@ -170,7 +170,7 @@ fn typed_graph_mutations_keep_ids_and_payloads_aligned() -> AnyResult<()> {
 
 #[test]
 fn typed_graphs_use_local_ids_and_invalidate_reach_indexes() -> AnyResult<()> {
-    let mut graph = Graph::<(), Weight>::new()?;
+    let mut graph = Graph::<(), Weight>::new();
     let start = graph.add_node(());
     let end = graph.add_node(());
     graph.add_edge(start, end, Weight(7))?;

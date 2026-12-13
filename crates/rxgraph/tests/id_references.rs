@@ -110,11 +110,8 @@ fn csr_fallback_preserves_edge_ids_and_order() -> Result<(), rxgraph::GraphError
     let graph = Graph::from_parts(std::iter::repeat_n((), 16), edges.iter().copied())?;
     let actual = graph
         .edges()
-        .map(|edge| {
-            let edge = edge?;
-            Ok((edge.id, edge.source, edge.destination))
-        })
-        .collect::<Result<Vec<_>, rxgraph::GraphError>>()?;
+        .map(|edge| (edge.id, edge.source, edge.destination))
+        .collect::<Vec<_>>();
     let expected: Vec<_> = (0..16)
         .flat_map(|source| {
             edges

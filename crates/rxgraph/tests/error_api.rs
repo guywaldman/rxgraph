@@ -101,7 +101,7 @@ fn typed_kernel_errors_survive_eager_parallel_and_streaming_searches() -> Result
 fn graph_errors_preserve_source_and_do_not_become_kernel_errors() {
     let err = rxgraph::GraphError::new(std::io::Error::other("store failed"));
     assert!(err.downcast_ref::<std::io::Error>().is_some());
-    let graph = Graph::<(), ()>::new().unwrap();
+    let graph = Graph::<(), ()>::new();
     let result = graph.search(
         FailingKernel(Failure::Edge),
         SearchOptions::new([NodeId(99)]),

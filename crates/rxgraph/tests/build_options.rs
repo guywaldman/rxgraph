@@ -15,8 +15,8 @@ fn low_memory_build_preserves_edge_ids_order_and_payloads() -> Result<(), rxgrap
         Graph::from_parts_with_options(0..101, edges.clone(), BuildOptions { low_memory: true })?;
     let rows = |g: &Graph<usize, usize>| {
         g.edges()
-            .map(|edge| edge.map(|e| (e.id, e.source, e.destination, *e.payload)))
-            .collect::<Result<Vec<_>, _>>()
+            .map(|e| (e.id, e.source, e.destination, *e.payload))
+            .collect::<Vec<_>>()
     };
     let mut expected: Vec<_> = edges
         .iter()
@@ -24,8 +24,8 @@ fn low_memory_build_preserves_edge_ids_order_and_payloads() -> Result<(), rxgrap
         .map(|(id, &(src, dst, value))| (NodeId(id), NodeId(src), NodeId(dst), value))
         .collect();
     expected.sort_by_key(|e| e.1);
-    assert_eq!(rows(&graph)?, expected);
-    assert_eq!(rows(&low)?, expected);
+    assert_eq!(rows(&graph), expected);
+    assert_eq!(rows(&low), expected);
     assert_eq!(graph.bfs(0usize, None)?, low.bfs(0usize, None)?);
     assert!(
         Graph::<usize, usize>::from_parts_with_options(

@@ -3,7 +3,7 @@ use rxgraph::{Graph, NodeId};
 #[test]
 fn incremental_reads_match_rebuilt_graphs() -> Result<(), rxgraph::GraphError> {
     let n = 12usize;
-    let mut graph = Graph::<usize, usize>::new()?;
+    let mut graph = Graph::<usize, usize>::new();
     for node in 0..n {
         graph.add_node(node);
     }
@@ -35,12 +35,12 @@ fn incremental_reads_match_rebuilt_graphs() -> Result<(), rxgraph::GraphError> {
         }
         let actual = graph
             .edges()
-            .map(|e| e.map(|e| (e.id, e.source, e.destination, *e.payload)))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|e| (e.id, e.source, e.destination, *e.payload))
+            .collect::<Vec<_>>();
         let expected = rebuilt
             .edges()
-            .map(|e| e.map(|e| (e.id, e.source, e.destination, *e.payload)))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|e| (e.id, e.source, e.destination, *e.payload))
+            .collect::<Vec<_>>();
         assert_eq!(actual, expected);
         if step % 14 == 0 {
             assert_eq!(

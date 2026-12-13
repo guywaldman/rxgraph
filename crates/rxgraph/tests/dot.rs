@@ -36,8 +36,8 @@ fn dot_works_for_native_typed_graphs() {
 #[test]
 fn nodes_and_edges_can_be_formatted() {
     let graph = Graph::from_parts(["alpha", "beta"], [(0_usize, 1_usize, 3)]).unwrap();
-    let node = graph.nodes().next().unwrap().unwrap();
-    let edge = graph.edges().next().unwrap().unwrap();
+    let node = graph.nodes().next().unwrap();
+    let edge = graph.edges().next().unwrap();
     assert_eq!(node.id, NodeId(0));
     assert_eq!(format!("{node}"), r#"Node(id=0, payload="alpha")"#);
     assert_eq!(
@@ -62,8 +62,8 @@ fn arrow_nodes_and_edges_can_be_formatted() {
         .unwrap(),
     )
     .unwrap();
-    let node = graph.nodes().next().unwrap().unwrap();
-    let edge = graph.edges().next().unwrap().unwrap();
+    let node = graph.nodes().next().unwrap();
+    let edge = graph.edges().next().unwrap();
     assert_eq!(format!("{node}"), r#"Node(id=0, payload={"name": "a"})"#);
     assert_eq!(
         format!("{edge}"),
@@ -112,18 +112,28 @@ fn dot_returns_store_errors() {
         }
     }
     let graph = Graph::from_parts([(), ()], [(0_usize, 1_usize)]).unwrap();
-    let node_error = graph
-        .with_store(FailingStore(true))
-        .unwrap()
-        .dot()
-        .unwrap_err();
-    assert_eq!(node_error.to_string(), "node failed");
-    let edge_error = graph
-        .with_store(FailingStore(false))
-        .unwrap()
-        .dot()
-        .unwrap_err();
-    assert_eq!(edge_error.to_string(), "edge failed");
+    let node_store = graph.with_store(FailingStore(true)).unwrap();
+    assert_eq!(
+        node_store
+            .try_nodes()
+            .next()
+            .unwrap()
+            .unwrap_err()
+            .to_string(),
+        "node failed"
+    );
+    assert_eq!(node_store.dot().unwrap_err().to_string(), "node failed");
+    let edge_store = graph.with_store(FailingStore(false)).unwrap();
+    assert_eq!(
+        edge_store
+            .try_edges()
+            .next()
+            .unwrap()
+            .unwrap_err()
+            .to_string(),
+        "edge failed"
+    );
+    assert_eq!(edge_store.dot().unwrap_err().to_string(), "edge failed");
 }
 
 #[test]

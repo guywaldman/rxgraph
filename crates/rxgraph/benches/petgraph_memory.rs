@@ -269,7 +269,6 @@ fn validate_outcomes(
 fn validate_rx_edges(graph: &rxgraph::ColumnarGraph, scenario: &Scenario) -> Result<()> {
     let mut seen = vec![false; scenario.edges.len()];
     for edge in graph.edges() {
-        let edge = edge?;
         let id = edge.id.0;
         ensure!(id < seen.len() && !seen[id], "invalid edge id");
         seen[id] = true;
