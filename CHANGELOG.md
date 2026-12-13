@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.0](https://github.com/guywaldman/rxgraph/compare/v0.22.0...v0.23.0) (2026-12-13)
+
+
+### Features
+
+* simplify graph traversal and visualization APIs ([#62](https://github.com/guywaldman/rxgraph/issues/62)) ([8243605](https://github.com/guywaldman/rxgraph/commit/8243605237841a135fa7b0e9ba5e87ee7a0be339))
+
 ## [0.22.0](https://github.com/guywaldman/rxgraph/compare/v0.21.0...v0.22.0) (2026-12-13)
 
 
